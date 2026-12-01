@@ -170,9 +170,10 @@ describe('runOneClickThreeDS', () => {
 
     jest.useFakeTimers();
     const promise = runOneClickThreeDS(params({ timeoutMs: 3000 }));
-    await jest.advanceTimersByTimeAsync(3019);
+    // The open scene is the challenge: the timeout counts from it, not from revealDelayMs.
+    await jest.advanceTimersByTimeAsync(2900);
     expect(abandoned.isConnected).toBe(true);
-    await jest.advanceTimersByTimeAsync(2);
+    await jest.advanceTimersByTimeAsync(200);
     await expect(promise).resolves.toEqual({ kind: 'abandoned' });
     expect(abandoned.isConnected).toBe(false);
     expect(document.getElementById('primer-3ds-challenge')).toBe(
@@ -374,6 +375,72 @@ describe('runOneClickThreeDS', () => {
       expect(run.kind).toBe('abandoned');
       expect(clicked).toHaveBeenCalledTimes(1);
       expect(overlayHidden()).toBe(false);
+    });
+
+    describe('native 3DS scene (FFB-1117)', () => {
+      // Primer 2.59.10 renders the native challenge (3DS_AUTHENTICATION) into this scene, not into
+      // #primer-overlay, and opens it only for a challenge: a frictionless check never shows it.
+      let scene: HTMLElement;
+      beforeEach(() => {
+        const root = document.createElement('div');
+        root.innerHTML =
+          '<div id="primer-checkout-scene-3ds" aria-hidden="true"></div>';
+        document.body.appendChild(root);
+        scene = root.firstElementChild as HTMLElement;
+      });
+      afterEach(() => scene.parentElement?.remove());
+
+      test('the challenge is reported when the scene opens, not after revealDelayMs, and nothing is hidden', async () => {
+        installPrimer({ scenario: challengeNeverEnds });
+        routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
+        const onChallengeShown = jest.fn();
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        jest.useFakeTimers();
+        void runOneClickThreeDS(
+          params({ revealDelayMs: 6000, onChallengeShown, timeoutMs: 60000 })
+        );
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(onChallengeShown).not.toHaveBeenCalled();
+        scene.setAttribute('aria-hidden', 'false');
+        await jest.advanceTimersByTimeAsync(0);
+        expect(onChallengeShown).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(10000);
+        expect(onChallengeShown).toHaveBeenCalledTimes(1);
+        expect(overlayHidden()).toBe(false);
+        expect(warn).not.toHaveBeenCalled();
+        warn.mockRestore();
+      });
+
+      test('a frictionless check longer than revealDelayMs is not reported as a challenge', async () => {
+        installPrimer({ scenario: resumeWith('resume_1', 8000) });
+        routeFetch({
+          [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)],
+          [ENDPOINT.RESUME]: [jsonResponse(200, paymentBody({}))],
+        });
+        const onChallengeShown = jest.fn();
+        jest.useFakeTimers();
+        const promise = runOneClickThreeDS(
+          params({ revealDelayMs: 6000, onChallengeShown, timeoutMs: 60000 })
+        );
+        await jest.advanceTimersByTimeAsync(9000);
+        await expect(promise).resolves.toMatchObject({ kind: 'resumed' });
+        expect(onChallengeShown).not.toHaveBeenCalled();
+      });
+
+      test('a scene that never opens ends in a timeout error, not an endless wait', async () => {
+        installPrimer({ scenario: challengeNeverEnds });
+        routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
+        jest.useFakeTimers();
+        const promise = runOneClickThreeDS(
+          params({ revealDelayMs: 6000, timeoutMs: 20000 })
+        );
+        await jest.advanceTimersByTimeAsync(20100);
+        const run = await promise;
+        expect(run.kind).toBe('error');
+        expect(run.kind === 'error' && run.error.message).toContain(
+          'Timed out before the 3DS challenge was shown'
+        );
+      });
     });
 
     test('warns when the overlay is not in the page at the reveal', async () => {
