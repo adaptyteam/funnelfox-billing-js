@@ -54,7 +54,7 @@ import type {
   MetadataType,
   TaxInfo,
 } from './types';
-import { loadStripe } from '@stripe/stripe-js';
+import { loadStripe } from '@stripe/stripe-js/pure';
 import { renderError } from './assets/error/error';
 import { loadAirwallexDeviceFingerprint } from './utils/airwallex-loader';
 import { startUnhandledErrorTelemetry } from './utils/unhandled-error-telemetry';
