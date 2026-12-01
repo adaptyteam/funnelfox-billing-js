@@ -300,3 +300,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.16.1] - 2026-12-01
 
 - Stripe.js is no longer downloaded when the SDK is imported: it loads only once a client session returns a Stripe key. Checkouts and funnels without Stripe stop requesting `js.stripe.com` and opening Stripe's `m.stripe.network` frame (~258 kB on every page). On Stripe checkouts the script now starts loading after the client session instead of with the page. (FFB-647)
+- One-click 3DS: when `threeDSTimeoutMs` runs out on a native Primer 3DS challenge (`3DS_AUTHENTICATION`), the bank window now closes together with the switch to the fallback. Before, it stayed on top of the page with no way to close it, and only a reload helped. (FFB-864)
