@@ -1,0 +1,1414 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Checkout templates playground</title>
+    <!--
+      Live playground for checkout templates. Switch template/theme on the left, the real SDK
+      renders in the phone in the middle, the matching integration code is on the right.
+      Every setting is mirrored in the URL, so a link reproduces the exact checkout.
+      Serve the repo root (after `npm run build`) and open /examples/templates/playground.html
+    -->
+    <style>
+      :root {
+        --bg: #f3f4f6;
+        --panel: #ffffff;
+        --ink: #14161c;
+        --muted: #6a7080;
+        --line: #e2e5ea;
+        --soft: #f0f1f4;
+        --brand: #3a47d5;
+        --code-bg: #0f1117;
+        --code-ink: #d7dae0;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          14px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          Roboto,
+          sans-serif;
+      }
+      header {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        padding: 14px 20px;
+        border-bottom: 1px solid var(--line);
+        background: var(--panel);
+      }
+      header h1 {
+        font-size: 16px;
+        margin: 0;
+      }
+      header .sub {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 280px minmax(390px, 430px) minmax(0, 1fr);
+        gap: 16px;
+        padding: 16px 20px;
+        align-items: start;
+      }
+      @media (max-width: 1100px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        min-width: 0;
+      }
+      .group {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .label {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      .seg {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 6px;
+      }
+      .seg button,
+      .btn {
+        appearance: none;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font: inherit;
+        font-weight: 500;
+        cursor: pointer;
+        text-align: left;
+      }
+      .seg button small {
+        display: block;
+        font-weight: 400;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .seg button[aria-pressed='true'] {
+        border-color: var(--ink);
+        box-shadow: inset 0 0 0 1px var(--ink);
+      }
+      .seg.two button {
+        text-align: center;
+      }
+      .swatches {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .swatches button {
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        border: 2px solid var(--panel);
+        outline: 1px solid var(--line);
+        cursor: pointer;
+        padding: 0;
+      }
+      .swatches button[aria-pressed='true'] {
+        outline: 2px solid var(--ink);
+      }
+      .swatches input[type='color'] {
+        width: 30px;
+        height: 28px;
+        border: none;
+        padding: 0;
+        background: none;
+        cursor: pointer;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .row input[type='range'] {
+        flex: 1;
+        accent-color: var(--ink);
+      }
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+      .note {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      details summary {
+        cursor: pointer;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      details .group {
+        margin-top: 8px;
+      }
+      input[type='text'],
+      select {
+        width: 100%;
+        padding: 7px 8px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        font: 12px ui-monospace, Menlo, monospace;
+        background: var(--panel);
+        color: var(--ink);
+      }
+      .disabled {
+        opacity: 0.45;
+        pointer-events: none;
+      }
+
+      /* phone */
+      .stage {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+      }
+      .phone {
+        --f-bg: #f6f3ee;
+        --f-card: #ffffff;
+        --f-ink: #1b1d22;
+        --f-muted: #6d7180;
+        --f-line: #e6e1d8;
+        --f-sheet: #ffffff;
+        --f-accent: #1b1d22;
+        --f-accent-ink: #ffffff;
+        position: relative;
+        width: 390px;
+        max-width: 100%;
+        height: 800px;
+        border: 10px solid #15171c;
+        border-radius: 44px;
+        background: var(--f-bg);
+        color: var(--f-ink);
+        overflow: hidden;
+      }
+      .phone.dark {
+        --f-bg: #101216;
+        --f-card: #1a1d23;
+        --f-ink: #f1f2f5;
+        --f-muted: #9aa0ad;
+        --f-line: #2b2f38;
+        --f-sheet: #15171c;
+      }
+      .funnel {
+        height: 100%;
+        overflow-y: auto;
+        padding: 0 16px 28px;
+      }
+      .f-top {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin: 0 -16px;
+        padding: 18px 16px 12px;
+        background: var(--f-bg);
+      }
+      .f-logo {
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        font-size: 18px;
+      }
+      .f-timer {
+        font-size: 12px;
+        font-weight: 600;
+        padding: 5px 10px;
+        border-radius: 99px;
+        background: #ffe9d6;
+        color: #9a4a06;
+        font-variant-numeric: tabular-nums;
+      }
+      .phone.dark .f-timer {
+        background: #3a2412;
+        color: #ffb877;
+      }
+      .f-title {
+        font-size: 24px;
+        line-height: 1.2;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        margin: 8px 0 6px;
+      }
+      .f-sub {
+        color: var(--f-muted);
+        margin: 0 0 18px;
+      }
+      .f-plans {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .f-plan {
+        appearance: none;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        width: 100%;
+        padding: 14px;
+        border: 1.5px solid var(--f-line);
+        border-radius: 14px;
+        background: var(--f-card);
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+        position: relative;
+      }
+      .f-plan[aria-pressed='true'] {
+        border-color: var(--f-accent);
+        box-shadow: 0 0 0 1px var(--f-accent);
+      }
+      .f-plan .dot {
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 1.5px solid var(--f-muted);
+        flex-shrink: 0;
+      }
+      .f-plan[aria-pressed='true'] .dot {
+        border: 5px solid var(--f-accent);
+      }
+      .f-plan b {
+        display: block;
+      }
+      .f-plan small {
+        color: var(--f-muted);
+      }
+      .f-plan .price {
+        margin-left: auto;
+        text-align: right;
+        font-weight: 700;
+      }
+      .f-plan .price s {
+        display: block;
+        text-decoration: none;
+        font-weight: 400;
+        font-size: 11px;
+        color: var(--f-muted);
+      }
+      .f-badge {
+        position: absolute;
+        top: -9px;
+        right: 14px;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        padding: 2px 8px;
+        border-radius: 99px;
+        background: var(--f-accent);
+        color: var(--f-accent-ink);
+      }
+      .f-cta {
+        width: 100%;
+        margin: 18px 0 10px;
+        padding: 16px;
+        border: none;
+        border-radius: 14px;
+        background: var(--f-accent);
+        color: var(--f-accent-ink);
+        font: inherit;
+        font-size: 16px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .f-legal {
+        font-size: 11px;
+        color: var(--f-muted);
+        margin: 0 0 18px;
+      }
+      .f-perks {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 14px;
+        border-radius: 14px;
+        background: var(--f-card);
+        font-size: 13px;
+      }
+      .f-tax {
+        margin-top: 12px;
+        padding: 12px 14px;
+        border-radius: 14px;
+        background: var(--f-card);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 13px;
+      }
+      .f-tax .row {
+        display: flex;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .f-tax .muted {
+        color: var(--f-muted);
+      }
+      .f-tax .total {
+        font-weight: 700;
+        font-size: 15px;
+        padding-top: 6px;
+        border-top: 1px solid var(--f-line);
+      }
+      .f-inline {
+        margin-top: 18px;
+        padding-top: 18px;
+        border-top: 1px solid var(--f-line);
+      }
+      .f-inline h3 {
+        margin: 0 0 12px;
+        font-size: 17px;
+      }
+      .phone:not(.inline) .f-inline {
+        display: none;
+      }
+      .f-hint {
+        display: none;
+        text-align: center;
+        font-size: 12px;
+        color: var(--f-muted);
+        margin: -2px 0 6px;
+      }
+      .phone.inline .f-hint {
+        display: block;
+      }
+      .f-backdrop {
+        position: absolute;
+        inset: 0;
+        background: rgba(10, 12, 16, 0.45);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.25s ease;
+      }
+      .f-sheet {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        max-height: 88%;
+        display: flex;
+        flex-direction: column;
+        background: var(--f-sheet);
+        border-radius: 22px 22px 0 0;
+        box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.18);
+        transform: translateY(105%);
+        transition: transform 0.3s ease;
+      }
+      .phone.sheet-open:not(.inline) .f-backdrop {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      .phone.sheet-open:not(.inline) .f-sheet {
+        transform: translateY(0);
+      }
+      .phone.inline .f-sheet,
+      .phone.inline .f-backdrop {
+        display: none;
+      }
+      .f-sheet-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 16px 8px;
+      }
+      .f-sheet-head::before {
+        content: '';
+        position: absolute;
+        top: 7px;
+        left: 50%;
+        width: 36px;
+        height: 4px;
+        margin-left: -18px;
+        border-radius: 2px;
+        background: var(--f-line);
+      }
+      .f-sheet-head b {
+        font-size: 17px;
+        margin-top: 8px;
+      }
+      .f-close {
+        width: 30px;
+        height: 30px;
+        margin-top: 8px;
+        border: none;
+        border-radius: 50%;
+        background: var(--f-line);
+        color: var(--f-ink);
+        font-size: 15px;
+        cursor: pointer;
+      }
+      .f-sheet-body {
+        overflow-y: auto;
+        padding: 6px 16px 24px;
+      }
+      .status {
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      /* code */
+      .code-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      pre {
+        margin: 0;
+        background: var(--code-bg);
+        color: var(--code-ink);
+        border-radius: 10px;
+        padding: 14px 0;
+        overflow-x: auto;
+        font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      pre .ln {
+        display: block;
+        padding: 0 16px;
+        border-left: 3px solid transparent;
+        white-space: pre;
+      }
+      pre .ln.changed {
+        background: rgba(122, 162, 255, 0.14);
+        border-left-color: #7aa2ff;
+      }
+      pre .ln.new {
+        color: #ffffff;
+      }
+      .tk-k {
+        color: #c792ea;
+      }
+      .tk-s {
+        color: #c3e88d;
+      }
+      .tk-f {
+        color: #82aaff;
+      }
+      .tk-n {
+        color: #f78c6c;
+      }
+      .tk-c {
+        color: #6b7280;
+        font-style: italic;
+      }
+      .tk-new {
+        color: #ffcb6b;
+      }
+      #log {
+        font: 11.5px/1.5 ui-monospace, Menlo, monospace;
+        color: var(--muted);
+        max-height: 180px;
+        overflow: auto;
+        white-space: pre-wrap;
+        background: var(--soft);
+        border-radius: 8px;
+        padding: 8px 10px;
+      }
+      #log .ok {
+        color: #127a4a;
+      }
+      #log .err {
+        color: #c0262f;
+      }
+      @media (max-width: 700px) {
+        header {
+          padding: 10px 16px;
+        }
+        header .sub {
+          display: none;
+        }
+        main {
+          padding: 0 0 24px;
+          gap: 12px;
+        }
+        /* the funnel is what people open the link for: show it first, settings and code below */
+        main > .stage {
+          order: -1;
+        }
+        main > .panel {
+          margin: 0 12px;
+        }
+        .phone {
+          width: 100%;
+          height: auto;
+          border: none;
+          border-radius: 0;
+        }
+        .funnel {
+          height: auto;
+          overflow: visible;
+        }
+        .f-top {
+          top: 0;
+        }
+        .f-sheet {
+          position: fixed;
+          z-index: 5;
+        }
+        .f-backdrop {
+          position: fixed;
+          z-index: 4;
+        }
+        .stage .status {
+          padding: 0 16px;
+        }
+        .mobile-settings-link {
+          display: block !important;
+        }
+      }
+      .mobile-settings-link {
+        display: none;
+        text-align: center;
+        font-size: 13px;
+        color: var(--muted);
+        padding: 4px 16px 0;
+      }
+      #inlineSlot {
+        scroll-margin-top: 72px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Checkout templates</h1>
+      <span class="sub" id="sub"></span>
+    </header>
+    <main>
+      <section class="panel" aria-label="Settings" id="settings">
+        <div class="group">
+          <span class="label">Template</span>
+          <div class="seg" id="tpl">
+            <button type="button" data-v="classic">
+              Classic<small>как сейчас</small>
+            </button>
+            <button type="button" data-v="express">
+              Express<small>кошельки + карта</small>
+            </button>
+            <button type="button" data-v="wallet-first">
+              Wallet first<small>карта свёрнута</small>
+            </button>
+            <button type="button" data-v="tiles">
+              Tiles<small>плитки методов</small>
+            </button>
+          </div>
+        </div>
+
+        <div class="group">
+          <span class="label">Primer SDK</span>
+          <div class="seg two" id="sdk">
+            <button type="button" data-v="legacy">Legacy<small>checkout-web v2, main</small></button>
+            <button type="button" data-v="checkout">Checkout<small>primer-js, FFB-777+775</small></button>
+          </div>
+          <p class="note" id="sdkNote"></p>
+        </div>
+
+        <div id="themeControls" class="group">
+          <span class="label">Theme</span>
+          <div class="seg two" id="mode">
+            <button type="button" data-v="light">Light</button>
+            <button type="button" data-v="dark">Dark</button>
+          </div>
+          <span class="label" style="margin-top: 6px">Accent</span>
+          <div class="swatches" id="swatches">
+            <button type="button" data-c="" title="Default" style="background: linear-gradient(135deg, #111 50%, #fff 50%)"></button>
+            <button type="button" data-c="#e32f41" style="background: #e32f41" title="#e32f41"></button>
+            <button type="button" data-c="#ff6a13" style="background: #ff6a13" title="#ff6a13"></button>
+            <button type="button" data-c="#1f9d63" style="background: #1f9d63" title="#1f9d63"></button>
+            <button type="button" data-c="#3a47d5" style="background: #3a47d5" title="#3a47d5"></button>
+            <button type="button" data-c="#7c3aed" style="background: #7c3aed" title="#7c3aed"></button>
+            <input type="color" id="accentPicker" aria-label="Custom accent color" value="#3a47d5" />
+          </div>
+          <span class="label" style="margin-top: 6px">Corner radius</span>
+          <div class="row">
+            <input type="range" id="radius" min="0" max="28" step="1" />
+            <span class="mono" id="radiusVal"></span>
+          </div>
+          <span class="label" style="margin-top: 6px">Pay button</span>
+          <div class="seg two" id="amount">
+            <button type="button" data-v="off">Continue</button>
+            <button type="button" data-v="on">Pay $9.99</button>
+          </div>
+        </div>
+        <p class="note" id="classicNote" hidden>
+          Classic игнорирует theme: дефолт остаётся ровно таким, как сейчас.
+        </p>
+
+        <div class="group">
+          <span class="label">Payment method order</span>
+          <select id="order">
+            <option value="APPLE_PAY,GOOGLE_PAY,PAYPAL,PAYMENT_CARD">Wallets → PayPal → Card (default)</option>
+            <option value="PAYMENT_CARD,PAYPAL,APPLE_PAY,GOOGLE_PAY">Card → PayPal → Wallets</option>
+            <option value="PAYPAL,APPLE_PAY,GOOGLE_PAY,PAYMENT_CARD">PayPal → Wallets → Card</option>
+            <option value="APPLE_PAY,GOOGLE_PAY,PAYMENT_CARD">Wallets → Card (no PayPal)</option>
+          </select>
+        </div>
+
+        <div class="group">
+          <span class="label">Placement in funnel</span>
+          <div class="seg two" id="placement">
+            <button type="button" data-v="inline">On paywall</button>
+            <button type="button" data-v="sheet">Bottom sheet</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <span class="label">Plans on paywall (real price points)</span>
+          <select id="plan0" aria-label="Plan 1"></select>
+          <select id="plan1" aria-label="Plan 2"></select>
+          <select id="plan2" aria-label="Plan 3"></select>
+          <p class="note" id="ppNote">Загружаю price points…</p>
+        </div>
+
+        <div class="group">
+          <span class="label">Local currency (displayCurrency)</span>
+          <select id="currency" aria-label="Display currency"></select>
+          <label class="label" for="country" style="margin-top: 6px">displayCountry (optional, ISO-2)</label>
+          <input type="text" id="country" maxlength="2" placeholder="auto: country by IP" />
+          <p class="note" id="curNote"></p>
+        </div>
+
+        <details>
+          <summary>Org / API</summary>
+          <div class="group">
+            <label class="label" for="org">orgId</label>
+            <input type="text" id="org" />
+            <label class="label" for="base">API base URL</label>
+            <input type="text" id="base" />
+            <button type="button" class="btn" id="apply">Apply</button>
+          </div>
+        </details>
+        <button type="button" class="btn" id="newUser">New user (new externalId)</button>
+        <p class="note">
+          Apple Pay на localhost не показывается (нужен https и верифицированный домен): в Chrome будет Google Pay.
+        </p>
+      </section>
+
+      <section class="stage" aria-label="Preview">
+        <div class="phone inline" id="phone">
+          <div class="funnel" id="funnel">
+            <div class="f-top">
+              <span class="f-logo">Driftly</span>
+              <span class="f-timer">Offer ends in <span id="timer">09:59</span></span>
+            </div>
+            <h2 class="f-title">Your sleep plan is ready</h2>
+            <p class="f-sub">Fall asleep 2× faster in 4 weeks, based on your answers.</p>
+            <div class="f-plans" id="plans"></div>
+            <div class="f-tax" id="tax"><span class="muted">Tax is calculated for your country…</span></div>
+            <button type="button" class="f-cta" id="cta">Get my plan</button>
+            <p class="f-hint">↓ Checkout is right below</p>
+            <p class="f-legal">By continuing you agree that your plan renews automatically until you cancel. Cancel anytime.</p>
+            <div class="f-inline" id="inlineSlot"><h3>Complete your purchase</h3></div>
+            <div class="f-perks">
+              <span>✓ Personal 4-week sleep program</span>
+              <span>✓ 200+ guided wind-down sessions</span>
+              <span>✓ 30-day money-back guarantee</span>
+            </div>
+          </div>
+          <div class="f-backdrop" id="backdrop"></div>
+          <div class="f-sheet" role="dialog" aria-label="Checkout">
+            <div class="f-sheet-head"><b>Complete your purchase</b><button type="button" class="f-close" id="closeSheet" aria-label="Close">✕</button></div>
+            <div class="f-sheet-body" id="sheetSlot"><div id="checkout"></div></div>
+          </div>
+        </div>
+        <span class="status" id="status"></span>
+        <a class="mobile-settings-link" href="#settings">⚙ Template settings and code are below the checkout</a>
+      </section>
+
+      <section class="panel" aria-label="Code">
+        <div class="code-head">
+          <span class="label">Integration code</span>
+          <button type="button" class="btn" id="copy">Copy</button>
+        </div>
+        <pre id="code" aria-live="polite"></pre>
+        <span class="label">SDK events</span>
+        <div id="log"></div>
+      </section>
+    </main>
+
+    <script>
+      // Primer SDK switch: which SDK build this page loads (?sdk=checkout → the build from Kirill's FFB-777 + FFB-775
+      // merged with the templates, local only). A parser-inserted <script src>, so that build finds primer-js/ next to it.
+      window.PG_SDK = new URLSearchParams(location.search).get('sdk') === 'checkout' ? 'checkout' : 'legacy';
+      document.write('<script src="../../' + (window.PG_SDK === 'checkout' ? 'dist-checkout' : 'dist') + '/funnelfox-billing.js"><\/script>');
+    </script>
+    <script>
+      const DEFAULTS = {
+        template: 'classic',
+        mode: 'light',
+        accent: '',
+        radius: 12,
+        order: 'APPLE_PAY,GOOGLE_PAY,PAYPAL,PAYMENT_CARD',
+        org: 'sndbx_697e4e7150b8e5',
+        plans: ['price_01JZACPA4QAVM2X52A9W8MHJFT', 'price_01KKA4TV603FXZHC5KMT9HBCSS', 'price_01K9YQNQCCNPNKG8W9QYSDN2ZH'],
+        sel: 1,
+        base: 'https://billing.funnelfox.com',
+      };
+      const PROD_BASE = 'https://billing.funnelfox.com';
+      function contrast(hex) {
+        const h = hex.replace('#', '');
+        if (!/^[0-9a-f]{6}$/i.test(h)) return '#ffffff';
+        const [r, g, b] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55 ? '#111111' : '#ffffff';
+      }
+      const $ = id => document.getElementById(id);
+
+      // ---------- state <-> URL ----------
+      const q = new URLSearchParams(location.search);
+      const state = {
+        template: q.get('template') || DEFAULTS.template,
+        mode: q.get('mode') || DEFAULTS.mode,
+        accent: q.get('accent') ? '#' + q.get('accent').replace('#', '') : DEFAULTS.accent,
+        radius: q.has('radius') ? Number(q.get('radius')) : DEFAULTS.radius,
+        amount: q.get('amount') === '1',
+        order: q.get('order') || DEFAULTS.order,
+        placement: q.get('placement') === 'sheet' ? 'sheet' : 'inline',
+        plans: q.get('plans') ? q.get('plans').split(',').slice(0, 3) : DEFAULTS.plans.slice(),
+        sel: q.has('plan') ? Math.min(2, Math.max(0, Number(q.get('plan')) || 0)) : DEFAULTS.sel,
+        org: q.get('org') || DEFAULTS.org,
+        base: q.get('base') || DEFAULTS.base,
+        sdk: window.PG_SDK,
+        cur: /^[A-Za-z]{3}$/.test(q.get('cur') || '') ? q.get('cur').toUpperCase() : '',
+        country: /^[A-Za-z]{2}$/.test(q.get('country') || '') ? q.get('country').toUpperCase() : '',
+        externalId: 'user_' + Math.random().toString(36).slice(2, 8),
+      };
+      function syncUrl() {
+        const p = new URLSearchParams();
+        if (state.template !== DEFAULTS.template) p.set('template', state.template);
+        if (state.mode !== DEFAULTS.mode) p.set('mode', state.mode);
+        if (state.accent) p.set('accent', state.accent.replace('#', ''));
+        if (state.radius !== DEFAULTS.radius) p.set('radius', String(state.radius));
+        if (state.amount) p.set('amount', '1');
+        if (state.order !== DEFAULTS.order) p.set('order', state.order);
+        if (state.placement !== 'inline') p.set('placement', state.placement);
+        if (state.plans.join(',') !== DEFAULTS.plans.join(',')) p.set('plans', state.plans.join(','));
+        if (state.sel !== DEFAULTS.sel) p.set('plan', String(state.sel));
+        if (state.org !== DEFAULTS.org) p.set('org', state.org);
+        if (state.base !== DEFAULTS.base) p.set('base', state.base);
+        if (state.sdk !== 'legacy') p.set('sdk', state.sdk);
+        if (state.cur) p.set('cur', state.cur);
+        if (state.country) p.set('country', state.country);
+        const s = p.toString();
+        history.replaceState(null, '', s ? '?' + s : location.pathname);
+      }
+
+      // ---------- the exact options passed to the SDK ----------
+      const isClassic = () => state.template === 'classic';
+      function themeOptions() {
+        const t = {};
+        if (state.accent) t.accentColor = state.accent;
+        if (state.mode !== 'light') t.mode = state.mode;
+        if (state.radius !== DEFAULTS.radius) t.borderRadius = state.radius;
+        if (state.amount) t.showAmount = true;
+        return t;
+      }
+      function buildOptions() {
+        const opts = {
+          priceId: currentPrice(),
+          customer: { externalId: state.externalId, email: state.externalId + '@example.com' },
+          container: '#checkout',
+        };
+        if (!isClassic()) {
+          opts.template = state.template;
+          const t = themeOptions();
+          if (Object.keys(t).length) opts.theme = t;
+        }
+        if (state.order !== DEFAULTS.order) opts.paymentMethodOrder = state.order.split(',');
+        Object.assign(opts, displayLocale());
+        return opts;
+      }
+      // the currency (and country) the paywall shows prices in; Billing charges it when it accepts it
+      function displayLocale() {
+        const d = {};
+        if (state.cur) d.displayCurrency = state.cur;
+        if (state.cur && state.country) d.displayCountry = state.country;
+        return d;
+      }
+
+      // ---------- code panel ----------
+      const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      // for text and attribute values built from URL or API data
+      const h = v => String(v == null ? '' : v).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+      function lit(v, indent) {
+        const pad = '  '.repeat(indent);
+        if (Array.isArray(v)) return `[${v.map(x => lit(x, indent)).join(', ')}]`;
+        if (v && typeof v === 'object') {
+          return `{\n${Object.entries(v)
+            .map(([k, x]) => `${pad}  ${k}: ${lit(x, indent + 1)},`)
+            .join('\n')}\n${pad}}`;
+        }
+        return typeof v === 'string' ? `'${v}'` : String(v);
+      }
+      function highlight(line) {
+        return esc(line)
+          .replace(/(\/\/.*)$/, '<span class="tk-c">$1</span>')
+          .replace(/('[^']*')/g, '<span class="tk-s">$1</span>')
+          .replace(/\b(import|from|const|await)\b/g, '<span class="tk-k">$1</span>')
+          .replace(/\b(configure|createCheckout|updatePrice|on|destroy|showTotal)\b(?=\()/g, '<span class="tk-f">$1</span>')
+          .replace(/^(\s*)(template|theme)(:)/, '$1<span class="tk-new">$2</span>$3')
+          .replace(/\b(true|false|\d+)\b(?![^<]*>)/g, '<span class="tk-n">$1</span>');
+      }
+      let lastLines = [];
+      function codeLines() {
+        const opts = buildOptions();
+        const pp = byIdent(opts.priceId);
+        const body = lit(opts, 0)
+          .split('\n')
+          .map(l => {
+            if (/^\s*priceId:/.test(l) && pp) return l + ' // ' + describe(pp).text;
+            if (/^\s*template:/.test(l)) return l + ' // new';
+            if (/^\s*theme:/.test(l)) return l + ' // new: classic ignores it';
+            if (/^\s*displayCurrency:/.test(l)) return l + (state.country ? ' // the paywall showed this currency' : ' // must match the country by IP');
+            if (/^\s*displayCountry:/.test(l)) return l + ' // country the paywall resolved it for';
+            return l;
+          });
+        const configure =
+          state.base === PROD_BASE
+            ? `Billing.configure({ orgId: '${state.org}' });`
+            : `Billing.configure({ orgId: '${state.org}', baseUrl: '${state.base}' });`;
+        const lines = [
+          `import { Billing } from '@funnelfox/billing';`,
+          ...(state.sdk === 'checkout'
+            ? [`// SDK build with Primer Checkout (FFB-777+775, not released): runs it when the session says primer_sdk: 'checkout'`]
+            : []),
+          ``,
+          configure,
+          ``,
+          isClassic() ? `// no template → classic checkout, unchanged` : `// template + theme → new built-in layout`,
+          `const checkout = await Billing.createCheckout(${body[0]}`,
+          ...body.slice(1, -1),
+          `${body[body.length - 1]});`,
+          ``,
+          `checkout.on('success', r => goTo('/success?order=' + r.orderId));`,
+          `checkout.on('error', e => showError(e.message));`,
+          `// tax for the buyer's country: show it on the paywall next to the plan price`,
+          `// or pass onTaxChange in the createCheckout options to also catch the first estimate`,
+          `checkout.on('tax-change', t => showTotal(t.amountTotal, t.taxAmount, t.taxRate));`,
+        ];
+        if (lastCall) lines.push('', ...lastCall);
+        return lines;
+      }
+      function renderCode() {
+        const lines = codeLines();
+        $('code').innerHTML = lines
+          .map((l, i) => {
+            const changed = lastLines.length && lastLines[i] !== l;
+            return `<span class="ln${changed ? ' changed' : ''}">${highlight(l) || ' '}</span>`;
+          })
+          .join('');
+        lastLines = lines;
+      }
+
+      // ---------- controls ----------
+      function press(groupId, attr, value) {
+        $(groupId)
+          .querySelectorAll('button')
+          .forEach(b => b.setAttribute('aria-pressed', String(b.dataset[attr] === value)));
+      }
+      function renderControls() {
+        press('tpl', 'v', state.template);
+        press('mode', 'v', state.mode);
+        press('amount', 'v', state.amount ? 'on' : 'off');
+        press('swatches', 'c', state.accent);
+        $('radius').value = state.radius;
+        $('radiusVal').textContent = state.radius + 'px';
+        $('order').value = state.order;
+        $('org').value = state.org;
+        $('base').value = state.base;
+        $('themeControls').classList.toggle('disabled', isClassic());
+        $('classicNote').hidden = !isClassic();
+        const phone = $('phone');
+        phone.classList.toggle('dark', !isClassic() && state.mode === 'dark');
+        phone.classList.toggle('inline', state.placement === 'inline');
+        press('placement', 'v', state.placement);
+        // funnel CTA follows the checkout accent so the page and the checkout look like one product
+        const accent = !isClassic() && state.accent ? state.accent : !isClassic() && state.mode === 'dark' ? '#ffffff' : '#1b1d22';
+        phone.style.setProperty('--f-accent', accent);
+        phone.style.setProperty('--f-accent-ink', contrast(accent));
+        $('sub').textContent = `${state.org} · ${state.base.replace('https://', '')} · SDK build: ${state.sdk}`;
+        press('sdk', 'v', state.sdk);
+        $('country').value = state.country;
+        renderSdkNote();
+        renderCurrencySelect();
+      }
+
+      // ---------- what the session said (read from the SDK's own requests) ----------
+      let lastSession = null;
+      function renderSdkNote() {
+        const said = lastSession && lastSession.primer_sdk ? lastSession.primer_sdk : null;
+        let runs = '';
+        if (said) {
+          runs =
+            state.sdk === 'checkout' && said === 'checkout'
+              ? ' → работает Primer Checkout'
+              : state.sdk === 'legacy' && said === 'checkout'
+                ? ' → эта сборка поле не читает, работает checkout-web v2'
+                : ' → работает checkout-web v2';
+        }
+        $('sdkNote').textContent =
+          'Какой Primer SDK платит, решает org (поле primer_sdk в ответе сессии); переключатель выбирает сборку нашего SDK. ' +
+          (said ? `Сессия: primer_sdk = '${said}'${runs}.` : 'Сессия ещё не создана.');
+      }
+      function renderCurNote() {
+        const s = lastSession;
+        if (!s || !s.charge_currency_code) {
+          $('curNote').textContent = state.cur
+            ? 'Без displayCountry валюта должна совпадать со страной по IP, иначе Billing спишет в валюте тарифа.'
+            : 'Не передаём displayCurrency: Billing списывает в валюте тарифа.';
+          return;
+        }
+        const why = {
+          requested: 'принял displayCurrency',
+          default_not_requested: 'displayCurrency не передан',
+          default_country_mismatch: 'валюта не совпала со страной по IP; передайте displayCountry',
+          default_not_offered: 'у этого тарифа нет цены в этой валюте',
+          'after updatePrice': 'валюта заказа по tax-change',
+        };
+        $('curNote').textContent = `Сессия списывает в ${s.charge_currency_code}: currency_resolution = '${s.currency_resolution || '—'}'${
+          why[s.currency_resolution] ? ' (' + why[s.currency_resolution] + ')' : ''
+        }${s.detected_country_code ? `, страна по IP: ${s.detected_country_code}` : ''}.`;
+      }
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const startedRun = run;
+        const res = await origFetch(input, init);
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input && input.url) || '';
+        if (/\/v1\/checkout\/(create|update)_client_session/.test(url)) {
+          res
+            .clone()
+            .json()
+            .then(j => {
+              // a response for an earlier mount must not describe the current checkout
+              if (startedRun !== run) return;
+              const d = Object.assign({}, (j && j.data) || {});
+              if (!d.charge_currency_code && !d.primer_sdk) return;
+              if (d.charge_currency_code) d.charge_currency_code = String(d.charge_currency_code).toUpperCase();
+              if (lastSession && d.charge_currency_code && d.charge_currency_code !== lastSession.charge_currency_code && !d.currency_resolution) {
+                d.currency_resolution = null;
+              }
+              lastSession = Object.assign({}, lastSession, d);
+              log(
+                `session: primer_sdk=${lastSession.primer_sdk || '—'}, charge ${lastSession.charge_currency_code || (d.currency || '').toUpperCase() || '—'}` +
+                  (lastSession.currency_resolution ? ` (${lastSession.currency_resolution})` : '')
+              );
+              renderSdkNote();
+              renderCurNote();
+            })
+            .catch(() => {});
+        }
+        return res;
+      };
+
+      // ---------- checkout lifecycle ----------
+      const log = (msg, cls = '') => {
+        const line = document.createElement('div');
+        if (cls) line.className = cls;
+        line.textContent = new Date().toLocaleTimeString('en-GB') + '  ' + msg;
+        $('log').prepend(line);
+      };
+      let checkout = null;
+      let run = 0;
+      async function mount() {
+        const myRun = ++run;
+        lastCall = null;
+        syncUrl();
+        renderControls();
+        renderCode();
+        $('status').textContent = 'loading checkout…';
+        if (checkout) {
+          try {
+            await checkout.destroy();
+          } catch (e) {}
+          checkout = null;
+        }
+        renderTax(null);
+        lastSession = null;
+        renderSdkNote();
+        renderCurNote();
+        if (!window.Billing) {
+          $('status').textContent = `error: SDK build "${state.sdk}" did not load`;
+          log(`SDK build "${state.sdk}" did not load (../../${state.sdk === 'checkout' ? 'dist-checkout' : 'dist'}/funnelfox-billing.js)`, 'err');
+          return;
+        }
+        const host = $('checkout');
+        host.innerHTML = '';
+        (state.placement === 'inline' ? $('inlineSlot') : $('sheetSlot')).appendChild(host);
+        if (myRun !== run) return;
+        const opts = buildOptions();
+        log(`createCheckout(template=${opts.template || 'classic'})`);
+        try {
+          window.Billing.configure({ orgId: state.org, baseUrl: state.base });
+          const c = await window.Billing.createCheckout({
+            ...opts,
+            // onTaxChange (not .on) so the first estimate, fired during init, is not missed
+            onTaxChange: t => {
+              if (myRun !== run) return;
+              renderTax(t);
+              log(`tax-change: total ${minor(t.amountTotal, t.currency)}, tax ${minor(t.taxAmount || 0, t.currency)}`);
+            },
+          });
+          if (myRun !== run) {
+            c.destroy();
+            return;
+          }
+          checkout = c;
+          c.on('tax-change', t => {
+            if (myRun !== run) return;
+            renderTax(t);
+            const code = (t.currency || '').toUpperCase();
+            if (lastSession && code && lastSession.charge_currency_code && code !== String(lastSession.charge_currency_code).toUpperCase()) {
+              lastSession = Object.assign({}, lastSession, { charge_currency_code: code, currency_resolution: 'after updatePrice' });
+              renderCurNote();
+            }
+          });
+          $('status').textContent = 'ready · orderId ' + (c.orderId || '');
+          log('ready', 'ok');
+          c.on('methods-available', m => log('methods: ' + m.join(', ')));
+          c.on('status-change', (s, p) => log(`status: ${p} → ${s}`));
+          c.on('error', e => log('error: ' + e.message, 'err'));
+          c.on('success', r => log('success ' + (r && r.orderId), 'ok'));
+        } catch (e) {
+          if (myRun !== run) return;
+          $('status').textContent = 'error: ' + e.message;
+          log('createCheckout failed: ' + e.message, 'err');
+        }
+      }
+      let timer = null;
+      const remount = (delay = 0) => {
+        clearTimeout(timer);
+        renderControls();
+        renderCode();
+        syncUrl();
+        timer = setTimeout(mount, delay);
+      };
+
+      $('tpl').addEventListener('click', e => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        state.template = b.dataset.v;
+        remount();
+      });
+      $('mode').addEventListener('click', e => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        state.mode = b.dataset.v;
+        remount();
+      });
+      $('amount').addEventListener('click', e => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        state.amount = b.dataset.v === 'on';
+        remount();
+      });
+      $('swatches').addEventListener('click', e => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        state.accent = b.dataset.c;
+        remount();
+      });
+      $('accentPicker').addEventListener('input', e => {
+        state.accent = e.target.value;
+        remount(350);
+      });
+      $('radius').addEventListener('input', e => {
+        state.radius = Number(e.target.value);
+        remount(450);
+      });
+      $('order').addEventListener('change', e => {
+        state.order = e.target.value;
+        remount();
+      });
+      $('apply').addEventListener('click', () => {
+        state.org = $('org').value.trim() || DEFAULTS.org;
+        state.base = $('base').value.trim() || DEFAULTS.base;
+        loadPricePoints().then(remount);
+      });
+      $('sdk').addEventListener('click', e => {
+        const b = e.target.closest('button');
+        if (!b || b.dataset.v === state.sdk) return;
+        // the two builds are separate UMD bundles: switching reloads the page with the other one
+        state.sdk = b.dataset.v;
+        syncUrl();
+        location.reload();
+      });
+      $('currency').addEventListener('change', e => {
+        state.cur = e.target.value;
+        lastCall = null;
+        renderPlans();
+        remount();
+      });
+      $('country').addEventListener('change', e => {
+        const v = e.target.value.trim().toUpperCase();
+        state.country = /^[A-Z]{2}$/.test(v) ? v : '';
+        lastCall = null;
+        remount();
+      });
+      $('newUser').addEventListener('click', () => {
+        state.externalId = 'user_' + Math.random().toString(36).slice(2, 8);
+        log('new externalId ' + state.externalId);
+        remount();
+      });
+      $('copy').addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(codeLines().join('\n'));
+          $('copy').textContent = 'Copied';
+          setTimeout(() => ($('copy').textContent = 'Copy'), 1200);
+        } catch (e) {}
+      });
+
+      // ---------- real price points ----------
+      let pricePoints = [];
+      let lastCall = null;
+      const byIdent = id => pricePoints.find(p => p.ident === id);
+      function currentPrice() {
+        return state.plans[state.sel] || state.plans.find(Boolean) || DEFAULTS.plans[1];
+      }
+      function money(amount, cur) {
+        try {
+          return new Intl.NumberFormat('en-US', { style: 'currency', currency: cur.code, maximumFractionDigits: cur.minor_units }).format(Number(amount));
+        } catch (e) {
+          return (cur.symbol || '') + amount;
+        }
+      }
+      const UNIT = { minutes: 'minute', hours: 'hour', days: 'day', weeks: 'week', months: 'month', years: 'year' };
+      const span = (n, unit) => `${n}-${UNIT[unit] || unit}`;
+      const every = (n, unit) => (Number(n) === 1 ? UNIT[unit] || unit : `${n} ${unit}`);
+      // {title, sub, today, text} for a price point, in paywall wording
+      // the price point as the paywall shows it: in the chosen local currency when the price point has it
+      function local(p, code = state.cur) {
+        const lp = code && (p.prices || []).find(x => x.currency_code === code);
+        if (!lp) return p;
+        let minorUnits = 2;
+        try {
+          minorUnits = new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits;
+        } catch (e) {}
+        return Object.assign({}, p, {
+          currency: { code, symbol: '', minor_units: minorUnits },
+          next_price: lp.next_price,
+          intro_paid_trial_price: lp.intro_paid_trial_price,
+          lifetime_price: lp.lifetime_price,
+        });
+      }
+      function renderCurrencySelect() {
+        const p = byIdent(currentPrice());
+        const base = p && p.currency ? p.currency.code : 'USD';
+        const codes = p ? (p.prices || []).map(x => x.currency_code).filter(c => c !== base) : [];
+        if (state.cur && !codes.includes(state.cur)) codes.unshift(state.cur);
+        $('currency').innerHTML =
+          `<option value="">${h(base)}: валюта тарифа, displayCurrency не передаём</option>` +
+          codes
+            .map(c => {
+              const has = p && (p.prices || []).some(x => x.currency_code === c);
+              return `<option value="${h(c)}">${h(c)}${has ? ' · ' + h(describe(p, c).today) : ' · нет цены у этого тарифа'}</option>`;
+            })
+            .join('');
+        $('currency').value = state.cur;
+        $('currency').disabled = !p;
+      }
+      function describe(p, code = state.cur) {
+        p = local(p, code);
+        const c = p.currency || { code: 'USD', symbol: '$', minor_units: 2 };
+        const next = p.next_price != null ? money(p.next_price, c) : '';
+        const per = p.next_period_duration ? every(p.next_period, p.next_period_duration) : '';
+        if (p.lifetime_price != null) {
+          const v = money(p.lifetime_price, c);
+          return { title: 'Lifetime access', sub: 'One-time payment', today: v, text: `${v} once` };
+        }
+        if (p.intro_type === 'paid_trial') {
+          const t = money(p.intro_paid_trial_price, c);
+          return {
+            title: `${span(p.intro_paid_trial_period, p.intro_paid_trial_period_duration)} trial`,
+            sub: `then ${next} / ${per}`,
+            today: t,
+            text: `${t} trial, then ${next} / ${per}`,
+          };
+        }
+        if (p.intro_type === 'free_trial') {
+          return {
+            title: `Free ${span(p.intro_free_trial_period, p.intro_free_trial_period_duration)} trial`,
+            sub: `then ${next} / ${per}`,
+            today: money(0, c),
+            text: `free trial, then ${next} / ${per}`,
+          };
+        }
+        return {
+          title: `${span(p.next_period, p.next_period_duration)} plan`,
+          sub: `${next} every ${per}`,
+          today: next,
+          text: `${next} / ${per}`,
+        };
+      }
+      function renderPlans() {
+        const box = $('plans');
+        box.innerHTML = state.plans
+          .map((id, i) => {
+            const p = byIdent(id);
+            if (!p) return '';
+            const d = describe(p);
+            return `<button type="button" class="f-plan" data-i="${i}" aria-pressed="${i === state.sel}">${
+              i === 1 ? '<span class="f-badge">Most popular</span>' : ''
+            }<span class="dot"></span><span><b>${h(d.title)}</b><small>${h(d.sub)}</small></span><span class="price">${h(d.today)}<s>today</s></span></button>`;
+          })
+          .join('');
+      }
+      function renderPlanSelects() {
+        const opts = pricePoints.map(p => `<option value="${h(p.ident)}">${h(describe(p).text)} · ${h(p.ident.slice(-6))}</option>`).join('');
+        [0, 1, 2].forEach(i => {
+          $('plan' + i).innerHTML = opts;
+          $('plan' + i).value = state.plans[i] || '';
+        });
+      }
+      async function loadPricePoints() {
+        $('ppNote').textContent = 'Загружаю price points…';
+        try {
+          const r = await fetch(`/api/price_points?org=${encodeURIComponent(state.org)}&base=${encodeURIComponent(state.base)}`);
+          const j = await r.json();
+          pricePoints = (j.data && j.data.price_points) || [];
+        } catch (e) {
+          pricePoints = [];
+        }
+        // keep the chosen plans when they exist in this org, otherwise pick recurring ones
+        const fallback = pricePoints.filter(p => ['weeks', 'months'].includes(p.next_period_duration)).map(p => p.ident);
+        state.plans = state.plans.map((id, i) => (byIdent(id) ? id : fallback[i] || (pricePoints[i] || {}).ident || id));
+        $('ppNote').textContent = pricePoints.length
+          ? `${pricePoints.length} price points в ${state.org}. Клик по тарифу на пейволе вызывает checkout.updatePrice().`
+          : 'Не удалось загрузить price points для этого org.';
+        renderPlanSelects();
+        renderPlans();
+        renderCurrencySelect();
+        renderCode();
+      }
+      function minor(value, code) {
+        try {
+          const f = new Intl.NumberFormat('en-US', { style: 'currency', currency: code.toUpperCase() });
+          return f.format(value / Math.pow(10, f.resolvedOptions().maximumFractionDigits));
+        } catch (e) {
+          return value + ' ' + code;
+        }
+      }
+      let taxTimer = null;
+      function renderTax(t) {
+        const box = $('tax');
+        clearTimeout(taxTimer);
+        if (!t) {
+          box.innerHTML = '<span class="muted">Recalculating tax for your country…</span>';
+          taxTimer = setTimeout(() => {
+            box.innerHTML = '<span class="muted">Tax, if any, is added at checkout for your country.</span>';
+          }, 10000);
+          return;
+        }
+        const total = minor(t.amountTotal, t.currency);
+        const tax = t.taxAmount || 0;
+        const entry = (t.taxBreakdown || [])[0] || {};
+        const rate = t.taxRate != null ? t.taxRate : entry.percentage != null ? Number(entry.percentage) : null;
+        const where = entry.country ? h(` · ${entry.country}${entry.subdivision ? '-' + entry.subdivision : ''}`) : '';
+        const label = `${(entry.taxType || 'tax').toUpperCase() === 'VAT' ? 'VAT' : 'Tax'}${rate != null ? ' ' + rate + '%' : ''}${where}`;
+        if (!tax) {
+          box.innerHTML = `<div class="row total"><span>Total today</span><span>${total}</span></div><span class="muted">No tax for your country</span>`;
+        } else if (t.taxBehavior === 'inclusive') {
+          box.innerHTML = `<div class="row total"><span>Total today</span><span>${total}</span></div><span class="muted">Includes ${label}: ${minor(tax, t.currency)}</span>`;
+        } else {
+          box.innerHTML = `<div class="row"><span class="muted">Plan price</span><span>${minor(t.amountTotal - tax, t.currency)}</span></div><div class="row"><span class="muted">${label}</span><span>+${minor(tax, t.currency)}</span></div><div class="row total"><span>Total today</span><span>${total}</span></div>`;
+        }
+      }
+
+      async function selectPlan(i) {
+        if (i === state.sel) return;
+        state.sel = i;
+        renderPlans();
+        syncUrl();
+        const id = currentPrice();
+        const loc = displayLocale();
+        const locArg = Object.keys(loc).length
+          ? `, undefined, { ${Object.entries(loc).map(([k, v]) => `${k}: '${v}'`).join(', ')} }`
+          : '';
+        lastCall = [`// plan switch on the paywall: same checkout, no re-render`, `await checkout.updatePrice('${id}'${locArg});`];
+        renderCode();
+        renderCurrencySelect();
+        if (!checkout) return remount();
+        log(`updatePrice(${id})`);
+        renderTax(null);
+        $('status').textContent = 'updating price…';
+        try {
+          const myRun = run;
+          await checkout.updatePrice(id, undefined, Object.keys(loc).length ? loc : undefined);
+          if (myRun !== run) return;
+          $('status').textContent = 'ready · price ' + id;
+          log('price updated', 'ok');
+        } catch (e) {
+          log('updatePrice failed: ' + e.message, 'err');
+          remount();
+        }
+      }
+      $('plans').addEventListener('click', e => {
+        const b = e.target.closest('.f-plan');
+        if (b) selectPlan(Number(b.dataset.i));
+      });
+      [0, 1, 2].forEach(i =>
+        $('plan' + i).addEventListener('change', e => {
+          state.plans[i] = e.target.value;
+          renderPlans();
+          if (i === state.sel) {
+            lastCall = null;
+            remount();
+          } else {
+            syncUrl();
+            renderCode();
+          }
+        })
+      );
+
+      $('placement').addEventListener('click', e => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        state.placement = b.dataset.v;
+        $('phone').classList.add('sheet-open');
+        remount();
+      });
+      $('cta').addEventListener('click', () => {
+        if (state.placement === 'inline') {
+          $('inlineSlot').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else {
+          $('phone').classList.add('sheet-open');
+        }
+      });
+      $('closeSheet').addEventListener('click', () => $('phone').classList.remove('sheet-open'));
+      $('backdrop').addEventListener('click', () => $('phone').classList.remove('sheet-open'));
+      let left = 599;
+      setInterval(() => {
+        left = left > 0 ? left - 1 : 599;
+        $('timer').textContent = String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0');
+      }, 1000);
+
+      loadPricePoints();
+      mount();
+    </script>
+  </body>
+</html>

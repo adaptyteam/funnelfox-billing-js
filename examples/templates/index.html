@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Checkout templates demo</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 24px 16px;
+        font-family:
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          Roboto,
+          sans-serif;
+        background: #ffffff;
+        color: #111318;
+      }
+      body.dark {
+        background: #0f1115;
+        color: #f1f2f5;
+      }
+      h1 {
+        font-size: 18px;
+        margin: 0 0 4px;
+        text-align: center;
+      }
+      .meta {
+        font-size: 12px;
+        opacity: 0.6;
+        text-align: center;
+        margin: 0 0 20px;
+      }
+      #log {
+        font: 11px/1.4 ui-monospace, Menlo, monospace;
+        opacity: 0.6;
+        margin-top: 24px;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <!--
+      Local demo of checkout templates against a sandbox org on the production API (override with org, price, base).
+      Query params: template=classic|express|wallet-first|tiles, mode=light|dark,
+      accent=%23ff6a13, radius=12, price=<priceId>, order=APPLE_PAY,PAYPAL,PAYMENT_CARD
+      Run from the repo root after `npm run build`: npx http-server -p 8080 . then open
+      http://localhost:8080/examples/templates/?template=express
+    -->
+    <h1 id="title">Checkout</h1>
+    <p class="meta" id="meta"></p>
+    <div id="checkout"></div>
+    <div id="log"></div>
+    <script src="../../dist/funnelfox-billing.js"></script>
+    <script>
+      const p = new URLSearchParams(location.search);
+      const template = p.get('template') || undefined;
+      const mode = p.get('mode') || undefined;
+      if (mode === 'dark') document.body.classList.add('dark');
+      const theme = {
+        mode,
+        accentColor: p.get('accent') || undefined,
+        borderRadius: p.get('radius') ? Number(p.get('radius')) : undefined,
+      };
+      const order = p.get('order') ? p.get('order').split(',') : undefined;
+      document.getElementById('title').textContent =
+        'Template: ' + (template || 'classic (default)');
+      document.getElementById('meta').textContent = JSON.stringify(theme);
+      const log = msg =>
+        (document.getElementById('log').textContent += msg + '\n');
+      const externalId = 'tpl-demo-' + Date.now();
+
+      window.Billing.createCheckout({
+        orgId: p.get('org') || 'sndbx_697e4e7150b8e5',
+        priceId: p.get('price') || 'price_01M84TVZHZ3FG3SDSSZF5SHDR8',
+        customer: {
+          externalId,
+          email: externalId + '@example.com',
+          countryCode: 'US',
+        },
+        container: '#checkout',
+        template,
+        theme,
+        paymentMethodOrder: order,
+        apiConfig: {
+          baseUrl: p.get('base') || 'https://billing.funnelfox.com',
+        },
+      })
+        .then(checkout => {
+          log('checkout ready');
+          checkout.on('methods-available', m => log('methods: ' + m.join(', ')));
+          window.__checkout = checkout;
+        })
+        .catch(e => log('error: ' + (e && e.message)));
+    </script>
+  </body>
+</html>
