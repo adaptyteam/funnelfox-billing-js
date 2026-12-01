@@ -306,3 +306,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Stripe.js is no longer downloaded when the SDK is imported: it loads only once a client session returns a Stripe key. Checkouts and funnels without Stripe stop requesting `js.stripe.com` and opening Stripe's `m.stripe.network` frame (~258 kB on every page). On Stripe checkouts the script now starts loading after the client session instead of with the page. (FFB-647)
 - One-click 3DS: when `threeDSTimeoutMs` runs out on a native Primer 3DS challenge (`3DS_AUTHENTICATION`), the bank window now closes together with the switch to the fallback. Before, it stayed on top of the page with no way to close it, and only a reload helped. (FFB-864)
+
+## [Unreleased]
+
+- `TaxInfo` now carries `recurringAmountTotal` and `recurringTaxAmount` from Billing's `recurring_amount_total` and `recurring_tax_amount`, in every `onTaxChange` (Primer, Stripe card form, wallet, method group): the regular charge after any trial or intro with tax on top, and that tax. Billing reports them for trial plans too, where `amountTotal` is the first payment (0 for a free trial), so the host can show a trial plan's regular price with tax. Omitted when Billing does not send them. (PAY-465)
