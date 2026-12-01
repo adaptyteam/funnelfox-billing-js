@@ -51,6 +51,10 @@ const PRIMER_OVERLAY_SELECTOR = '#primer-overlay';
 const PRIMER_OVERLAY_CLOSE_SELECTOR =
   '[data-testid="OverlayContent.closeButton"]';
 
+/** An open native 3DS scene (Primer 2.59.10; several instances may each have one, same id). */
+const PRIMER_NATIVE_3DS_OPEN_SCENE_SELECTOR =
+  '[id="primer-checkout-scene-3ds"][aria-hidden="false"]';
+
 export type ThreeDSRunResult =
   | { kind: 'resumed'; response: CreatePaymentResponse }
   | { kind: 'failed'; error: Error }
@@ -123,6 +127,25 @@ export function dismissPrimerOverlay(): void {
     PRIMER_OVERLAY_CLOSE_SELECTOR
   );
   button?.click();
+  removeOpenNativeThreeDSScenes();
+}
+
+/**
+ * The native 3DS challenge (3DS_AUTHENTICATION) has no close button. Primer renders each headless
+ * instance into its own <div> appended to <body>, so removing that root closes the bank window of
+ * the abandoned instance only; Primer's own `onChallengeEnd` is a no-op once the node is gone.
+ * Scenes of a Universal Checkout sit inside the merchant's container and are left alone.
+ */
+function removeOpenNativeThreeDSScenes(): void {
+  const scenes = document.querySelectorAll<HTMLElement>(
+    PRIMER_NATIVE_3DS_OPEN_SCENE_SELECTOR
+  );
+  scenes.forEach(scene => {
+    const root = scene.parentElement;
+    if (root && root.parentElement === document.body) {
+      root.remove();
+    }
+  });
 }
 
 /** Hides Primer's overlay until the returned function is called. */

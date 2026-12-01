@@ -147,6 +147,43 @@ describe('runOneClickThreeDS', () => {
     expect(clicked).toHaveBeenCalledTimes(1);
   });
 
+  test('P4c: timeout closes the native 3DS window of this headless instance only', async () => {
+    installPrimer({ scenario: challengeNeverEnds });
+    routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
+    // Primer renders each headless instance into its own <div> appended to <body>; the native
+    // 3DS challenge (3DS_AUTHENTICATION) lives in its #primer-checkout-scene-3ds, not in #primer-overlay.
+    const headlessRoot = (ariaHidden: 'true' | 'false') => {
+      const root = document.createElement('div');
+      root.innerHTML =
+        `<div id="primer-checkout-scene-3ds" aria-hidden="${ariaHidden}">` +
+        '<div id="primer-checkout-3ds-modal"><iframe id="primer-3ds-challenge"></iframe></div>' +
+        '</div>';
+      document.body.appendChild(root);
+      return root;
+    };
+    const fallbackForm = headlessRoot('true');
+    const abandoned = headlessRoot('false');
+    const merchantContainer = document.createElement('section');
+    merchantContainer.innerHTML =
+      '<div id="primer-checkout"><div id="primer-checkout-scene-3ds" aria-hidden="false"></div></div>';
+    document.body.appendChild(merchantContainer);
+
+    jest.useFakeTimers();
+    const promise = runOneClickThreeDS(params({ timeoutMs: 3000 }));
+    await jest.advanceTimersByTimeAsync(3019);
+    expect(abandoned.isConnected).toBe(true);
+    await jest.advanceTimersByTimeAsync(2);
+    await expect(promise).resolves.toEqual({ kind: 'abandoned' });
+    expect(abandoned.isConnected).toBe(false);
+    expect(document.getElementById('primer-3ds-challenge')).toBe(
+      fallbackForm.querySelector('#primer-3ds-challenge')
+    );
+    expect(fallbackForm.isConnected).toBe(true);
+    expect(merchantContainer.querySelector('#primer-checkout')).not.toBeNull();
+    fallbackForm.remove();
+    merchantContainer.remove();
+  });
+
   test('P4b: an invalid timeout falls back to the default', async () => {
     installPrimer({ scenario: challengeNeverEnds });
     routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
