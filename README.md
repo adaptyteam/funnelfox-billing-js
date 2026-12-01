@@ -170,7 +170,7 @@ When using the default skin, the container element must have the following CSS p
 - `options.applePayButtonContainer` (string, optional) - Container selector for Apple Pay button
 - `options.paymentMethodOrder` (array, optional) - Custom order for payment methods. Available values: `'PAYMENT_CARD'`, `'PAYPAL'`, `'GOOGLE_PAY'`, `'APPLE_PAY'`. Defaults to `['PAYMENT_CARD', 'PAYPAL', 'GOOGLE_PAY', 'APPLE_PAY']`
 - `options.template` (string, optional) - Layout of the built-in checkout: `'classic'` (default, unchanged), `'express'`, `'wallet-first'` or `'tiles'`. See [Checkout Templates](#checkout-templates)
-- `options.theme` (object, optional) - `{ accentColor, mode: 'light' | 'dark', borderRadius }` for the non-classic templates. Ignored by `'classic'`
+- `options.theme` (object, optional) - `{ accentColor, mode: 'light' | 'dark', borderRadius, showAmount }` for the non-classic templates. Ignored by `'classic'`
 - `options.onInitialized` (function, optional) - Initialized callback
 - `options.onSuccess` (function, optional) - Success callback
 - `options.onError` (function, optional) - Error callback
@@ -623,6 +623,8 @@ const checkout = await createCheckout({
 ```
 
 Use `mode: 'dark'` on a dark page: the template keeps the page background and switches text, fields and buttons to light-on-dark. Give `accentColor` as hex so the button text can pick black or white for contrast. `theme` is ignored when `template` is `'classic'` or omitted. Your `paypal` / `googlePay` / `applePay` options still win over the template's button defaults.
+
+Templates apply to `createCheckout` only; `initMethod` and `createMethodGroup` render single methods and are not affected. With `showAmount`, the button shows the amount only while the client session knows it (an amount and a currency in the session, or the latest tax recalculation); otherwise, and while a price update is in flight, it reads "Continue".
 
 ### Using `initMethod` for Single Payment Methods
 
