@@ -29,7 +29,9 @@ jest.mock('../src/skins/card', () => ({
     init() {
       this.el.insertAdjacentHTML(
         'afterbegin',
-        '<div id="cardNumberInput"></div><div id="expiryInput"></div><div id="cvvInput"></div><input id="cardHolderInput">'
+        '<div id="cardNumberInput"></div><div id="expiryInput"></div>' +
+          '<div id="cvvInput"><svg><defs><clipPath id="clip0_0_1"></clipPath></defs><g clip-path="url(#clip0_0_1)"></g></svg></div>' +
+          '<label for="cardHolderInput">Cardholder</label><input id="cardHolderInput">'
       );
     }
     getCardInputElements() {
@@ -53,15 +55,16 @@ const { APPLE_PAY, GOOGLE_PAY, PAYPAL, PAYMENT_CARD } = PaymentMethod;
 
 async function mount(
   template: CheckoutTemplate,
-  extra: Partial<CheckoutConfig> = {}
+  extra: Partial<CheckoutConfig> = {},
+  containerId = 'checkout'
 ) {
   const container = document.createElement('div');
-  container.id = 'checkout';
+  container.id = containerId;
   document.body.appendChild(container);
   const skin = (await createTemplateSkin({
     priceId: 'p',
     customer: { externalId: 'u' },
-    container: '#checkout',
+    container: `#${containerId}`,
     template,
     ...extra,
   } as CheckoutConfig)) as TemplateSkin;
@@ -144,9 +147,15 @@ describe('express', () => {
   test('renders wallet containers, a divider and an open card form', async () => {
     const { skin, root } = await mount('express');
     expect(root.dataset.ffTemplate).toBe('express');
-    expect(root.querySelector('#applePayButton')).not.toBeNull();
-    expect(root.querySelector('#googlePayButton')).not.toBeNull();
-    expect(root.querySelector('#paypalButton')).not.toBeNull();
+    expect(
+      root.querySelector('.ff-tpl-method--apple-pay .ff-tpl-wallet-button')
+    ).not.toBeNull();
+    expect(
+      root.querySelector('.ff-tpl-method--google-pay .ff-tpl-wallet-button')
+    ).not.toBeNull();
+    expect(
+      root.querySelector('.ff-tpl-method--paypal .ff-tpl-wallet-button')
+    ).not.toBeNull();
     expect(root.querySelector('.ff-tpl-card-toggle')).toBeNull();
     expect(root.querySelector('.ff-tpl-card-panel.is-collapsed')).toBeNull();
 
@@ -156,9 +165,9 @@ describe('express', () => {
     expect(visible(root, '.ff-tpl-method--apple-pay')).toBe(true);
     expect(visible(root, '.ff-tpl-method--paypal')).toBe(true);
     expect(visible(root, '.ff-tpl-method--google-pay')).toBe(false);
-    expect(root.querySelector<HTMLElement>('#cardForm').style.display).toBe(
-      'block'
-    );
+    expect(
+      root.querySelector<HTMLElement>('.ff-tpl-card-form').style.display
+    ).toBe('block');
   });
 
   test('without wallets there is nothing above the card form', async () => {
@@ -181,10 +190,10 @@ describe('express', () => {
       buttonShape: 'pill',
     });
     expect(options.paymentButtonElements.applePay).toBe(
-      root.querySelector('#applePayButton')
+      root.querySelector('.ff-tpl-method--apple-pay .ff-tpl-wallet-button')
     );
     expect((options.cardElements as { button: HTMLElement }).button).toBe(
-      root.querySelector('#submitButton')
+      root.querySelector('.ff-tpl-submit')
     );
     expect(root.classList.contains('ff-tpl--dark')).toBe(true);
     expect(root.style.getPropertyValue('--ff-accent')).toBe('#ff6a13');
@@ -218,7 +227,7 @@ describe('express', () => {
     const { skin, root, container } = await mount('express');
     skin.onSuccess();
     expect(root.querySelector('.ff-tpl-success')).not.toBeNull();
-    expect(root.querySelector('#cardForm')).toBeNull();
+    expect(root.querySelector('.ff-tpl-card-form')).toBeNull();
     skin.onDestroy();
     expect(container.querySelector('.ff-tpl')).toBeNull();
   });
@@ -380,7 +389,7 @@ describe('amount on the pay button', () => {
   test('by default the button says Continue even when the amount is known', async () => {
     const { skin, root } = await mount('express');
     skin.onAmountChange({ value: 999, currency: 'usd' });
-    expect(root.querySelector('#submitButton span').textContent).toBe(
+    expect(root.querySelector('.ff-tpl-submit span').textContent).toBe(
       'Continue'
     );
   });
@@ -389,7 +398,7 @@ describe('amount on the pay button', () => {
     const { skin, root } = await mount('express', {
       theme: { showAmount: true },
     });
-    const label = () => root.querySelector('#submitButton span').textContent;
+    const label = () => root.querySelector('.ff-tpl-submit span').textContent;
     expect(label()).toBe('Continue');
     skin.onAmountChange({ value: 999, currency: 'usd' });
     expect(label()).toBe('Pay $9.99');
@@ -412,4 +421,59 @@ test('rejects a non-template name', () => {
         template: 'classic',
       } as CheckoutConfig)
   ).toThrow('Unknown checkout template');
+});
+
+describe('two checkouts on one page', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  test.each(['express', 'wallet-first', 'tiles'] as const)(
+    '%s: every id is unique and every reference stays inside its own checkout',
+    async template => {
+      const first = await mount(template, {}, 'checkout-a');
+      const second = await mount(template, {}, 'checkout-b');
+      const ids = Array.from(document.querySelectorAll('[id]')).map(
+        el => el.id
+      );
+      expect(new Set(ids).size).toBe(ids.length);
+
+      for (const { root } of [first, second]) {
+        const refs: string[] = [];
+        root
+          .querySelectorAll('[for]')
+          .forEach(el => refs.push(el.getAttribute('for')));
+        root
+          .querySelectorAll('[aria-controls], [aria-labelledby]')
+          .forEach(el =>
+            refs.push(
+              el.getAttribute('aria-controls') ??
+                el.getAttribute('aria-labelledby')
+            )
+          );
+        root
+          .querySelectorAll('[clip-path]')
+          .forEach(el =>
+            refs.push(
+              el.getAttribute('clip-path').replace(/^url\(#(.*)\)$/, '$1')
+            )
+          );
+        expect(refs.length).toBeGreaterThan(0);
+        refs.forEach(ref =>
+          expect(root.contains(document.getElementById(ref))).toBe(true)
+        );
+      }
+
+      // Each checkout still finds its own parts.
+      for (const { skin, root } of [first, second]) {
+        const options = skin.getCheckoutOptions();
+        expect(root.contains(options.paymentButtonElements.paypal)).toBe(true);
+        expect(
+          root.contains(
+            (options.cardElements as { button: HTMLElement }).button
+          )
+        ).toBe(true);
+      }
+    }
+  );
 });

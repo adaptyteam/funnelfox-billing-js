@@ -16,6 +16,7 @@ import {
 import { merge } from '../../utils/helpers';
 import { isTemplateSkin, type TemplateSkinName } from '../template-names';
 import { methodKey, successMarkup, templateMarkup } from './markup';
+import { scopeIds } from './scope-ids';
 import {
   resolveTheme,
   themeCardInputStyle,
@@ -123,7 +124,8 @@ export class TemplateSkin implements Skin {
       this.rootEl.style.setProperty(k, v)
     );
 
-    const cardFormEl = this.rootEl.querySelector<HTMLElement>('#cardForm');
+    const cardFormEl =
+      this.rootEl.querySelector<HTMLElement>('.ff-tpl-card-form');
     this.cardInstance = new CardSkin(
       cardFormEl,
       this.checkoutConfig,
@@ -131,7 +133,7 @@ export class TemplateSkin implements Skin {
     );
     await this.cardInstance.init();
     const button =
-      this.rootEl.querySelector<HTMLButtonElement>('#submitButton');
+      this.rootEl.querySelector<HTMLButtonElement>('.ff-tpl-submit');
     if (!button) {
       throw new Error('Submit button is missing in the checkout template');
     }
@@ -139,6 +141,7 @@ export class TemplateSkin implements Skin {
       ...this.cardInstance.getCardInputElements(),
       button,
     };
+    scopeIds(this.rootEl);
     this.wireInteractions();
   }
 
@@ -240,10 +243,14 @@ export class TemplateSkin implements Skin {
   }
 
   private getPaymentButtonElements(): PaymentButtonElements {
+    const button = (method: PaymentMethod) =>
+      this.methodEl(method)?.querySelector<HTMLElement>(
+        '.ff-tpl-wallet-button'
+      );
     return {
-      paypal: this.rootEl.querySelector<HTMLElement>('#paypalButton'),
-      googlePay: this.rootEl.querySelector<HTMLElement>('#googlePayButton'),
-      applePay: this.rootEl.querySelector<HTMLElement>('#applePayButton'),
+      paypal: button(PaymentMethod.PAYPAL),
+      googlePay: button(PaymentMethod.GOOGLE_PAY),
+      applePay: button(PaymentMethod.APPLE_PAY),
     };
   }
 
@@ -370,7 +377,7 @@ export class TemplateSkin implements Skin {
 
   /** With theme.showAmount the pay button reads "Pay $9.99" while the amount due today is known and above zero. */
   onAmountChange = (amount: { value: number; currency: string } | null) => {
-    const label = this.rootEl?.querySelector('#submitButton span');
+    const label = this.rootEl?.querySelector('.ff-tpl-submit span');
     if (!label) return;
     const text =
       this.showAmount && amount && amount.value > 0
