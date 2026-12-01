@@ -147,42 +147,56 @@ describe('runOneClickThreeDS', () => {
     expect(clicked).toHaveBeenCalledTimes(1);
   });
 
-  test('P4c: timeout closes the native 3DS window of this headless instance only', async () => {
-    installPrimer({ scenario: challengeNeverEnds });
-    routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
+  test('P4c: timeout closes the native 3DS window of this run only, not other instances', async () => {
     // Primer renders each headless instance into its own <div> appended to <body>; the native
     // 3DS challenge (3DS_AUTHENTICATION) lives in its #primer-checkout-scene-3ds, not in #primer-overlay.
-    const headlessRoot = (ariaHidden: 'true' | 'false') => {
+    const headlessRoot = () => {
       const root = document.createElement('div');
       root.innerHTML =
-        `<div id="primer-checkout-scene-3ds" aria-hidden="${ariaHidden}">` +
-        '<div id="primer-checkout-3ds-modal"><iframe id="primer-3ds-challenge"></iframe></div>' +
+        '<div id="primer-checkout-scene-3ds" aria-hidden="false">' +
+        '<div id="primer-checkout-3ds-modal"><iframe></iframe></div>' +
         '</div>';
       document.body.appendChild(root);
       return root;
     };
-    const fallbackForm = headlessRoot('true');
-    const abandoned = headlessRoot('false');
-    const merchantContainer = document.createElement('section');
-    merchantContainer.innerHTML =
-      '<div id="primer-checkout"><div id="primer-checkout-scene-3ds" aria-hidden="false"></div></div>';
-    document.body.appendChild(merchantContainer);
+    const otherLiveChallenge = headlessRoot();
+    let ownRoot: HTMLElement | null = null;
+    installPrimer({
+      scenario: (cb, log) => {
+        ownRoot = headlessRoot();
+        challengeNeverEnds(cb, log);
+      },
+    });
+    routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    jest.useFakeTimers();
+    const timeoutMs = 3000;
+    const promise = runOneClickThreeDS(params({ timeoutMs }));
+    await jest.advanceTimersByTimeAsync(timeoutMs - 500);
+    expect(ownRoot!.isConnected).toBe(true);
+    await jest.advanceTimersByTimeAsync(1000);
+    await expect(promise).resolves.toEqual({ kind: 'abandoned' });
+    expect(ownRoot!.isConnected).toBe(false);
+    expect(otherLiveChallenge.isConnected).toBe(true);
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.stringContaining('no Primer 3DS window')
+    );
+    otherLiveChallenge.remove();
+  });
+
+  test('P4d: timeout with no Primer 3DS window to close warns', async () => {
+    installPrimer({ scenario: challengeNeverEnds });
+    routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
     jest.useFakeTimers();
     const promise = runOneClickThreeDS(params({ timeoutMs: 3000 }));
-    // The open scene is the challenge: the timeout counts from it, not from revealDelayMs.
-    await jest.advanceTimersByTimeAsync(2900);
-    expect(abandoned.isConnected).toBe(true);
-    await jest.advanceTimersByTimeAsync(200);
+    await jest.advanceTimersByTimeAsync(4000);
     await expect(promise).resolves.toEqual({ kind: 'abandoned' });
-    expect(abandoned.isConnected).toBe(false);
-    expect(document.getElementById('primer-3ds-challenge')).toBe(
-      fallbackForm.querySelector('#primer-3ds-challenge')
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('no Primer 3DS window')
     );
-    expect(fallbackForm.isConnected).toBe(true);
-    expect(merchantContainer.querySelector('#primer-checkout')).not.toBeNull();
-    fallbackForm.remove();
-    merchantContainer.remove();
   });
 
   test('P4b: an invalid timeout falls back to the default', async () => {
