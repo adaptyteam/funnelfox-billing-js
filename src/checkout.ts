@@ -45,6 +45,7 @@ import type {
 } from '@primer-io/checkout-web';
 import { PaymentMethod } from './enums';
 import type { CardSessionFieldConfig, Skin, SkinFactory } from './skins/types';
+import { isTemplateSkin } from './skins/template-names';
 import { renderLoader, hideLoader } from './assets/loader/loader';
 import type {
   CheckoutRenderOptions,
@@ -465,6 +466,15 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
   };
 
+  private getSessionAmount = (): { value: number; currency: string } | null => {
+    const data = this.cachedSessionResponse?.data;
+    const value = data?.amount_total ?? data?.amount;
+    if (value == null || !data?.currency) {
+      return null;
+    }
+    return { value, currency: data.currency };
+  };
+
   private emitTaxInfo = (info: TaxInfo) => {
     this.lastTaxInfo = info;
     this.checkoutConfig.onTaxChange?.(info);
@@ -655,6 +665,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let cardElements: CardInputElementsWithButton;
     let paymentButtonElements: PaymentButtonElements;
     let checkoutOptions: CheckoutOptions;
+    let cardInputStyle: CheckoutRenderOptions['cardInputStyle'];
 
     if (
       !this.checkoutConfig.cardSelectors ||
@@ -675,12 +686,22 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       cardElements =
         defaultSkinCheckoutOptions.cardElements as CardInputElementsWithButton;
       paymentButtonElements = defaultSkinCheckoutOptions.paymentButtonElements;
-      checkoutOptions = this.getCheckoutOptions(defaultSkinCheckoutOptions);
+      // Only non-classic templates return a card input style; the classic skin keeps the built-in one.
+      const { cardInputStyle: skinCardInputStyle, ...skinCheckoutOptions } =
+        defaultSkinCheckoutOptions;
+      cardInputStyle = skinCardInputStyle;
+      checkoutOptions = this.getCheckoutOptions(skinCheckoutOptions);
     } else {
       if (this.checkoutConfig.paymentMethodOrder) {
         // eslint-disable-next-line no-console
         console.warn(
           'paymentMethodOrder is using only for default skin and will be ignored if you are using custom checkout'
+        );
+      }
+      if (isTemplateSkin(this.checkoutConfig.template)) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          'template and theme apply only to the built-in checkout and are ignored with cardSelectors/paymentButtonSelectors'
         );
       }
       cardElements = this.convertCardSelectorsToElements(
@@ -708,6 +729,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         onMethodRender: this.handleMethodRender,
         onMethodsAvailable: this.handleMethodsAvailable,
         onMethodRenderError: this.handleMethodRenderError,
+        cardInputStyle,
       }
     );
   }
@@ -855,6 +877,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let wasPaymentProcessedStarted = false;
     const checkoutConfig = { ...this.checkoutConfig };
     delete checkoutConfig.card;
+    // UI-only settings for the built-in skins; Primer never needs them.
+    delete checkoutConfig.template;
+    delete checkoutConfig.theme;
     return {
       ...checkoutConfig,
       ...options,
@@ -1134,8 +1159,18 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   // Creates containers to render hosted inputs with labels and error messages,
   // a card holder input with label and error, and a submit button.
   private async getDefaultSkinCheckoutOptions() {
-    const skinFactory = (await import('./skins/default'))
-      .default as SkinFactory;
+    const { template } = this.checkoutConfig;
+    if (template && template !== 'classic' && !isTemplateSkin(template)) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `Unknown checkout template "${String(template)}", using 'classic'`
+      );
+    }
+    const skinFactory = (
+      isTemplateSkin(this.checkoutConfig.template)
+        ? (await import('./skins/templates')).default
+        : (await import('./skins/default')).default
+    ) as SkinFactory;
     const skin: Skin = await skinFactory(
       this.checkoutConfig,
       this.cardSessionFieldConfig
@@ -1152,6 +1187,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.on(EVENTS.PURCHASE_COMPLETED, skin.onPurchaseCompleted);
     this.on(EVENTS.METHODS_AVAILABLE, skin.onMethodsAvailable);
     this.on(EVENTS.METHODS_AVAILABLE, this.hideInitializingLoader);
+    if (skin.onAmountChange) {
+      // Only template skins show the amount; the classic skin has no such hook.
+      const onAmountChange = skin.onAmountChange;
+      onAmountChange(this.getSessionAmount());
+      this.on(EVENTS.TAX_CHANGE, (info: TaxInfo) =>
+        onAmountChange({ value: info.amountTotal, currency: info.currency })
+      );
+    }
     return skin.getCheckoutOptions();
   }
   private async getCardDefaultSkinCheckoutOptions(node: HTMLElement) {

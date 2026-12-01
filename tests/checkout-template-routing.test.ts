@@ -1,0 +1,163 @@
+/**
+ * @jest-environment jsdom
+ */
+
+import { configure, createCheckout } from '../src';
+import { CheckoutConfig } from '../src/types';
+import PrimerWrapper from '../src/primer-wrapper';
+import defaultSkinFactory from '../src/skins/default';
+import templateSkinFactory from '../src/skins/templates';
+
+jest.mock('../src/primer-wrapper', () => {
+  return jest.fn().mockImplementation(() => ({
+    ensurePrimerAvailable: jest.fn(),
+    ensurePrimerLoaded: jest.fn().mockResolvedValue(undefined),
+    renderCheckout: jest.fn().mockResolvedValue(undefined),
+    destroy: jest.fn().mockResolvedValue(undefined),
+    disableButtons: jest.fn(),
+    validateContainer: jest.fn().mockReturnValue(document.createElement('div')),
+  }));
+});
+
+const TEMPLATE_INPUT_STYLE = { input: { base: { color: '#123456' } } };
+
+function stubSkin(checkoutConfig: CheckoutConfig, extra: object = {}) {
+  const container = document.querySelector(
+    checkoutConfig.container
+  ) as HTMLElement;
+  const element = () => {
+    const node = document.createElement('div');
+    container.appendChild(node);
+    return node;
+  };
+  return {
+    onLoaderChange: jest.fn(),
+    onError: jest.fn(),
+    onStatusChange: jest.fn(),
+    onSuccess: jest.fn(),
+    onDestroy: jest.fn(),
+    onInputError: jest.fn(),
+    onStartPurchase: jest.fn(),
+    onPurchaseFailure: jest.fn(),
+    onPurchaseCompleted: jest.fn(),
+    onMethodsAvailable: jest.fn(),
+    getCheckoutOptions: jest.fn().mockReturnValue({
+      cardElements: {
+        cardNumber: element(),
+        expiryDate: element(),
+        cvv: element(),
+        cardholderName: element(),
+        button: document.createElement('button'),
+      },
+      paymentButtonElements: {
+        paypal: element(),
+        googlePay: element(),
+        applePay: element(),
+      },
+      ...extra,
+    }),
+  };
+}
+
+jest.mock('../src/skins/default', () => ({
+  __esModule: true,
+  default: jest.fn(async (config: CheckoutConfig) => stubSkin(config)),
+}));
+
+const mockAmountChange = jest.fn();
+
+jest.mock('../src/skins/templates', () => ({
+  __esModule: true,
+  default: jest.fn(async (config: CheckoutConfig) => ({
+    ...stubSkin(config, { cardInputStyle: TEMPLATE_INPUT_STYLE }),
+    onAmountChange: mockAmountChange,
+  })),
+}));
+
+async function renderWith(extra: Partial<CheckoutConfig>) {
+  configure({ baseUrl: 'https://api.example.com', orgId: 'test-org' });
+  (global.fetch as jest.Mock).mockResolvedValue({
+    ok: true,
+    json: () =>
+      Promise.resolve({
+        status: 'success',
+        data: {
+          client_token: 'test-token',
+          order_id: 'order-123',
+          amount: 999,
+          currency: 'usd',
+        },
+      }),
+  } as Response);
+
+  await createCheckout({
+    priceId: 'price-123',
+    customer: { externalId: 'user-1', email: 'test@example.com' },
+    container: '#test-container',
+    ...extra,
+  });
+
+  const renderCheckout = (PrimerWrapper as unknown as jest.Mock).mock.results
+    .map(result => result.value)
+    .find(
+      instance => (instance.renderCheckout as jest.Mock).mock.calls.length > 0
+    ).renderCheckout as jest.Mock;
+  const [, primerOptions, renderOptions] = renderCheckout.mock.calls[0];
+  return { primerOptions, renderOptions };
+}
+
+describe('checkout template routing', () => {
+  beforeEach(() => {
+    (PrimerWrapper as unknown as jest.Mock).mockClear();
+    (defaultSkinFactory as jest.Mock).mockClear();
+    (templateSkinFactory as jest.Mock).mockClear();
+    mockAmountChange.mockClear();
+    const container = document.createElement('div');
+    container.id = 'test-container';
+    document.body.appendChild(container);
+  });
+
+  test.each([
+    ['no template', {}],
+    ['classic', { template: 'classic' as const }],
+    ['an unknown template', { template: 'neon' as never }],
+    [
+      'classic with a theme (theme is ignored)',
+      {
+        template: 'classic' as const,
+        theme: { accentColor: '#ff0000', mode: 'dark' as const },
+      },
+    ],
+  ])(
+    '%s keeps the classic skin and its built-in input style',
+    async (_, extra) => {
+      const { primerOptions, renderOptions } = await renderWith(extra);
+
+      expect(defaultSkinFactory).toHaveBeenCalledTimes(1);
+      expect(templateSkinFactory).not.toHaveBeenCalled();
+      expect(renderOptions.cardInputStyle).toBeUndefined();
+      expect(primerOptions).not.toHaveProperty('cardInputStyle');
+      // UI-only settings never reach Primer: classic gets the same options as before templates existed.
+      expect(primerOptions).not.toHaveProperty('template');
+      expect(primerOptions).not.toHaveProperty('theme');
+    }
+  );
+
+  test.each(['express', 'wallet-first', 'tiles'] as const)(
+    '%s uses the template skin and passes its input style to Primer inputs',
+    async template => {
+      const { primerOptions, renderOptions } = await renderWith({ template });
+
+      expect(templateSkinFactory).toHaveBeenCalledTimes(1);
+      expect(defaultSkinFactory).not.toHaveBeenCalled();
+      expect(renderOptions.cardInputStyle).toEqual(TEMPLATE_INPUT_STYLE);
+      // The amount due today from the session reaches the template's pay button.
+      expect(mockAmountChange).toHaveBeenCalledWith({
+        value: 999,
+        currency: 'usd',
+      });
+      // The input style is for hosted inputs only, never part of Primer's headless options.
+      expect(primerOptions).not.toHaveProperty('cardInputStyle');
+    }
+  );
+});

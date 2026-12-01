@@ -169,6 +169,8 @@ When using the default skin, the container element must have the following CSS p
 - `options.googlePayButtonContainer` (string, optional) - Container selector for Google Pay button
 - `options.applePayButtonContainer` (string, optional) - Container selector for Apple Pay button
 - `options.paymentMethodOrder` (array, optional) - Custom order for payment methods. Available values: `'PAYMENT_CARD'`, `'PAYPAL'`, `'GOOGLE_PAY'`, `'APPLE_PAY'`. Defaults to `['PAYMENT_CARD', 'PAYPAL', 'GOOGLE_PAY', 'APPLE_PAY']`
+- `options.template` (string, optional) - Layout of the built-in checkout: `'classic'` (default, unchanged), `'express'`, `'wallet-first'` or `'tiles'`. See [Checkout Templates](#checkout-templates)
+- `options.theme` (object, optional) - `{ accentColor, mode: 'light' | 'dark', borderRadius }` for the non-classic templates. Ignored by `'classic'`
 - `options.onInitialized` (function, optional) - Initialized callback
 - `options.onSuccess` (function, optional) - Success callback
 - `options.onError` (function, optional) - Error callback
@@ -589,6 +591,38 @@ const checkout = await createCheckout({
 - `'APPLE_PAY'` - Apple Pay payment
 
 By default, payment methods are shown in the order: Card, PayPal, Google Pay, Apple Pay. You can reorder them to match your business priorities or regional preferences.
+
+### Checkout Templates
+
+The built-in checkout (used when you don't pass `cardSelectors` / `paymentButtonSelectors`) comes in four layouts:
+
+| `template`            | Layout                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `'classic'` (default) | Accordion of radio cards, one per payment method. Omitting `template` gives exactly this, unchanged.                           |
+| `'express'`           | Wallet buttons on top, an "or pay with card" divider, the card form always open below.                                         |
+| `'wallet-first'`      | Like `'express'`, but the card form is collapsed behind a "Pay with card" toggle. Opens by itself when no wallet is available. |
+| `'tiles'`             | Payment methods as a row of tiles; the selected method's card form or wallet button shows below.                               |
+
+The device wallet works as before: Apple Pay where it's available, otherwise Google Pay. `paymentMethodOrder` sets the order of wallets (and of tiles); methods left out of it are hidden.
+
+Non-classic templates take theme tokens. They style the template's own markup and Primer's hosted card fields:
+
+```javascript
+const checkout = await createCheckout({
+  priceId: 'price_123',
+  customer: { externalId: 'user_456', email: 'user@example.com' },
+  container: '#checkout',
+  template: 'express',
+  theme: {
+    accentColor: '#ff6a13', // pay button, selected tile, focus ring
+    mode: 'dark', // 'light' (default) or 'dark'
+    borderRadius: 16, // px, 0–28, default 12
+    showAmount: true, // pay button reads "Pay $9.99" instead of "Continue" (default false)
+  },
+});
+```
+
+Use `mode: 'dark'` on a dark page: the template keeps the page background and switches text, fields and buttons to light-on-dark. Give `accentColor` as hex so the button text can pick black or white for contrast. `theme` is ignored when `template` is `'classic'` or omitted. Your `paypal` / `googlePay` / `applePay` options still win over the template's button defaults.
 
 ### Using `initMethod` for Single Payment Methods
 
