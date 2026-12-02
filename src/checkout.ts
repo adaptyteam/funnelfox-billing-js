@@ -55,6 +55,7 @@ import type {
   MetadataType,
   PaymentStartedInfo,
   TaxInfo,
+  TaxRecalculationResponse,
 } from './types';
 import { loadStripe } from '@stripe/stripe-js/pure';
 import { renderError } from './assets/error/error';
@@ -130,6 +131,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private taxRecalcDebounce?: ReturnType<typeof setTimeout>;
   private taxRecalcSeq = 0;
   private lastTaxInfo?: TaxInfo;
+  private onAmountChange?: (
+    amount: { value: number; currency: string } | null
+  ) => void;
   private activePaymentMethodType?: PaymentMethod;
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
@@ -521,6 +525,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   receiveTaxInfo = (info: TaxInfo) => {
     this.emitTaxInfo(info);
+    this.onAmountChange?.({ value: info.amountTotal, currency: info.currency });
   };
 
   receiveTaxError = (err: Error) => {
@@ -1000,14 +1005,21 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       const displayCountry =
         displayLocale?.displayCountry ?? this.checkoutConfig.displayCountry;
       if (sendToBilling) {
-        await this.apiClient.updateClientSession({
+        const response = (await this.apiClient.updateClientSession({
           orderId: this.orderId,
           clientToken: this.clientToken,
           priceId: newPriceId,
           clientMetadata,
           displayCurrency,
           displayCountry,
-        });
+        })) as TaxRecalculationResponse;
+        const amount = response?.data;
+        if (amount?.amount_total != null && amount.currency) {
+          this.onAmountChange?.({
+            value: amount.amount_total,
+            currency: amount.currency,
+          });
+        }
       }
       this.checkoutConfig.priceId = newPriceId;
       this.checkoutConfig.displayCurrency = displayCurrency;
@@ -1190,12 +1202,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.on(EVENTS.METHODS_AVAILABLE, skin.onMethodsAvailable);
     this.on(EVENTS.METHODS_AVAILABLE, this.hideInitializingLoader);
     if (skin.onAmountChange) {
-      // Only template skins show the amount; the classic skin has no such hook.
-      const onAmountChange = skin.onAmountChange;
-      onAmountChange(this.getSessionAmount());
-      this.on(EVENTS.TAX_CHANGE, (info: TaxInfo) =>
-        onAmountChange({ value: info.amountTotal, currency: info.currency })
-      );
+      // Only template skins show the amount. Fed with fresh amounts only (session, price switch,
+      // tax recalculation): TAX_CHANGE also replays the last tax info, which after a price switch
+      // belongs to the old price.
+      this.onAmountChange = skin.onAmountChange;
+      this.onAmountChange(this.getSessionAmount());
     }
     return skin.getCheckoutOptions();
   }

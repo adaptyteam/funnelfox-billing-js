@@ -15,6 +15,7 @@ jest.mock('../src/primer-wrapper', () => {
     renderCheckout: jest.fn().mockResolvedValue(undefined),
     destroy: jest.fn().mockResolvedValue(undefined),
     disableButtons: jest.fn(),
+    refreshClientSession: jest.fn().mockResolvedValue(undefined),
     validateContainer: jest.fn().mockReturnValue(document.createElement('div')),
   }));
 });
@@ -160,4 +161,48 @@ describe('checkout template routing', () => {
       expect(primerOptions).not.toHaveProperty('cardInputStyle');
     }
   );
+
+  test('after a price update the pay button gets the new amount and never the old tax total', async () => {
+    configure({ baseUrl: 'https://api.example.com', orgId: 'test-org' });
+    (global.fetch as jest.Mock).mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            status: 'success',
+            data: url.includes('update_client_session')
+              ? { amount_total: 1999, currency: 'usd' }
+              : {
+                  client_token: 'test-token',
+                  order_id: 'order-123',
+                  amount_total: 999,
+                  currency: 'usd',
+                  tax_enabled: true,
+                },
+          }),
+      } as Response)
+    );
+    const checkout = await createCheckout({
+      priceId: 'price-123',
+      customer: { externalId: 'user-1', email: 'test@example.com' },
+      container: '#test-container',
+      template: 'express',
+    });
+    (
+      checkout as unknown as { receiveTaxInfo: (info: object) => void }
+    ).receiveTaxInfo({
+      amountTotal: 1099,
+      currency: 'usd',
+    });
+    mockAmountChange.mockClear();
+
+    await checkout.updatePrice('price-456');
+    (
+      checkout as unknown as { receiveTaxError: (err: Error) => void }
+    ).receiveTaxError(new Error('recalculation failed'));
+
+    expect(mockAmountChange.mock.calls).toEqual([
+      [{ value: 1999, currency: 'usd' }],
+    ]);
+  });
 });

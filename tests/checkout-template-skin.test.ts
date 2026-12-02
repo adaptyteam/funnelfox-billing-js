@@ -117,6 +117,19 @@ describe('theme', () => {
     expect(contrastText('rebeccapurple')).toBe('#ffffff');
   });
 
+  test('a non-hex accent falls back to the default accent', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(
+      resolveTheme({ accentColor: 'url(https://example.com/x)' }).accent
+    ).toBe('#111111');
+    expect(resolveTheme({ accentColor: 'nonsense', mode: 'dark' }).accent).toBe(
+      '#ffffff'
+    );
+    expect(resolveTheme({ accentColor: ' #3A47D5 ' }).accent).toBe('#3A47D5');
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
   test('card input style carries the theme into Primer hosted inputs', () => {
     const style = themeCardInputStyle(
       resolveTheme({ accentColor: '#3a47d5', borderRadius: 20 })

@@ -604,7 +604,7 @@ The built-in checkout (used when you don't pass `cardSelectors` / `paymentButton
 | `'wallet-first'`      | Like `'express'`, but the card form is collapsed behind a "Pay with card" toggle. Opens by itself when no wallet is available. |
 | `'tiles'`             | Payment methods as a row of tiles; the selected method's card form or wallet button shows below.                               |
 
-The device wallet works as before: Apple Pay where it's available, otherwise Google Pay. `paymentMethodOrder` sets the order of wallets (and of tiles); methods left out of it are hidden.
+The device wallet works as before: Apple Pay where it's available, otherwise Google Pay. `paymentMethodOrder` sets the order of wallets (and of tiles); methods left out of it are hidden, but Primer still loads them (for example the PayPal script).
 
 Non-classic templates take theme tokens. They style the template's own markup and Primer's hosted card fields:
 
@@ -623,9 +623,9 @@ const checkout = await createCheckout({
 });
 ```
 
-Use `mode: 'dark'` on a dark page: the template keeps the page background and switches text, fields and buttons to light-on-dark. Give `accentColor` as hex so the button text can pick black or white for contrast. `theme` is ignored when `template` is `'classic'` or omitted. Your `paypal` / `googlePay` / `applePay` options still win over the template's button defaults.
+Use `mode: 'dark'` on a dark page: the template keeps the page background and switches text, fields and buttons to light-on-dark. Give `accentColor` as hex (`#rgb` or `#rrggbb`): the button text picks black or white for contrast from it, and any other value falls back to the default accent with a console warning. `theme` is ignored when `template` is `'classic'` or omitted. Your `paypal` / `googlePay` / `applePay` options still win over the template's button defaults.
 
-Templates apply to `createCheckout` only; `initMethod` and `createMethodGroup` render single methods and are not affected. With `showAmount`, the button shows the amount only while the client session knows it (an amount and a currency in the session, or the latest tax recalculation); otherwise, and while a price update is in flight, it reads "Continue".
+Templates apply to `createCheckout` only; `initMethod` and `createMethodGroup` render single methods and are not affected. With `showAmount`, the button shows the amount only while the client session knows it (an amount and a currency in the session, the `updatePrice` response, or the latest tax recalculation); otherwise, and while a price update is in flight, it reads "Continue".
 
 ### Using `initMethod` for Single Payment Methods
 

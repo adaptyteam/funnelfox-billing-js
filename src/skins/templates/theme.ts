@@ -63,10 +63,32 @@ export function contrastText(color: string): string {
   return luminance > 0.45 ? '#111111' : '#ffffff';
 }
 
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+function resolveAccent(
+  accentColor: string | undefined,
+  fallback: string
+): string {
+  const value = accentColor?.trim();
+  if (!value) {
+    return fallback;
+  }
+  // Only hex: anything else could hide the pay button (an invalid color makes its background
+  // transparent) or pull an external resource through url().
+  if (!HEX_COLOR.test(value)) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[funnelfox-billing] theme.accentColor "${value}" is not a hex color (#rgb or #rrggbb), using the default accent`
+    );
+    return fallback;
+  }
+  return value;
+}
+
 export function resolveTheme(theme?: CheckoutTheme): ResolvedTheme {
   const mode = theme?.mode === 'dark' ? 'dark' : 'light';
   const base = PALETTE[mode];
-  const accent = theme?.accentColor?.trim() || base.accent;
+  const accent = resolveAccent(theme?.accentColor, base.accent);
   const rawRadius = Number(theme?.borderRadius);
   const radius = Number.isFinite(rawRadius)
     ? Math.min(Math.max(Math.round(rawRadius), 0), MAX_RADIUS)

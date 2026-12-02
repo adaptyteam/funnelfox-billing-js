@@ -133,7 +133,7 @@ export type CheckoutTemplate = 'classic' | 'express' | 'wallet-first' | 'tiles';
 
 /** Visual tokens for the 'express', 'wallet-first' and 'tiles' templates. Ignored by 'classic'. */
 export interface CheckoutTheme {
-  /** Primary color: pay button, selected tile, focus ring. Any CSS color. */
+  /** Primary color: pay button, selected tile, focus ring. Hex (#rgb or #rrggbb); anything else falls back to the default accent with a warning. */
   accentColor?: string;
   /** Light or dark surfaces. Default 'light'. */
   mode?: 'light' | 'dark';
