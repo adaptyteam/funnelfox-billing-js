@@ -358,11 +358,13 @@ class APIClient {
               response,
               declineCode: data.decline_code,
               declineCodeSource: data.decline_code_source,
+              orderId: data.order_id,
             }
           );
         case 'cancelled':
           throw new APIError('Payment was cancelled by user', null, {
             response,
+            orderId: data.order_id,
           });
         case 'processing':
           return {
