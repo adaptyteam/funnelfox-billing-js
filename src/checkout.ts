@@ -763,8 +763,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       await this._processPaymentResult(result, primerHandler);
     } catch (error: unknown) {
       this._setState('error');
-      const failure = toPaymentFailure(error);
-      this.emit(EVENTS.PURCHASE_FAILURE, failure);
+      this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
       primerHandler.handleFailure(
         (error as Error)?.message || 'Payment processing failed'
       );
@@ -796,8 +795,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       await this._processPaymentResult(result, primerHandler);
     } catch (error: unknown) {
       this._setState('error');
-      const failure = toPaymentFailure(error, this.orderId);
-      this.emit(EVENTS.PURCHASE_FAILURE, failure);
+      this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error, this.orderId));
       primerHandler.handleFailure(
         (error as Error)?.message || 'Payment processing failed'
       );
