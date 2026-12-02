@@ -20,6 +20,16 @@ jest.mock('../src/primer-wrapper', () =>
   }))
 );
 
+jest.mock('../src/skins/card', () =>
+  jest.fn(() => ({
+    init: jest.fn(),
+    getCheckoutOptions: jest.fn(() => ({ cardElements: {} })),
+    onInputError: jest.fn(),
+    onMethodRender: jest.fn(),
+    onDestroy: jest.fn(),
+  }))
+);
+
 const fetchMock = () => global.fetch as jest.MockedFunction<typeof fetch>;
 
 function callsTo(endpoint: string) {
@@ -81,6 +91,18 @@ const WALLETS = [
   PaymentMethod.GOOGLE_PAY,
   PaymentMethod.PAYPAL,
 ];
+
+function primerOptionsFor(method: PaymentMethod) {
+  return (PrimerWrapper as unknown as jest.Mock).mock.results
+    .map(result => result.value.initializeHeadlessCheckout.mock.calls[0])
+    .find(call => call?.[2] === method)[1];
+}
+
+const primerHandler = () => ({
+  handleSuccess: jest.fn(),
+  handleFailure: jest.fn(),
+  continueWithNewClientToken: jest.fn(),
+});
 
 async function mountGroup(onTaxChange = jest.fn()) {
   const group = createMethodGroup({
@@ -258,5 +280,83 @@ describe('createMethodGroup', () => {
 
     expect(callsTo('create_client_session')).toHaveLength(1);
     expect(callsTo('update_client_session')).toHaveLength(WALLETS.length);
+  });
+
+  test('onPaymentStarted gets the method and the session order', async () => {
+    const orderId = respondByEndpoint();
+    const group = createMethodGroup({
+      orgId: 'org_123',
+      baseUrl: 'https://api.example.com',
+      priceId: 'price_b',
+      externalId: `user-${customerSeq}`,
+    });
+    const onPaymentStarted = jest.fn();
+    (PrimerWrapper as unknown as jest.Mock).mockClear();
+    await group.initMethod(
+      PaymentMethod.GOOGLE_PAY,
+      document.createElement('div'),
+      { onPaymentStarted }
+    );
+
+    primerOptionsFor(PaymentMethod.GOOGLE_PAY).onTokenizeShouldStart({
+      paymentMethodType: PaymentMethod.GOOGLE_PAY,
+    });
+
+    expect(onPaymentStarted).toHaveBeenCalledWith(PaymentMethod.GOOGLE_PAY, {
+      orderId,
+    });
+  });
+
+  test('after a card decline the price update and the next payment use the same order', async () => {
+    const orderId = respondByEndpoint();
+    const respond = fetchMock().getMockImplementation()!;
+    fetchMock().mockImplementation((url, init) =>
+      String(url).includes('create_payment')
+        ? json({
+            status: 'success',
+            data: {
+              order_id: 'order-declined',
+              checkout_status: 'failed',
+              decline_code: 'INSUFFICIENT_FUNDS',
+            },
+          })
+        : respond(url, init)
+    );
+    const group = createMethodGroup({
+      orgId: 'org_123',
+      baseUrl: 'https://api.example.com',
+      priceId: 'price_b',
+      externalId: `user-${customerSeq}`,
+    });
+    const onPaymentFail = jest.fn();
+    (PrimerWrapper as unknown as jest.Mock).mockClear();
+    await group.initMethod(
+      PaymentMethod.APPLE_PAY,
+      document.createElement('div')
+    );
+    await group.initMethod(
+      PaymentMethod.PAYMENT_CARD,
+      document.createElement('div'),
+      { onPaymentFail }
+    );
+    const card = primerOptionsFor(PaymentMethod.PAYMENT_CARD);
+    const payByCard = async () => {
+      card.onTokenizeShouldStart({
+        paymentMethodType: PaymentMethod.PAYMENT_CARD,
+      });
+      await card.onTokenizeSuccess({ token: 'pm_card' }, primerHandler());
+    };
+
+    await payByCard();
+    await group.updatePrice('price_a');
+    await payByCard();
+
+    expect(onPaymentFail).toHaveBeenCalledWith(
+      expect.objectContaining({ orderId: 'order-declined' })
+    );
+    expect(bodyOf(callsTo('update_client_session')[0]).order_id).toBe(orderId);
+    expect(
+      callsTo('create_payment').map(call => bodyOf(call).order_id)
+    ).toEqual([orderId, orderId]);
   });
 });

@@ -52,6 +52,7 @@ import type {
   DisplayLocaleOptions,
   InitMethodCallbacks,
   MetadataType,
+  PaymentStartedInfo,
   TaxInfo,
 } from './types';
 import { loadStripe } from '@stripe/stripe-js';
@@ -75,7 +76,7 @@ interface CheckoutEventMap {
   [EVENTS.METHOD_RENDER]: PaymentMethod;
   [EVENTS.METHOD_RENDER_ERROR]: PaymentMethod;
   [EVENTS.LOADER_CHANGE]: boolean;
-  [EVENTS.START_PURCHASE]: PaymentMethod;
+  [EVENTS.START_PURCHASE]: [PaymentMethod, PaymentStartedInfo];
   [EVENTS.PURCHASE_FAILURE]: Error | unknown | undefined;
   [EVENTS.PURCHASE_COMPLETED]: void;
   [EVENTS.PURCHASE_CANCELLED]: void;
@@ -794,7 +795,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       await this._processPaymentResult(result, primerHandler);
     } catch (error: unknown) {
       this._setState('error');
-      this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
+      this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error, this.orderId));
       primerHandler.handleFailure(
         (error as Error)?.message || 'Payment processing failed'
       );
@@ -900,7 +901,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.emit(EVENTS.ERROR, undefined);
         this.emit(
           EVENTS.START_PURCHASE,
-          data.paymentMethodType as PaymentMethod
+          data.paymentMethodType as PaymentMethod,
+          { orderId: this.orderId }
         );
         return true;
       },
