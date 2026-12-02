@@ -100,7 +100,9 @@ describe('Apple Pay double tap', () => {
     expect(primerOptions.onTokenizeShouldStart(applePayTap)).toBe(false);
 
     expect(purchaseStarts).toHaveBeenCalledTimes(1);
-    expect(purchaseStarts).toHaveBeenCalledWith('APPLE_PAY');
+    expect(purchaseStarts).toHaveBeenCalledWith('APPLE_PAY', {
+      orderId: 'order-123',
+    });
   });
 
   test('closing the sheet lets the next tap start a purchase again', async () => {

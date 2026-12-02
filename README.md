@@ -435,6 +435,7 @@ try {
     console.log('Request ID:', error.requestId); // For support
     console.log('Decline Code:', error.declineCode); // e.g., 'INSUFFICIENT_FUNDS', set on failed payments
     console.log('Decline Source:', error.declineCodeSource); // 'primer' | 'stripe' | 'adyen', when the provider reports one
+    console.log('Order ID:', error.orderId); // Billing order of the failed or cancelled payment
     console.log('Message:', error.message);
   } else if (error instanceof PrimerError) {
     // Primer SDK error
@@ -640,8 +641,8 @@ const paymentMethod = await Billing.initMethod(
     onLoaderChange: isLoading => {
       console.log('Loading state:', isLoading);
     },
-    onPaymentStarted: method => {
-      console.log('Payment started with:', method);
+    onPaymentStarted: (method, { orderId }) => {
+      console.log('Payment started with:', method, 'order:', orderId);
     },
     onPaymentSuccess: () => {
       console.log('Payment completed successfully!');
@@ -650,6 +651,7 @@ const paymentMethod = await Billing.initMethod(
       console.error('Payment failed:', error.message);
       console.log('Decline code:', error.declineCode); // e.g., 'INSUFFICIENT_FUNDS', when the provider reports one
       console.log('Decline source:', error.declineCodeSource); // 'primer' | 'stripe' | 'adyen'
+      console.log('Order ID:', error.orderId); // Billing order of the failed attempt
     },
     onPaymentCancel: () => {
       console.log('Payment was cancelled');
