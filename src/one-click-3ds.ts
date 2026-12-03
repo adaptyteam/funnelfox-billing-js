@@ -41,12 +41,19 @@ export const DEFAULT_THREE_DS_TIMEOUT_MS = 600000;
  */
 export const THREE_DS_OVERLAY_REVEAL_DELAY_MS = 6000;
 
-/** Primer's 3DS overlay (Primer Web SDK 2.57.3, verified in the FFB-758 spike). */
+/**
+ * Primer's 3DS overlay (verified on Primer Web SDK 2.57.3 in the FFB-758 spike; still present in
+ * the 2.59.10 bundle).
+ */
 const PRIMER_OVERLAY_SELECTOR = '#primer-overlay';
 
-/** Close button of Primer's 3DS overlay (Primer Web SDK 2.57.3, verified in the spike). */
+/** Close button of Primer's 3DS overlay (verified on 2.57.3 in the spike; still in 2.59.10). */
 const PRIMER_OVERLAY_CLOSE_SELECTOR =
   '[data-testid="OverlayContent.closeButton"]';
+
+/** An open native 3DS scene (Primer 2.59.10; several instances may each have one, same id). */
+const PRIMER_NATIVE_3DS_OPEN_SCENE_SELECTOR =
+  '[id="primer-checkout-scene-3ds"][aria-hidden="false"]';
 
 export type ThreeDSRunResult =
   | { kind: 'resumed'; response: CreatePaymentResponse }
@@ -112,14 +119,73 @@ export function pickVaultedMethod(
   );
 }
 
-export function dismissPrimerOverlay(): void {
+/** Clicks the close button of Primer's 3DS overlay; `false` if there is none. */
+export function dismissPrimerOverlay(): boolean {
   if (typeof document === 'undefined') {
-    return;
+    return false;
   }
   const button = document.querySelector<HTMLElement>(
     PRIMER_OVERLAY_CLOSE_SELECTOR
   );
-  button?.click();
+  if (!button) {
+    return false;
+  }
+  button.click();
+  return true;
+}
+
+/**
+ * Records the elements appended to <body> while a one-click 3DS run is in progress. Primer
+ * renders a headless instance into its own <div> appended to <body>, so these are the roots of
+ * this run's instance. The one-click instance is created and abandoned within the run and never
+ * reused, which is what makes removing its root safe.
+ */
+export function watchBodyRoots(): { stop: () => HTMLElement[] } {
+  if (
+    typeof document === 'undefined' ||
+    typeof MutationObserver === 'undefined'
+  ) {
+    return { stop: () => [] };
+  }
+  const added = new Set<HTMLElement>();
+  const collect = (records: MutationRecord[]) => {
+    records.forEach(record => {
+      record.addedNodes.forEach(node => {
+        if (node instanceof HTMLElement) {
+          added.add(node);
+        }
+      });
+    });
+  };
+  const observer = new MutationObserver(collect);
+  observer.observe(document.body, { childList: true });
+  return {
+    stop: () => {
+      collect(observer.takeRecords());
+      observer.disconnect();
+      return Array.from(added);
+    },
+  };
+}
+
+/**
+ * The native 3DS challenge (3DS_AUTHENTICATION) has no close button. Removing the root of the
+ * abandoned instance closes its bank window; Primer's own `onChallengeEnd` is a no-op once the
+ * node is gone. Only roots that hold an open native scene are removed. Returns whether any was.
+ */
+export function removeOpenNativeThreeDSRoots(roots: HTMLElement[]): boolean {
+  let removed = false;
+  roots.forEach(root => {
+    if (
+      root.isConnected &&
+      root.parentElement === document.body &&
+      root.querySelector(PRIMER_NATIVE_3DS_OPEN_SCENE_SELECTOR)
+    ) {
+      root.remove();
+      removed = true;
+    }
+  });
+  return removed;
 }
 
 /** Hides Primer's overlay until the returned function is called. */
@@ -196,6 +262,8 @@ export async function runOneClickThreeDS(
     let sessionInFlight = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let headless: PrimerHeadlessCheckout | null = null;
+    let bodyRoots: { stop: () => HTMLElement[] } | null = null;
+    let ownRoots: HTMLElement[] = [];
 
     const settle = (result: ThreeDSRunResult) => {
       if (settled) {
@@ -212,6 +280,10 @@ export async function runOneClickThreeDS(
       }
       showOverlay();
       headless = null;
+      if (bodyRoots) {
+        ownRoots = bodyRoots.stop();
+        bodyRoots = null;
+      }
       resolve(result);
     };
 
@@ -221,7 +293,13 @@ export async function runOneClickThreeDS(
         // The challenge was shown and the customer did not finish it.
         settle({ kind: 'abandoned' });
         // Close Primer's overlay; the close error it raises is ignored (already settled).
-        dismissPrimerOverlay();
+        const overlayClosed = dismissPrimerOverlay();
+        const nativeClosed = removeOpenNativeThreeDSRoots(ownRoots);
+        if (!overlayClosed && !nativeClosed) {
+          console.warn(
+            '[FunnelfoxSDK] 3DS timed out but no Primer 3DS window was found to close'
+          );
+        }
         return;
       }
       // No challenge was shown yet: this is a setup failure, not an abandoned challenge.
@@ -394,6 +472,7 @@ export async function runOneClickThreeDS(
         return;
       }
 
+      bodyRoots = watchBodyRoots();
       // A dedicated instance, not the HeadlessManager cache used by checkouts.
       const instance = await window.Primer.createHeadless(clientToken, {
         paymentHandling: PRIMER_DEFAULTS.PAYMENT_HANDLING,
