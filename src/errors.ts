@@ -42,6 +42,7 @@ class APIError extends FunnefoxSDKError {
   response: unknown;
   declineCode: string | null;
   declineCodeSource: DeclineCodeSource | null;
+  orderId: string | null;
   retryAfterMs: number | null;
   constructor(
     message: string,
@@ -53,6 +54,7 @@ class APIError extends FunnefoxSDKError {
       response?: unknown;
       declineCode?: string | null;
       declineCodeSource?: DeclineCodeSource | null;
+      orderId?: string | null;
       retryAfterMs?: number | null;
     } = {}
   ) {
@@ -65,6 +67,7 @@ class APIError extends FunnefoxSDKError {
     this.response = options.response || null;
     this.declineCode = options.declineCode || null;
     this.declineCodeSource = options.declineCodeSource || null;
+    this.orderId = options.orderId || null;
     this.retryAfterMs = options.retryAfterMs ?? null;
   }
 }

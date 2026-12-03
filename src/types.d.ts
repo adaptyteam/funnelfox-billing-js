@@ -349,6 +349,7 @@ export declare class APIError extends FunnefoxSDKError {
   response: unknown;
   declineCode: string | null;
   declineCodeSource: DeclineCodeSource | null;
+  orderId: string | null;
   retryAfterMs: number | null;
   constructor(
     message: string,
@@ -360,6 +361,7 @@ export declare class APIError extends FunnefoxSDKError {
       response?: unknown;
       declineCode?: string | null;
       declineCodeSource?: DeclineCodeSource | null;
+      orderId?: string | null;
       retryAfterMs?: number | null;
     }
   );
@@ -476,7 +478,12 @@ export type DeclineCodeSource = ('primer' | 'stripe' | 'adyen') | (string & {});
 export type PaymentFailure = Error & {
   declineCode?: string | null;
   declineCodeSource?: DeclineCodeSource | null;
+  orderId?: string | null;
 };
+
+export interface PaymentStartedInfo {
+  orderId: string | null;
+}
 
 export interface InitMethodCallbacks {
   onRenderSuccess?: () => void;
@@ -486,7 +493,7 @@ export interface InitMethodCallbacks {
   onPaymentCancel?: () => void;
   onErrorMessageChange?: (msg: string) => void;
   onLoaderChange?: (state: boolean) => void;
-  onPaymentStarted?: (method: PaymentMethod) => void;
+  onPaymentStarted?: (method: PaymentMethod, info: PaymentStartedInfo) => void;
   onMethodsAvailable?: (methods: PaymentMethod[]) => void;
   onTaxChange?: (info: TaxInfo) => void;
   onTaxError?: (error: Error) => void;
