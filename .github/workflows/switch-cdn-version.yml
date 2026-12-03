@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Released version to serve at funnelfox-billing/<major>/, e.g. 0.17.1. It must have been released with the CDN upload.'
+        description: 'Released version to serve at funnelfox-billing/<major>/, e.g. 0.17.1. It must have been released with the CDN upload. Before switching, check CHANGELOG.md for breaking changes since the version on the CDN now: every funnel on this major gets it within a minute.'
         required: true
         type: string
 
