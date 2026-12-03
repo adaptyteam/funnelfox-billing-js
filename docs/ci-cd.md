@@ -19,7 +19,7 @@ so it only runs if typecheck, lint, and tests all pass first.
 
 ### `ci.yml` — runs on every push
 
-One job: **`check`** — typecheck, lint, and tests. Runs on every branch including `main`.
+One job: **`check`** — typecheck, lint, tests, and build. Runs on every branch including `main`.
 Nothing else — no publish logic here, so it never shows unexpected skipped jobs in PRs.
 
 ### `publish-dev.yml` — manual trigger only

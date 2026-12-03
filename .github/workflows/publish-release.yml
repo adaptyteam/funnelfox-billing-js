@@ -8,6 +8,11 @@ on:
 jobs:
   publish-release:
     runs-on: ubuntu-latest
+    env:
+      CDN_BASE_URL: ${{ vars.CDN_BASE_URL }}
+    concurrency:
+      group: funnelfox-billing-cdn
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -47,8 +52,49 @@ jobs:
       - name: Set version from tag
         run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version
 
+      - name: Check CDN base URL
+        run: test -n "${{ vars.CDN_BASE_URL }}" || (echo "Repository variable CDN_BASE_URL is not set" && exit 1)
+
       - name: Build
         run: npm run build
 
       - name: Publish
         run: npm publish --access public
+
+      - name: Upload to CDN
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          IMMUTABLE="public, max-age=31536000, immutable"
+
+          jq -n \
+            --arg version "$VERSION" \
+            --arg gitSha "$GITHUB_SHA" \
+            --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{version: $version, gitSha: $gitSha, builtAt: $builtAt}' > dist-cdn/meta.json
+
+          aws s3 cp dist-cdn/index.js "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/index.js" \
+            --endpoint-url "$R2_ENDPOINT" --cache-control "$IMMUTABLE" \
+            --content-type "application/javascript; charset=utf-8" --only-show-errors
+          aws s3 cp dist-cdn/meta.json "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/meta.json" \
+            --endpoint-url "$R2_ENDPOINT" --cache-control "$IMMUTABLE" \
+            --content-type "application/json; charset=utf-8" --only-show-errors
+
+      # The CDN is switched to a new release by hand for now: run the "Switch CDN version" workflow.
+      # To switch it automatically after every release, delete the `if: false` line below.
+      - name: Switch CDN to this version
+        if: false
+        uses: ./.github/actions/cdn-switch
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        with:
+          version: ${{ github.ref_name }}
+          bucket: ${{ secrets.R2_BUCKET }}
+          endpoint: ${{ secrets.R2_ENDPOINT }}
+          cdn-base-url: ${{ vars.CDN_BASE_URL }}

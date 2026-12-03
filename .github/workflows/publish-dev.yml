@@ -6,6 +6,8 @@ on:
 jobs:
   publish-dev:
     runs-on: ubuntu-latest
+    env:
+      CDN_BASE_URL: ${{ vars.CDN_BASE_URL }}
     permissions:
       contents: read
       id-token: write
@@ -36,6 +38,7 @@ jobs:
           BASE=$(node -p "require('./package.json').version.replace(/-.*/, '')")
           SLUG=$(echo "$GITHUB_REF_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g;s/-\+/-/g;s/^-\|-$//g')
           echo "version=${BASE}-${SLUG}.${{ github.run_number }}" >> $GITHUB_OUTPUT
+          echo "cdn_key=${BASE}-${SLUG}" >> $GITHUB_OUTPUT
           echo "tag=${SLUG}" >> $GITHUB_OUTPUT
 
       - name: Set version
@@ -46,3 +49,46 @@ jobs:
 
       - name: Publish
         run: npm publish --tag ${{ steps.meta.outputs.tag }} --access public
+
+      - name: Upload to CDN
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          KEY: ${{ steps.meta.outputs.cdn_key }}
+        run: |
+          SHORT_CACHE="public, max-age=60, s-maxage=60, must-revalidate"
+
+          jq -n \
+            --arg version "$VERSION" \
+            --arg gitSha "$GITHUB_SHA" \
+            --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{version: $version, gitSha: $gitSha, builtAt: $builtAt}' > dist-cdn/meta.json
+
+          aws s3 cp dist-cdn/index.js "s3://${R2_BUCKET}/funnelfox-billing/${KEY}/index.js" \
+            --endpoint-url "$R2_ENDPOINT" --cache-control "$SHORT_CACHE" \
+            --content-type "application/javascript; charset=utf-8" --only-show-errors
+          aws s3 cp dist-cdn/meta.json "s3://${R2_BUCKET}/funnelfox-billing/${KEY}/meta.json" \
+            --endpoint-url "$R2_ENDPOINT" --cache-control "$SHORT_CACHE" \
+            --content-type "application/json; charset=utf-8" --only-show-errors
+
+      - name: Verify CDN
+        env:
+          CDN_BASE_URL: ${{ vars.CDN_BASE_URL }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          KEY: ${{ steps.meta.outputs.cdn_key }}
+        run: |
+          URL="${CDN_BASE_URL}/funnelfox-billing/${KEY}/meta.json"
+          for attempt in 1 2 3 4 5 6; do
+            SERVED=$(curl -fsS -H 'Cache-Control: no-cache' "${URL}?v=${GITHUB_RUN_ID}" | jq -r '.version' || true)
+            if [ "$SERVED" = "$VERSION" ]; then
+              echo "CDN serves ${VERSION}: ${CDN_BASE_URL}/funnelfox-billing/${KEY}/index.js"
+              exit 0
+            fi
+            echo "CDN serves '${SERVED}', expected ${VERSION}, retrying"
+            sleep 15
+          done
+          exit 1

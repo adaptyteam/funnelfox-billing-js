@@ -1,0 +1,31 @@
+name: Switch CDN version
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Released version to serve at funnelfox-billing/<major>/, e.g. 0.17.1. It must have been released with the CDN upload.'
+        required: true
+        type: string
+
+concurrency:
+  group: funnelfox-billing-cdn
+  cancel-in-progress: false
+
+jobs:
+  switch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/cdn-switch
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        with:
+          version: ${{ inputs.version }}
+          bucket: ${{ secrets.R2_BUCKET }}
+          endpoint: ${{ secrets.R2_ENDPOINT }}
+          cdn-base-url: ${{ vars.CDN_BASE_URL }}
