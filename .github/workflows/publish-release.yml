@@ -52,9 +52,6 @@ jobs:
       - name: Set version from tag
         run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version
 
-      - name: Check CDN base URL
-        run: test -n "${{ vars.CDN_BASE_URL }}" || (echo "Repository variable CDN_BASE_URL is not set" && exit 1)
-
       - name: Build
         run: npm run build
 

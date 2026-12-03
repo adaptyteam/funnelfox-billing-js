@@ -16,6 +16,11 @@ const cdnKeyFor = version =>
   isBetaVersion(version) ? betaCdnKey(version) : releaseCdnKey(version);
 
 const cdnBaseUrl = process.env.CDN_BASE_URL;
+if (process.env.CI && !cdnBaseUrl) {
+  throw new Error(
+    'CDN_BASE_URL must be set in CI: without it the /cdn entry is not built'
+  );
+}
 const cdnUrl = `${cdnBaseUrl}/funnelfox-billing/${cdnKeyFor(packageJson.version)}/index.js`;
 const sdkEntry = path.resolve('src/index.ts');
 
