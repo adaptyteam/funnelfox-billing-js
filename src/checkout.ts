@@ -318,7 +318,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       beforePayment: async method => {
         this.activePaymentMethodType = method;
         this.emit(EVENTS.ERROR, undefined);
-        this.emit(EVENTS.START_PURCHASE, method);
+        this.emit(EVENTS.START_PURCHASE, method, { orderId: this.orderId });
         this.onLoaderChangeWithRace(true);
         this._setState('processing');
         // The amount is final once Primer opens the attempt: an approve after a change gets a conflict.
