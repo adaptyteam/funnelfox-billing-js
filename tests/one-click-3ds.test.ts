@@ -37,6 +37,7 @@ import {
   resumeErrorWith,
   resumeWith,
   routeFetch,
+  type PrimerScenario,
 } from './helpers/one-click';
 
 const apiClient = () =>
@@ -394,18 +395,28 @@ describe('runOneClickThreeDS', () => {
     describe('native 3DS scene (FFB-1117)', () => {
       // Primer 2.59.10 renders the native challenge (3DS_AUTHENTICATION) into this scene, not into
       // #primer-overlay, and opens it only for a challenge: a frictionless check never shows it.
+      // Primer appends each headless instance's root to <body> once the run has started.
       let scene: HTMLElement;
-      beforeEach(() => {
+      const appendSceneRoot = (ariaHidden: 'true' | 'false') => {
         const root = document.createElement('div');
-        root.innerHTML =
-          '<div id="primer-checkout-scene-3ds" aria-hidden="true"></div>';
+        root.innerHTML = `<div id="primer-checkout-scene-3ds" aria-hidden="${ariaHidden}"></div>`;
         document.body.appendChild(root);
-        scene = root.firstElementChild as HTMLElement;
+        return root.firstElementChild as HTMLElement;
+      };
+      const withOwnScene =
+        (scenario: PrimerScenario): PrimerScenario =>
+        (cb, log) => {
+          scene = appendSceneRoot('true');
+          scenario(cb, log);
+        };
+      afterEach(() => {
+        document
+          .querySelectorAll('[id="primer-checkout-scene-3ds"]')
+          .forEach(node => node.parentElement?.remove());
       });
-      afterEach(() => scene.parentElement?.remove());
 
       test('the challenge is reported when the scene opens, not after revealDelayMs, and nothing is hidden', async () => {
-        installPrimer({ scenario: challengeNeverEnds });
+        installPrimer({ scenario: withOwnScene(challengeNeverEnds) });
         routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
         const onChallengeShown = jest.fn();
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -426,7 +437,7 @@ describe('runOneClickThreeDS', () => {
       });
 
       test('a frictionless check longer than revealDelayMs is not reported as a challenge', async () => {
-        installPrimer({ scenario: resumeWith('resume_1', 8000) });
+        installPrimer({ scenario: withOwnScene(resumeWith('resume_1', 8000)) });
         routeFetch({
           [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)],
           [ENDPOINT.RESUME]: [jsonResponse(200, paymentBody({}))],
@@ -442,7 +453,7 @@ describe('runOneClickThreeDS', () => {
       });
 
       test('a scene that never opens ends in a timeout error, not an endless wait', async () => {
-        installPrimer({ scenario: challengeNeverEnds });
+        installPrimer({ scenario: withOwnScene(challengeNeverEnds) });
         routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
         jest.useFakeTimers();
         const promise = runOneClickThreeDS(
@@ -454,6 +465,40 @@ describe('runOneClickThreeDS', () => {
         expect(run.kind === 'error' && run.error.message).toContain(
           'Timed out before the 3DS challenge was shown'
         );
+      });
+
+      test("another instance's open scene is not this run's challenge", async () => {
+        const otherScene = appendSceneRoot('false');
+        installPrimer({ scenario: withOwnScene(challengeNeverEnds) });
+        routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
+        const onChallengeShown = jest.fn();
+        jest.useFakeTimers();
+        void runOneClickThreeDS(
+          params({ revealDelayMs: 6000, onChallengeShown, timeoutMs: 60000 })
+        );
+        await jest.advanceTimersByTimeAsync(1000);
+        otherScene.setAttribute('aria-hidden', 'true');
+        otherScene.setAttribute('aria-hidden', 'false');
+        await jest.advanceTimersByTimeAsync(10000);
+        expect(onChallengeShown).not.toHaveBeenCalled();
+        scene.setAttribute('aria-hidden', 'false');
+        await jest.advanceTimersByTimeAsync(0);
+        expect(onChallengeShown).toHaveBeenCalledTimes(1);
+      });
+
+      test("another instance's native scene does not turn a legacy run into a native one", async () => {
+        appendSceneRoot('true');
+        installPrimer({ scenario: challengeNeverEnds });
+        routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
+        const onChallengeShown = jest.fn();
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        jest.useFakeTimers();
+        void runOneClickThreeDS(
+          params({ revealDelayMs: 6000, onChallengeShown, timeoutMs: 60000 })
+        );
+        await jest.advanceTimersByTimeAsync(6000);
+        expect(onChallengeShown).toHaveBeenCalledTimes(1);
+        warn.mockRestore();
       });
     });
 

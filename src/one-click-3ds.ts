@@ -139,18 +139,23 @@ export function dismissPrimerOverlay(): boolean {
   return true;
 }
 
+type BodyRootsWatch = {
+  current: () => HTMLElement[];
+  stop: () => HTMLElement[];
+};
+
 /**
  * Records the elements appended to <body> while a one-click 3DS run is in progress. Primer
  * renders a headless instance into its own <div> appended to <body>, so these are the roots of
  * this run's instance. The one-click instance is created and abandoned within the run and never
  * reused, which is what makes removing its root safe.
  */
-export function watchBodyRoots(): { stop: () => HTMLElement[] } {
+export function watchBodyRoots(): BodyRootsWatch {
   if (
     typeof document === 'undefined' ||
     typeof MutationObserver === 'undefined'
   ) {
-    return { stop: () => [] };
+    return { current: () => [], stop: () => [] };
   }
   const added = new Set<HTMLElement>();
   const collect = (records: MutationRecord[]) => {
@@ -165,12 +170,24 @@ export function watchBodyRoots(): { stop: () => HTMLElement[] } {
   const observer = new MutationObserver(collect);
   observer.observe(document.body, { childList: true });
   return {
+    current: () => {
+      collect(observer.takeRecords());
+      return Array.from(added);
+    },
     stop: () => {
       collect(observer.takeRecords());
       observer.disconnect();
       return Array.from(added);
     },
   };
+}
+
+function findInRoots(roots: HTMLElement[], selector: string): boolean {
+  return roots.some(
+    root =>
+      root.isConnected &&
+      (root.matches(selector) || root.querySelector(selector) !== null)
+  );
 }
 
 /**
@@ -220,19 +237,25 @@ export function warnIfOverlayNotFound(): void {
 }
 
 /**
- * The native 3DS flow: the page has Primer's native scene and no legacy overlay. Its challenge is
- * reported when the scene opens; there is nothing to hide, since a frictionless check never opens it.
+ * The native 3DS flow: this run's roots hold Primer's native scene and no legacy overlay. Its
+ * challenge is reported when the scene opens; there is nothing to hide, since a frictionless check
+ * never opens it. Only this run's roots count: another instance on the page must not decide it.
  */
-function isNativeThreeDS(): boolean {
+function isNativeThreeDS(roots: HTMLElement[]): boolean {
   return (
-    typeof document !== 'undefined' &&
-    !document.querySelector(PRIMER_OVERLAY_SELECTOR) &&
-    document.querySelector(PRIMER_NATIVE_3DS_SCENE_SELECTOR) !== null
+    !findInRoots(roots, PRIMER_OVERLAY_SELECTOR) &&
+    findInRoots(roots, PRIMER_NATIVE_3DS_SCENE_SELECTOR)
   );
 }
 
-/** Calls `onOpen` once a native 3DS scene opens; returns the function that stops watching. */
-function watchNativeThreeDSScene(onOpen: () => void): () => void {
+/**
+ * Calls `onOpen` once a native 3DS scene opens in this run's roots; returns the function that
+ * stops watching. The body is observed because the run's roots can be appended after the start.
+ */
+function watchNativeThreeDSScene(
+  getRoots: () => HTMLElement[],
+  onOpen: () => void
+): () => void {
   if (
     typeof document === 'undefined' ||
     typeof MutationObserver === 'undefined'
@@ -240,7 +263,9 @@ function watchNativeThreeDSScene(onOpen: () => void): () => void {
     return () => {};
   }
   const check = () => {
-    if (document.querySelector(PRIMER_NATIVE_3DS_OPEN_SCENE_SELECTOR)) onOpen();
+    if (findInRoots(getRoots(), PRIMER_NATIVE_3DS_OPEN_SCENE_SELECTOR)) {
+      onOpen();
+    }
   };
   const observer = new MutationObserver(check);
   observer.observe(document.body, {
@@ -302,8 +327,9 @@ export async function runOneClickThreeDS(
     let sessionInFlight = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let headless: PrimerHeadlessCheckout | null = null;
-    let bodyRoots: { stop: () => HTMLElement[] } | null = null;
+    let bodyRoots: BodyRootsWatch | null = null;
     let ownRoots: HTMLElement[] = [];
+    const currentRoots = () => (bodyRoots ? bodyRoots.current() : ownRoots);
 
     const settle = (result: ThreeDSRunResult) => {
       if (settled) {
@@ -397,12 +423,12 @@ export async function runOneClickThreeDS(
         timer = setTimeout(onTimeout, timeoutMs);
       };
       showOverlay = hidePrimerOverlay();
-      stopWatchingScene = watchNativeThreeDSScene(reveal);
+      stopWatchingScene = watchNativeThreeDSScene(currentRoots, reveal);
       revealTimer = setTimeout(() => {
         revealTimer = null;
         // A native check reveals itself by opening its scene; one that has not by now is
         // frictionless so far, not a challenge.
-        if (isNativeThreeDS()) {
+        if (isNativeThreeDS(currentRoots())) {
           return;
         }
         warnIfOverlayNotFound();
