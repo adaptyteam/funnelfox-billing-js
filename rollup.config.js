@@ -139,13 +139,21 @@ const cdnBuilds = [
   {
     ...commonConfig,
     output: {
-      file: 'dist-cdn/index.js',
+      dir: 'dist-cdn',
       format: 'es',
-      inlineDynamicImports: true,
+      entryFileNames: 'index.js',
+      chunkFileNames: 'chunk-[name]-[hash].js',
       banner,
     },
     plugins: [
-      ...commonConfig.plugins,
+      typescript({
+        tsconfig: './tsconfig.json',
+        outDir: 'dist-cdn',
+        sourceMap: false,
+        declaration: false,
+        noEmitOnError: false,
+      }),
+      ...commonConfig.plugins.slice(1),
       terser({
         format: {
           comments: /^!/,

@@ -1,5 +1,5 @@
 name: Switch CDN version
-description: Point funnelfox-billing/<major>/ on the CDN to a version already uploaded to funnelfox-billing/<version>/, and check the CDN serves it. Needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY of the R2 token in env.
+description: Point funnelfox-billing/<major>/ on the CDN to a version already uploaded to funnelfox-billing/<version>/ (chunks first, index.js and meta.json last), and check the CDN serves it. Needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY of the R2 token in env.
 
 inputs:
   version:
@@ -53,6 +53,9 @@ runs:
         MAJOR="${VERSION%%.*}"
         SHORT_CACHE="public, max-age=60, s-maxage=60, must-revalidate"
 
+        aws s3 cp "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/" "s3://${R2_BUCKET}/funnelfox-billing/${MAJOR}/" --recursive \
+          --exclude '*' --include 'chunk-*.js' \
+          --endpoint-url "$R2_ENDPOINT" --only-show-errors
         aws s3 cp "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/index.js" "s3://${R2_BUCKET}/funnelfox-billing/${MAJOR}/index.js" \
           --endpoint-url "$R2_ENDPOINT" --metadata-directive REPLACE \
           --cache-control "$SHORT_CACHE" --content-type "application/javascript; charset=utf-8" --only-show-errors
