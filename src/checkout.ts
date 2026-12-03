@@ -17,7 +17,10 @@ import {
 } from './utils/helpers';
 import { toPaymentFailure } from './utils/payment-failure';
 import APIClient from './api-client';
-import sessionService from './shared/services/session-service';
+import sessionService, {
+  type SessionParams,
+} from './shared/services/session-service';
+import { enqueueForOrder } from './shared/services/order-queue';
 import {
   APPLE_PAY_COLLECTING_EMAIL_OPTIONS,
   DEFAULT_BUTTONS_OPTIONS,
@@ -49,11 +52,13 @@ import { renderLoader, hideLoader } from './assets/loader/loader';
 import type {
   CheckoutRenderOptions,
   CreateClientSessionResponse,
+  DisplayLocaleOptions,
   InitMethodCallbacks,
   MetadataType,
+  PaymentStartedInfo,
   TaxInfo,
 } from './types';
-import { loadStripe } from '@stripe/stripe-js';
+import { loadStripe } from '@stripe/stripe-js/pure';
 import { renderError } from './assets/error/error';
 import { loadAirwallexDeviceFingerprint } from './utils/airwallex-loader';
 import { startUnhandledErrorTelemetry } from './utils/unhandled-error-telemetry';
@@ -74,7 +79,7 @@ interface CheckoutEventMap {
   [EVENTS.METHOD_RENDER]: PaymentMethod;
   [EVENTS.METHOD_RENDER_ERROR]: PaymentMethod;
   [EVENTS.LOADER_CHANGE]: boolean;
-  [EVENTS.START_PURCHASE]: PaymentMethod;
+  [EVENTS.START_PURCHASE]: [PaymentMethod, PaymentStartedInfo];
   [EVENTS.PURCHASE_FAILURE]: Error | unknown | undefined;
   [EVENTS.PURCHASE_COMPLETED]: void;
   [EVENTS.PURCHASE_CANCELLED]: void;
@@ -83,7 +88,19 @@ interface CheckoutEventMap {
   [EVENTS.TAX_PENDING]: void;
 }
 
-const TAX_RECALC_DEBOUNCE_MS = 600;
+export const TAX_RECALC_DEBOUNCE_MS = 600;
+
+export interface CheckoutGroup {
+  session(params: SessionParams): Promise<CreateClientSessionResponse>;
+  updatePrice(
+    newPriceId: string,
+    clientMetadata?: MetadataType,
+    displayLocale?: DisplayLocaleOptions
+  ): Promise<void>;
+  scheduleTaxRecalc(): void;
+  flushTaxRecalc(): Promise<void>;
+  release(checkout: CheckoutInstance): void;
+}
 
 class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   id: string;
@@ -124,14 +141,18 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private isTelemetryEnabled = false;
   private telemetryCleanup: (() => void) | null = null;
   private telemetryPaymentMethod?: PaymentMethod;
+  private readonly group?: CheckoutGroup;
+  private hasEnteredAddress = false;
 
   constructor(config: {
     orgId: string;
     baseUrl?: string;
     region?: string;
     checkoutConfig: CheckoutConfigWithCallbacks;
+    group?: CheckoutGroup;
   }) {
     super();
+    this.group = config.group;
     this.id = generateId('checkout_');
     this.orgId = config.orgId;
     this.baseUrl = config.baseUrl;
@@ -218,8 +239,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.emit(EVENTS.INPUT_ERROR, { name: inputName, error });
   };
 
-  private async createSession() {
-    const response = await sessionService.createSession({
+  private sessionParams() {
+    return {
       orgId: this.orgId,
       baseUrl: this.baseUrl,
       priceId: this.checkoutConfig.priceId,
@@ -228,8 +249,17 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       region: this.region,
       clientMetadata: this.checkoutConfig.clientMetadata,
       countryCode: this.checkoutConfig.customer.countryCode,
-      integration: 'primer',
-    });
+      displayCurrency: this.checkoutConfig.displayCurrency,
+      displayCountry: this.checkoutConfig.displayCountry,
+      sessionScope: this.checkoutConfig.sessionScope,
+      integration: 'primer' as const,
+    };
+  }
+
+  private async createSession() {
+    const response = this.group
+      ? await this.group.session(this.sessionParams())
+      : await sessionService.createSession(this.sessionParams());
 
     const sessionResponse = response as CachedClientSessionResponse;
     if (response.data?.stripe_public_key && !sessionResponse.radarSessionId) {
@@ -496,6 +526,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     } else if (inputName === 'postalCode') {
       this.cardPostalCode = value?.trim() || undefined;
     }
+    this.hasEnteredAddress = true;
     if (this.isTaxEnabled()) {
       this.scheduleTaxRecalc();
     }
@@ -550,7 +581,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       if (seq !== this.taxRecalcSeq) {
         return;
       }
-      this.emitTaxInfo({
+      this.receiveTaxInfo({
         amountTotal: tax.amount_total,
         currency: tax.currency,
         ...resolveTaxDisplay(tax),
@@ -559,21 +590,61 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       if (seq !== this.taxRecalcSeq) {
         return;
       }
-      // Recalc failed for the new address; surface it instead of silently showing a stale total.
-      console.warn('[funnelfox-billing] tax recalculation failed', err);
-      if (this.lastTaxInfo) {
-        this.emit(EVENTS.TAX_CHANGE, this.lastTaxInfo);
-      }
-      this.checkoutConfig.onTaxError?.(err as Error);
+      this.receiveTaxError(err as Error);
     }
   };
 
-  private scheduleTaxRecalc = () => {
-    if (this.taxRecalcDebounce) {
-      clearTimeout(this.taxRecalcDebounce);
+  receiveTaxInfo = (info: TaxInfo) => {
+    this.emitTaxInfo(info);
+  };
+
+  receiveTaxError = (err: Error) => {
+    // Recalc failed for the new address; surface it instead of silently showing a stale total.
+    console.warn('[funnelfox-billing] tax recalculation failed', err);
+    if (this.lastTaxInfo) {
+      this.emit(EVENTS.TAX_CHANGE, this.lastTaxInfo);
     }
+    this.checkoutConfig.onTaxError?.(err);
+  };
+
+  notifyTaxPending = () => {
     this.checkoutConfig.onTaxPending?.();
     this.emit(EVENTS.TAX_PENDING);
+  };
+
+  restoreTaxInfo = () => {
+    if (this.lastTaxInfo) {
+      this.emitTaxInfo(this.lastTaxInfo);
+    }
+  };
+
+  taxEnabled = (): boolean => this.isTaxEnabled();
+
+  getTaxAddress = () => ({
+    countryCode: this.getSelectedCountryCode(),
+    postalCode: this.cardPostalCode,
+    entered: this.hasEnteredAddress,
+  });
+
+  private canRecalcTax = (): boolean =>
+    !!this.orderId && !!this.getSelectedCountryCode();
+
+  private scheduleTaxRecalc = () => {
+    if (this.group) {
+      this.group.scheduleTaxRecalc();
+      return;
+    }
+    if (this.taxRecalcDebounce) {
+      clearTimeout(this.taxRecalcDebounce);
+      this.taxRecalcDebounce = undefined;
+      if (!this.canRecalcTax() && this.lastTaxInfo) {
+        this.emitTaxInfo(this.lastTaxInfo);
+      }
+    }
+    if (!this.canRecalcTax()) {
+      return;
+    }
+    this.notifyTaxPending();
     this.taxRecalcDebounce = setTimeout(
       this.runTaxRecalc,
       TAX_RECALC_DEBOUNCE_MS
@@ -583,6 +654,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   // Flush a pending recalc so a card charge reflects the final entered address (no estimate drift).
   // Used for card payments only; wallets authorize their own amount and are left untouched.
   private flushTaxRecalc = async (): Promise<void> => {
+    if (this.group) {
+      if (this.isTaxEnabled()) {
+        await this.group.flushTaxRecalc();
+      }
+      return;
+    }
     if (this.taxRecalcDebounce) {
       clearTimeout(this.taxRecalcDebounce);
       this.taxRecalcDebounce = undefined;
@@ -803,7 +880,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       await this._processPaymentResult(result, primerHandler);
     } catch (error: unknown) {
       this._setState('error');
-      this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
+      this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error, this.orderId));
       primerHandler.handleFailure(
         (error as Error)?.message || 'Payment processing failed'
       );
@@ -909,7 +986,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.emit(EVENTS.ERROR, undefined);
         this.emit(
           EVENTS.START_PURCHASE,
-          data.paymentMethodType as PaymentMethod
+          data.paymentMethodType as PaymentMethod,
+          { orderId: this.orderId }
         );
         return true;
       },
@@ -930,7 +1008,39 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
   }
 
-  async updatePrice(newPriceId: string, clientMetadata?: MetadataType) {
+  updatePrice(
+    newPriceId: string,
+    clientMetadata?: MetadataType,
+    displayLocale?: DisplayLocaleOptions
+  ): Promise<void> {
+    if (this.group) {
+      return this.group.updatePrice(newPriceId, clientMetadata, displayLocale);
+    }
+    return enqueueForOrder(this.orderId ?? `checkout:${this.id}`, () =>
+      this.applyPrice(newPriceId, clientMetadata, displayLocale)
+    );
+  }
+
+  applyGroupPrice(
+    newPriceId: string,
+    clientMetadata: MetadataType | undefined,
+    displayLocale: DisplayLocaleOptions | undefined,
+    sendToBilling: boolean
+  ): Promise<void> {
+    return this.applyPrice(
+      newPriceId,
+      clientMetadata,
+      displayLocale,
+      sendToBilling
+    );
+  }
+
+  private async applyPrice(
+    newPriceId: string,
+    clientMetadata?: MetadataType,
+    displayLocale?: DisplayLocaleOptions,
+    sendToBilling = true
+  ) {
     this._ensureNotDestroyed();
     requireString(newPriceId, 'priceId');
     if (this.state === 'processing') {
@@ -942,18 +1052,30 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     try {
       this.onLoaderChangeWithRace(true);
       this._setState('updating');
-      sessionService.clearCache();
-      await this.apiClient.updateClientSession({
-        orderId: this.orderId,
-        clientToken: this.clientToken,
-        priceId: newPriceId,
-        clientMetadata,
-      });
+      if (!this.group) {
+        sessionService.invalidate(this.sessionParams());
+      }
+      const displayCurrency =
+        displayLocale?.displayCurrency ?? this.checkoutConfig.displayCurrency;
+      const displayCountry =
+        displayLocale?.displayCountry ?? this.checkoutConfig.displayCountry;
+      if (sendToBilling) {
+        await this.apiClient.updateClientSession({
+          orderId: this.orderId,
+          clientToken: this.clientToken,
+          priceId: newPriceId,
+          clientMetadata,
+          displayCurrency,
+          displayCountry,
+        });
+      }
       this.checkoutConfig.priceId = newPriceId;
+      this.checkoutConfig.displayCurrency = displayCurrency;
+      this.checkoutConfig.displayCountry = displayCountry;
       await this.primerWrapper.refreshClientSession();
       this.onLoaderChangeWithRace(false);
       this._setState('ready');
-      if (this.isTaxEnabled()) {
+      if (!this.group && this.isTaxEnabled()) {
         this.scheduleTaxRecalc();
       }
     } catch (error) {
@@ -978,7 +1100,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (this.isDestroyed) return;
     try {
       this.stopUnhandledTelemetry();
-      sessionService.clearCache();
+      if (this.group) {
+        this.group.release(this);
+      } else {
+        sessionService.invalidate(this.sessionParams());
+      }
       await this.primerWrapper.destroy();
       this._setState('destroyed');
       this.orderId = null;
@@ -1227,6 +1353,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         await methodInterface.destroy();
         await this.destroy();
       },
+      updatePrice: (
+        newPriceId: string,
+        clientMetadata?: MetadataType,
+        displayLocale?: DisplayLocaleOptions
+      ) => this.updatePrice(newPriceId, clientMetadata, displayLocale),
     };
   }
 

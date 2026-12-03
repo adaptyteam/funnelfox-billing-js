@@ -2,7 +2,7 @@
  * @fileoverview API client for Funnefox backend integration
  */
 
-import { API_ENDPOINTS, SDK_VERSION } from './constants';
+import { API_ENDPOINTS, DEFAULTS, SDK_VERSION } from './constants';
 import { APIError, NetworkError } from './errors';
 import {
   CreateClientSessionOptions,
@@ -18,12 +18,28 @@ import {
   TaxRecalculationResponse,
 } from './types';
 import { retry, withTimeout } from './utils/helpers';
+import {
+  normalizeDisplayCountry,
+  normalizeDisplayCurrency,
+} from './utils/display-locale';
 
 interface APIClientConfig {
   baseUrl: string;
   orgId: string;
   timeout?: number;
   retryAttempts?: number;
+}
+
+function parseRetryAfter(response: Response): number | null {
+  const seconds = Number(response.headers?.get('Retry-After'));
+  if (response.status !== 429 || !Number.isFinite(seconds) || seconds <= 0) {
+    return null;
+  }
+  return Math.min(seconds * 1000, DEFAULTS.MAX_RETRY_AFTER);
+}
+
+function retryAfterMs(error: unknown): number | null {
+  return error instanceof APIError ? error.retryAfterMs : null;
 }
 
 class APIClient {
@@ -52,13 +68,18 @@ class APIClient {
     };
 
     try {
-      return await retry(async () => {
-        return await withTimeout(
-          this._makeRequest(url, requestOptions),
-          this.timeout,
-          'Request timed out'
-        );
-      }, this.retryAttempts);
+      return await retry(
+        async () => {
+          return await withTimeout(
+            this._makeRequest(url, requestOptions),
+            this.timeout,
+            'Request timed out'
+          );
+        },
+        this.retryAttempts,
+        DEFAULTS.RETRY_BASE_DELAY,
+        retryAfterMs
+      );
     } catch (error: unknown) {
       if (error instanceof Error && error.name === 'APIError') {
         throw error;
@@ -133,6 +154,7 @@ class APIClient {
       const message = d.error?.[0]?.msg || 'Failed to create payment';
       throw new APIError(message, response.status, {
         response: data,
+        retryAfterMs: parseRetryAfter(response),
       });
     }
     return data;
@@ -152,6 +174,14 @@ class APIClient {
     if (params.countryCode !== undefined) {
       payload.country_code = params.countryCode;
     }
+    const displayCurrency = normalizeDisplayCurrency(params.displayCurrency);
+    if (displayCurrency) {
+      payload.display_currency_code = displayCurrency;
+    }
+    const displayCountry = normalizeDisplayCountry(params.displayCountry);
+    if (displayCountry) {
+      payload.display_country_code = displayCountry;
+    }
     return (await this.request(API_ENDPOINTS.CREATE_CLIENT_SESSION, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -163,13 +193,23 @@ class APIClient {
     clientToken: string;
     priceId: string;
     clientMetadata?: MetadataType;
+    displayCurrency?: string;
+    displayCountry?: string;
   }) {
-    const payload = {
+    const payload: Record<string, unknown> = {
       order_id: params.orderId,
       client_token: params.clientToken,
       pp_ident: params.priceId,
       client_metadata: params.clientMetadata || {},
     };
+    const displayCurrency = normalizeDisplayCurrency(params.displayCurrency);
+    if (displayCurrency) {
+      payload.display_currency_code = displayCurrency;
+    }
+    const displayCountry = normalizeDisplayCountry(params.displayCountry);
+    if (displayCountry) {
+      payload.display_country_code = displayCountry;
+    }
     return await this.request(API_ENDPOINTS.UPDATE_CLIENT_SESSION, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -360,11 +400,13 @@ class APIClient {
               response,
               declineCode: data.decline_code,
               declineCodeSource: data.decline_code_source,
+              orderId: data.order_id,
             }
           );
         case 'cancelled':
           throw new APIError('Payment was cancelled by user', null, {
             response,
+            orderId: data.order_id,
           });
         case 'processing':
           return {
@@ -408,6 +450,7 @@ class APIClient {
       pp_ident: string;
       external_id: string;
       client_metadata: Record<string, unknown>;
+      display_currency_code?: string;
     },
     timeoutMs?: number
   ) {
