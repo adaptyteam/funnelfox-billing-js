@@ -14,6 +14,7 @@ import type {
   APIConfig,
   CreateClientSessionOptions,
   InitMethodOptions,
+  MethodGroupOptions,
   StripeCardFormOptions,
   StripeCardForm,
   StripeWalletOptions,
@@ -41,6 +42,9 @@ import { PaymentMethod } from './enums';
 import { getErrorImage } from './utils/error-image';
 import { sleep } from './utils/helpers';
 import sessionService from './shared/services/session-service';
+import { normalizeDisplayCurrency } from './utils/display-locale';
+import { methodCheckoutConfig } from './method-config';
+import { PaymentMethodGroup } from './method-group';
 
 let defaultConfig: SDKConfig | null = null;
 
@@ -108,7 +112,15 @@ export async function createCheckout(
 export async function createClientSession(
   params: CreateClientSessionOptions
 ): Promise<{ clientToken: string; orderId: string; type: string }> {
-  const { priceId, externalId, email, clientMetadata, countryCode } = params;
+  const {
+    priceId,
+    externalId,
+    email,
+    clientMetadata,
+    countryCode,
+    displayCurrency,
+    displayCountry,
+  } = params;
 
   const config = resolveConfig(params, 'createClientSession');
 
@@ -126,6 +138,8 @@ export async function createClientSession(
     region: config.region,
     clientMetadata,
     countryCode,
+    displayCurrency,
+    displayCountry,
   });
 
   return apiClient.processSessionResponse(sessionResponse);
@@ -147,6 +161,10 @@ export function buildOneClickRequest(
   }
   if (options.citCardNetworks !== undefined) {
     payload.cit_card_networks = options.citCardNetworks;
+  }
+  const displayCurrency = normalizeDisplayCurrency(options.displayCurrency);
+  if (displayCurrency) {
+    payload.display_currency_code = displayCurrency;
   }
   return payload;
 }
@@ -693,32 +711,7 @@ export async function initMethod(
     const checkoutInstance = new CheckoutInstance({
       orgId: options.orgId,
       baseUrl: options.baseUrl,
-      checkoutConfig: {
-        priceId: options.priceId,
-        customer: {
-          externalId: options.externalId,
-          email: options.email,
-        },
-        container: '',
-        clientMetadata: options.meta,
-        card: options.card,
-        style: options.style,
-        applePay: {
-          ...DEFAULT_BUTTONS_OPTIONS[PaymentMethod.APPLE_PAY],
-          ...(options.applePay || {}),
-        },
-        paypal: {
-          ...DEFAULT_BUTTONS_OPTIONS[PaymentMethod.PAYPAL],
-          ...(options.paypal || {}),
-        },
-        googlePay: {
-          ...DEFAULT_BUTTONS_OPTIONS[PaymentMethod.GOOGLE_PAY],
-          ...(options.googlePay || {}),
-        },
-        onTaxChange: options.onTaxChange,
-        onTaxError: options.onTaxError,
-        onTaxPending: options.onTaxPending,
-      },
+      checkoutConfig: methodCheckoutConfig(options),
     });
 
     return await checkoutInstance.initMethod(method, element, {
@@ -741,6 +734,12 @@ export async function initMethod(
     });
     throw error;
   }
+}
+
+export function createMethodGroup(
+  options: MethodGroupOptions
+): PaymentMethodGroup {
+  return new PaymentMethodGroup(options);
 }
 
 export async function getAvailablePaymentMethods(params: {
@@ -833,6 +832,8 @@ export async function createStripeCardForm(
     email: params.email,
     clientMetadata: params.clientMetadata,
     countryCode: params.countryCode,
+    displayCurrency: params.displayCurrency,
+    displayCountry: params.displayCountry,
     integration: 'stripe' as const,
   };
 
@@ -867,6 +868,8 @@ export async function purchaseStripeWallet(
     email: params.email,
     clientMetadata: params.clientMetadata,
     countryCode: params.countryCode,
+    displayCurrency: params.displayCurrency,
+    displayCountry: params.displayCountry,
     integration: 'stripe' as const,
   };
 
@@ -903,6 +906,8 @@ export async function getAvailableStripeWallet(
       email: params.email,
       clientMetadata: params.clientMetadata,
       countryCode: params.countryCode,
+      displayCurrency: params.displayCurrency,
+      displayCountry: params.displayCountry,
       integration: 'stripe',
     }),
     import('./stripe/stripe-wallet'),

@@ -15,7 +15,10 @@ function declineCodeFromStripeError(error: object): string | null {
   return code.toUpperCase();
 }
 
-export function toPaymentFailure(error: unknown): PaymentFailure {
+export function toPaymentFailure(
+  error: unknown,
+  orderId?: string | null
+): PaymentFailure {
   const failure: PaymentFailure = new Error(
     (error as Error)?.message || 'Payment processing failed'
   );
@@ -26,12 +29,18 @@ export function toPaymentFailure(error: unknown): PaymentFailure {
     if (error.declineCodeSource) {
       failure.declineCodeSource = error.declineCodeSource;
     }
+    if (error.orderId) {
+      failure.orderId = error.orderId;
+    }
   } else if (error instanceof Error) {
     const declineCode = declineCodeFromStripeError(error);
     if (declineCode) {
       failure.declineCode = declineCode;
       failure.declineCodeSource = 'stripe';
     }
+  }
+  if (!failure.orderId && orderId) {
+    failure.orderId = orderId;
   }
   return failure;
 }
