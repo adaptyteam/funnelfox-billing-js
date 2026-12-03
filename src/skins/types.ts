@@ -52,6 +52,8 @@ export interface Skin {
 
   onMethodRender?(paymentMethod: PaymentMethod): void;
 
+  onMethodRenderError?(paymentMethod: PaymentMethod): void;
+
   onStatusChange?(state: CheckoutState, oldState: CheckoutState): void;
 
   onSuccess?(): void;

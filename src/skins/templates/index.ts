@@ -80,6 +80,7 @@ export class TemplateSkin implements Skin {
   private readonly order: PaymentMethod[];
   private excluded: Set<PaymentMethod>;
   private availableMethods: PaymentMethod[] = [];
+  private failedMethods = new Set<PaymentMethod>();
   private selectedMethod: PaymentMethod | null = null;
   private currentPurchaseMethod: PaymentMethod | null = null;
   private cleanups: Array<() => void> = [];
@@ -178,15 +179,21 @@ export class TemplateSkin implements Skin {
   }
 
   private onTileKeydown(e: KeyboardEvent, tile: HTMLButtonElement) {
-    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
     const visible = this.visibleMethods();
     const idx = visible.indexOf(tile.dataset.method as PaymentMethod);
     if (idx === -1) return;
-    const next =
-      visible[
-        (idx + (e.key === 'ArrowRight' ? 1 : -1) + visible.length) %
-          visible.length
-      ];
+    let next: PaymentMethod;
+    if (e.key === 'ArrowRight') {
+      next = visible[(idx + 1) % visible.length];
+    } else if (e.key === 'ArrowLeft') {
+      next = visible[(idx - 1 + visible.length) % visible.length];
+    } else if (e.key === 'Home') {
+      next = visible[0];
+    } else if (e.key === 'End') {
+      next = visible[visible.length - 1];
+    } else {
+      return;
+    }
     this.selectMethod(next);
     this.rootEl
       .querySelector<HTMLButtonElement>(`.ff-tpl-tile--${methodKey(next)}`)
@@ -196,7 +203,10 @@ export class TemplateSkin implements Skin {
 
   private visibleMethods() {
     return this.order.filter(
-      m => this.availableMethods.includes(m) && !this.excluded.has(m)
+      m =>
+        this.availableMethods.includes(m) &&
+        !this.excluded.has(m) &&
+        !this.failedMethods.has(m)
     );
   }
 
@@ -288,6 +298,7 @@ export class TemplateSkin implements Skin {
 
   onLoaderChange = (isLoading: boolean) => {
     this.rootEl?.classList.toggle('is-loading', isLoading);
+    this.rootEl?.setAttribute('aria-busy', String(isLoading));
   };
 
   onError = (error?: Error, paymentMethod?: PaymentMethod) => {
@@ -323,6 +334,7 @@ export class TemplateSkin implements Skin {
   onSuccess = () => {
     if (!this.rootEl) return;
     this.rootEl.classList.remove('is-loading');
+    this.rootEl.removeAttribute('aria-busy');
     this.rootEl.classList.add('is-success');
     this.rootEl.innerHTML = successMarkup();
   };
@@ -343,6 +355,7 @@ export class TemplateSkin implements Skin {
       this.cardInstance.onMethodRender();
     }
     if (this.excluded.has(paymentMethod)) return;
+    if (this.failedMethods.has(paymentMethod)) return;
     this.methodEl(paymentMethod)?.classList.add('is-visible');
     this.rootEl
       ?.querySelector(`.ff-tpl-tile--${methodKey(paymentMethod)}`)
@@ -360,6 +373,22 @@ export class TemplateSkin implements Skin {
       );
       this.excluded = new Set();
     }
+    this.applyLayout();
+    methods.forEach(this.onMethodRender);
+  };
+
+  /** A method Primer failed to render leaves the layout as if it was never available. */
+  onMethodRenderError = (paymentMethod: PaymentMethod) => {
+    if (!this.rootEl) return;
+    this.failedMethods.add(paymentMethod);
+    this.methodEl(paymentMethod)?.classList.remove('is-visible');
+    this.rootEl
+      .querySelector(`.ff-tpl-tile--${methodKey(paymentMethod)}`)
+      ?.classList.remove('is-visible');
+    this.applyLayout();
+  };
+
+  private applyLayout() {
     const visible = this.visibleMethods();
     const hasWallets = visible.some(m => m !== PaymentMethod.PAYMENT_CARD);
     const hasCard = visible.includes(PaymentMethod.PAYMENT_CARD);
@@ -370,10 +399,11 @@ export class TemplateSkin implements Skin {
       this.setCardExpanded(true);
     }
     if (this.name === 'tiles' && visible.length) {
-      this.selectMethod(visible[0]);
+      const keepSelected =
+        this.selectedMethod && visible.includes(this.selectedMethod);
+      this.selectMethod(keepSelected ? this.selectedMethod : visible[0]);
     }
-    methods.forEach(this.onMethodRender);
-  };
+  }
 
   /** With theme.showAmount the pay button reads "Pay $9.99" while the amount due today is known and above zero. */
   onAmountChange = (amount: { value: number; currency: string } | null) => {

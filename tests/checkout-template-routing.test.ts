@@ -7,6 +7,7 @@ import { CheckoutConfig } from '../src/types';
 import PrimerWrapper from '../src/primer-wrapper';
 import defaultSkinFactory from '../src/skins/default';
 import templateSkinFactory from '../src/skins/templates';
+import { PaymentMethod } from '../src/enums';
 
 jest.mock('../src/primer-wrapper', () => {
   return jest.fn().mockImplementation(() => ({
@@ -66,12 +67,14 @@ jest.mock('../src/skins/default', () => ({
 }));
 
 const mockAmountChange = jest.fn();
+const mockMethodRenderError = jest.fn();
 
 jest.mock('../src/skins/templates', () => ({
   __esModule: true,
   default: jest.fn(async (config: CheckoutConfig) => ({
     ...stubSkin(config, { cardInputStyle: TEMPLATE_INPUT_STYLE }),
     onAmountChange: mockAmountChange,
+    onMethodRenderError: mockMethodRenderError,
   })),
 }));
 
@@ -161,6 +164,13 @@ describe('checkout template routing', () => {
       expect(primerOptions).not.toHaveProperty('cardInputStyle');
     }
   );
+
+  test('a method Primer fails to render reaches the template skin', async () => {
+    mockMethodRenderError.mockClear();
+    const { renderOptions } = await renderWith({ template: 'tiles' });
+    renderOptions.onMethodRenderError(PaymentMethod.PAYPAL);
+    expect(mockMethodRenderError).toHaveBeenCalledWith(PaymentMethod.PAYPAL);
+  });
 
   test('after a price update the pay button gets the new amount and never the old tax total', async () => {
     configure({ baseUrl: 'https://api.example.com', orgId: 'test-org' });

@@ -234,6 +234,18 @@ describe('express', () => {
     expect(root.classList.contains('is-loading')).toBe(false);
     skin.onStatusChange('updating', 'ready');
     expect(root.classList.contains('is-loading')).toBe(true);
+    expect(root.getAttribute('aria-busy')).toBe('true');
+    skin.onStatusChange('ready', 'updating');
+    expect(root.getAttribute('aria-busy')).toBe('false');
+  });
+
+  test('a wallet that fails to render leaves no empty block', async () => {
+    const { skin, root } = await mount('express');
+    skin.onMethodsAvailable([PAYPAL, PAYMENT_CARD]);
+    expect(root.classList.contains('has-wallets')).toBe(true);
+    skin.onMethodRenderError(PAYPAL);
+    expect(visible(root, '.ff-tpl-method--paypal')).toBe(false);
+    expect(root.classList.contains('has-wallets')).toBe(false);
   });
 
   test('success replaces the form, destroy removes everything', async () => {
@@ -297,6 +309,16 @@ describe('wallet-first', () => {
     ).toBe(false);
   });
 
+  test('opens the card form when the only wallet fails to render', async () => {
+    const { skin, root } = await mount('wallet-first');
+    skin.onMethodsAvailable([APPLE_PAY, PAYMENT_CARD]);
+    const panel = root.querySelector('.ff-tpl-card-panel');
+    expect(panel.classList.contains('is-collapsed')).toBe(true);
+    skin.onMethodRenderError(APPLE_PAY);
+    expect(panel.classList.contains('is-collapsed')).toBe(false);
+    expect(root.classList.contains('has-wallets')).toBe(false);
+  });
+
   test('a wallet the client excluded does not count as available', async () => {
     const { skin, root } = await mount('wallet-first', {
       paymentMethodOrder: [PAYMENT_CARD],
@@ -353,6 +375,37 @@ describe('tiles', () => {
       .querySelector('.ff-tpl-tile--apple-pay')
       .dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
     expect(skin.selected).toBe(PAYMENT_CARD);
+    root
+      .querySelector('.ff-tpl-tile--payment-card')
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }));
+    expect(skin.selected).toBe(APPLE_PAY);
+    root
+      .querySelector('.ff-tpl-tile--apple-pay')
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }));
+    expect(skin.selected).toBe(PAYMENT_CARD);
+  });
+
+  test('a method that fails to render loses its tile and the selection moves on', async () => {
+    const { skin, root } = await mount('tiles', {
+      paymentMethodOrder: [PAYPAL, PAYMENT_CARD],
+    });
+    skin.onMethodsAvailable([PAYPAL, PAYMENT_CARD]);
+    expect(skin.selected).toBe(PAYPAL);
+    skin.onMethodRenderError(PAYPAL);
+    expect(visible(root, '.ff-tpl-tile--paypal')).toBe(false);
+    expect(skin.selected).toBe(PAYMENT_CARD);
+    skin.onMethodRender(PAYPAL);
+    expect(visible(root, '.ff-tpl-tile--paypal')).toBe(false);
+  });
+
+  test('a render error of another method keeps the current selection', async () => {
+    const { skin } = await mount('tiles', {
+      paymentMethodOrder: [PAYMENT_CARD, PAYPAL, APPLE_PAY],
+    });
+    skin.onMethodsAvailable([APPLE_PAY, PAYPAL, PAYMENT_CARD]);
+    skin.selectMethod(PAYPAL);
+    skin.onMethodRenderError(APPLE_PAY);
+    expect(skin.selected).toBe(PAYPAL);
   });
 
   test('inactive panels are inert', async () => {

@@ -1201,6 +1201,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.on(EVENTS.PURCHASE_COMPLETED, skin.onPurchaseCompleted);
     this.on(EVENTS.METHODS_AVAILABLE, skin.onMethodsAvailable);
     this.on(EVENTS.METHODS_AVAILABLE, this.hideInitializingLoader);
+    if (skin.onMethodRenderError) {
+      this.on(EVENTS.METHOD_RENDER_ERROR, skin.onMethodRenderError);
+    }
     if (skin.onAmountChange) {
       // Only template skins show the amount. Fed with fresh amounts only (session, price switch,
       // tax recalculation): TAX_CHANGE also replays the last tax info, which after a price switch
