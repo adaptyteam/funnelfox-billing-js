@@ -6,7 +6,7 @@ import type {
   MetadataType,
 } from '../../types';
 
-interface SessionParams {
+export interface SessionParams {
   orgId: string;
   baseUrl?: string;
   region?: string;
@@ -15,6 +15,9 @@ interface SessionParams {
   email?: string;
   clientMetadata?: MetadataType;
   countryCode?: string;
+  displayCurrency?: string;
+  displayCountry?: string;
+  sessionScope?: string;
 }
 
 class SessionService {
@@ -29,10 +32,13 @@ class SessionService {
       p.baseUrl || DEFAULTS.BASE_URL,
       p.region || DEFAULTS.REGION,
       p.countryCode ?? '',
+      p.displayCurrency ?? '',
+      p.displayCountry ?? '',
       p.priceId,
       p.externalId,
       p.email,
       p.integration,
+      p.sessionScope ?? '',
     ].join('|');
   }
 
@@ -66,6 +72,8 @@ class SessionService {
       region: p.region || DEFAULTS.REGION,
       clientMetadata: p.clientMetadata,
       countryCode: p.countryCode,
+      displayCurrency: p.displayCurrency,
+      displayCountry: p.displayCountry,
       integration: p.integration,
     });
 

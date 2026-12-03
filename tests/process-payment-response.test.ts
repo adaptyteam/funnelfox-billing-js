@@ -127,4 +127,65 @@ describe('purchase failure', () => {
     expect(error.declineCodeSource).toBe('stripe');
     expect(error).not.toHaveProperty('response');
   });
+
+  test('a declined create_payment reports the order id of the attempt', async () => {
+    const checkout = buildCheckout('createPayment', {
+      order_id: 'o2',
+      checkout_status: 'failed',
+      decline_code: 'INSUFFICIENT_FUNDS',
+      decline_code_source: 'primer',
+    });
+    const onFail = jest.fn();
+    checkout.on(EVENTS.PURCHASE_FAILURE, onFail);
+
+    await invokeHandler(checkout, 'handleTokenizeSuccess', {
+      token: 'pm_token',
+    });
+
+    const error = onFail.mock.calls[0][0];
+    expect(error.orderId).toBe('o2');
+    expect(error.declineCode).toBe('INSUFFICIENT_FUNDS');
+  });
+
+  test('a cancelled create_payment reports the order id of the attempt', async () => {
+    const checkout = buildCheckout('createPayment', {
+      order_id: 'o2',
+      checkout_status: 'cancelled',
+    });
+    const onFail = jest.fn();
+    checkout.on(EVENTS.PURCHASE_FAILURE, onFail);
+
+    await invokeHandler(checkout, 'handleTokenizeSuccess', {
+      token: 'pm_token',
+    });
+
+    const error = onFail.mock.calls[0][0];
+    expect(error.message).toBe('Payment was cancelled by user');
+    expect(error.orderId).toBe('o2');
+  });
+
+  test('a failed resume without an order id reports the resumed order', async () => {
+    const checkout = buildCheckout('resumePayment', {
+      checkout_status: 'failed',
+    });
+    const onFail = jest.fn();
+    checkout.on(EVENTS.PURCHASE_FAILURE, onFail);
+
+    await invokeHandler(checkout, 'handleResumeSuccess', { resumeToken: 't' });
+
+    expect(onFail.mock.calls[0][0].orderId).toBe('o1');
+  });
+
+  test('a decline keeps the checkout on its session order', async () => {
+    const checkout = buildCheckout('createPayment', {
+      order_id: 'o2',
+      checkout_status: 'failed',
+    });
+
+    await invokeHandler(checkout, 'handleTokenizeSuccess', {
+      token: 'pm_token',
+    });
+
+    expect(checkout.getStatus().orderId).toBe('o1');
+  });
 });
