@@ -61,29 +61,21 @@ jobs:
       - name: Publish
         run: npm publish --access public
 
+      - name: Release version
+        id: release
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
       - name: Upload to CDN
+        uses: ./.github/actions/cdn-upload
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          IMMUTABLE="public, max-age=31536000, immutable"
-
-          jq -n \
-            --arg version "$VERSION" \
-            --arg gitSha "$GITHUB_SHA" \
-            --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            '{version: $version, gitSha: $gitSha, builtAt: $builtAt}' > dist-cdn/meta.json
-
-          aws s3 cp dist-cdn/index.js "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/index.js" \
-            --endpoint-url "$R2_ENDPOINT" --cache-control "$IMMUTABLE" \
-            --content-type "application/javascript; charset=utf-8" --only-show-errors
-          aws s3 cp dist-cdn/meta.json "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/meta.json" \
-            --endpoint-url "$R2_ENDPOINT" --cache-control "$IMMUTABLE" \
-            --content-type "application/json; charset=utf-8" --only-show-errors
+        with:
+          version: ${{ steps.release.outputs.version }}
+          key: ${{ steps.release.outputs.version }}
+          cache-control: public, max-age=31536000, immutable
+          bucket: ${{ secrets.R2_BUCKET }}
+          endpoint: ${{ secrets.R2_ENDPOINT }}
 
       # The CDN is switched to a new release by hand for now: run the "Switch CDN version" workflow.
       # To switch it automatically after every release, delete the `if: false` line below.

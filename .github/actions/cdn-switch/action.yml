@@ -19,6 +19,7 @@ runs:
   using: composite
   steps:
     - name: Check version
+      id: version
       shell: bash
       env:
         INPUT_VERSION: ${{ inputs.version }}
@@ -29,6 +30,8 @@ runs:
         VERSION="${INPUT_VERSION#v}"
         echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
           || (echo "Not a release version: '${VERSION}'" && exit 1)
+        echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+        echo "major=${VERSION%%.*}" >> "$GITHUB_OUTPUT"
 
         if ! aws s3api head-object --bucket "$R2_BUCKET" --key "funnelfox-billing/${VERSION}/index.js" \
           --endpoint-url "$R2_ENDPOINT" >/dev/null 2>&1; then
@@ -58,21 +61,8 @@ runs:
           --cache-control "$SHORT_CACHE" --content-type "application/json; charset=utf-8" --only-show-errors
 
     - name: Verify CDN
-      shell: bash
-      env:
-        INPUT_VERSION: ${{ inputs.version }}
-        CDN_BASE_URL: ${{ inputs.cdn-base-url }}
-      run: |
-        VERSION="${INPUT_VERSION#v}"
-        MAJOR="${VERSION%%.*}"
-        URL="${CDN_BASE_URL}/funnelfox-billing/${MAJOR}/meta.json"
-        for attempt in 1 2 3 4 5 6; do
-          SERVED=$(curl -fsS -H 'Cache-Control: no-cache' "${URL}?v=${GITHUB_RUN_ID}" | jq -r '.version' || true)
-          if [ "$SERVED" = "$VERSION" ]; then
-            echo "CDN serves ${VERSION}: ${CDN_BASE_URL}/funnelfox-billing/${MAJOR}/index.js"
-            exit 0
-          fi
-          echo "CDN serves '${SERVED}', expected ${VERSION}, retrying"
-          sleep 15
-        done
-        exit 1
+      uses: ./.github/actions/cdn-verify
+      with:
+        cdn-base-url: ${{ inputs.cdn-base-url }}
+        key: ${{ steps.version.outputs.major }}
+        version: ${{ steps.version.outputs.version }}
