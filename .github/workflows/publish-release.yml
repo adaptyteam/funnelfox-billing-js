@@ -55,12 +55,19 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Publish
-        run: npm publish --access public
-
       - name: Release version
         id: release
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          if npm view "@funnelfox/billing@${VERSION}" version >/dev/null 2>&1; then
+            echo "on_npm=true" >> "$GITHUB_OUTPUT"
+            echo "@funnelfox/billing@${VERSION} is already on npm, skipping npm publish"
+          fi
+
+      - name: Publish
+        if: steps.release.outputs.on_npm != 'true'
+        run: npm publish --access public
 
       - name: Upload to CDN
         uses: ./.github/actions/cdn-upload
