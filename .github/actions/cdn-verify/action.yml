@@ -1,0 +1,35 @@
+name: Verify CDN
+description: Wait until <cdn-base-url>/funnelfox-billing/<key>/meta.json serves the expected version, then print the public URL of index.js.
+
+inputs:
+  cdn-base-url:
+    description: Public base URL of the bucket, e.g. https://cdn.fnlfx.com
+    required: true
+  key:
+    description: Folder under funnelfox-billing/, e.g. 0 or 0.17.1-pay-123
+    required: true
+  version:
+    description: Version meta.json must have
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Check the CDN serves the version
+      shell: bash
+      env:
+        CDN_BASE_URL: ${{ inputs.cdn-base-url }}
+        KEY: ${{ inputs.key }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        URL="${CDN_BASE_URL}/funnelfox-billing/${KEY}"
+        for attempt in 1 2 3 4 5 6; do
+          SERVED=$(curl -fsS -H 'Cache-Control: no-cache' "${URL}/meta.json?v=${GITHUB_RUN_ID}" | jq -r '.version' || true)
+          if [ "$SERVED" = "$VERSION" ]; then
+            echo "CDN serves ${VERSION}: ${URL}/index.js"
+            exit 0
+          fi
+          echo "CDN serves '${SERVED}', expected ${VERSION}, retrying"
+          sleep 15
+        done
+        exit 1

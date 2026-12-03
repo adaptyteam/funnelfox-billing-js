@@ -15,6 +15,14 @@
       "require": "./dist/funnelfox-billing.cjs.js",
       "default": "./dist/funnelfox-billing.js"
     },
+    "./cdn": {
+      "types": "./src/types.d.ts",
+      "node": {
+        "import": "./dist/funnelfox-billing.esm.js",
+        "require": "./dist/funnelfox-billing.cjs.js"
+      },
+      "default": "./dist/funnelfox-billing.cdn.esm.js"
+    },
     "./types": {
       "types": "./src/types.d.ts"
     }
@@ -24,7 +32,7 @@
     "src/types.d.ts"
   ],
   "scripts": {
-    "build": "rm -rf dist && rollup -c",
+    "build": "rm -rf dist dist-cdn && rollup -c",
     "build:watch": "rollup -c -w",
     "build:examples": "npm run build && npm pack && npm i ./funnelfox-billing-0.8.0.tgz --prefix examples/basic && npm run build --prefix examples/basic",
     "version": "node scripts/sync-version.js",

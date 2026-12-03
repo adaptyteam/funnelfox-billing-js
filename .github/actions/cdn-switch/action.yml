@@ -1,0 +1,71 @@
+name: Switch CDN version
+description: Point funnelfox-billing/<major>/ on the CDN to a version already uploaded to funnelfox-billing/<version>/ (chunks first, index.js and meta.json last), and check the CDN serves it. Needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY of the R2 token in env.
+
+inputs:
+  version:
+    description: Release version, e.g. 0.17.1 (a leading v is allowed)
+    required: true
+  bucket:
+    description: R2 bucket
+    required: true
+  endpoint:
+    description: R2 S3 API endpoint
+    required: true
+  cdn-base-url:
+    description: Public base URL of the bucket, e.g. https://cdn.fnlfx.com
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Check version
+      id: version
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        R2_BUCKET: ${{ inputs.bucket }}
+        R2_ENDPOINT: ${{ inputs.endpoint }}
+        AWS_DEFAULT_REGION: auto
+      run: |
+        VERSION="${INPUT_VERSION#v}"
+        echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
+          || (echo "Not a release version: '${VERSION}'" && exit 1)
+        echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+        echo "major=${VERSION%%.*}" >> "$GITHUB_OUTPUT"
+
+        if ! aws s3api head-object --bucket "$R2_BUCKET" --key "funnelfox-billing/${VERSION}/index.js" \
+          --endpoint-url "$R2_ENDPOINT" >/dev/null 2>&1; then
+          echo "funnelfox-billing/${VERSION}/ is not on the CDN. Versions on the CDN:"
+          aws s3 ls "s3://${R2_BUCKET}/funnelfox-billing/" --endpoint-url "$R2_ENDPOINT" \
+            | awk '{print $2}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+/$' | tr -d '/' | sort -V
+          exit 1
+        fi
+
+    - name: Point the major to the version
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        R2_BUCKET: ${{ inputs.bucket }}
+        R2_ENDPOINT: ${{ inputs.endpoint }}
+        AWS_DEFAULT_REGION: auto
+      run: |
+        VERSION="${INPUT_VERSION#v}"
+        MAJOR="${VERSION%%.*}"
+        SHORT_CACHE="public, max-age=60, s-maxage=60, must-revalidate"
+
+        aws s3 cp "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/" "s3://${R2_BUCKET}/funnelfox-billing/${MAJOR}/" --recursive \
+          --exclude '*' --include 'chunk-*.js' \
+          --endpoint-url "$R2_ENDPOINT" --only-show-errors
+        aws s3 cp "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/index.js" "s3://${R2_BUCKET}/funnelfox-billing/${MAJOR}/index.js" \
+          --endpoint-url "$R2_ENDPOINT" --metadata-directive REPLACE \
+          --cache-control "$SHORT_CACHE" --content-type "application/javascript; charset=utf-8" --only-show-errors
+        aws s3 cp "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/meta.json" "s3://${R2_BUCKET}/funnelfox-billing/${MAJOR}/meta.json" \
+          --endpoint-url "$R2_ENDPOINT" --metadata-directive REPLACE \
+          --cache-control "$SHORT_CACHE" --content-type "application/json; charset=utf-8" --only-show-errors
+
+    - name: Verify CDN
+      uses: ./.github/actions/cdn-verify
+      with:
+        cdn-base-url: ${{ inputs.cdn-base-url }}
+        key: ${{ steps.version.outputs.major }}
+        version: ${{ steps.version.outputs.version }}
