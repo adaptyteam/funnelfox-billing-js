@@ -607,16 +607,16 @@
           <span class="label">Template</span>
           <div class="seg" id="tpl">
             <button type="button" data-v="classic">
-              Classic<small>как сейчас</small>
+              Classic<small>current look</small>
             </button>
             <button type="button" data-v="express">
-              Express<small>кошельки + карта</small>
+              Express<small>wallets + card</small>
             </button>
             <button type="button" data-v="wallet-first">
-              Wallet first<small>карта свёрнута</small>
+              Wallet first<small>card collapsed</small>
             </button>
             <button type="button" data-v="tiles">
-              Tiles<small>плитки методов</small>
+              Tiles<small>method tiles</small>
             </button>
           </div>
         </div>
@@ -658,7 +658,7 @@
           </div>
         </div>
         <p class="note" id="classicNote" hidden>
-          Classic игнорирует theme: дефолт остаётся ровно таким, как сейчас.
+          Classic ignores theme: the default skin stays exactly as it is.
         </p>
 
         <div class="group">
@@ -684,7 +684,7 @@
           <select id="plan0" aria-label="Plan 1"></select>
           <select id="plan1" aria-label="Plan 2"></select>
           <select id="plan2" aria-label="Plan 3"></select>
-          <p class="note" id="ppNote">Загружаю price points…</p>
+          <p class="note" id="ppNote">Loading price points…</p>
         </div>
 
         <div class="group">
@@ -707,7 +707,7 @@
         </details>
         <button type="button" class="btn" id="newUser">New user (new externalId)</button>
         <p class="note">
-          Apple Pay на localhost не показывается (нужен https и верифицированный домен): в Chrome будет Google Pay.
+          Apple Pay does not show on localhost (it needs https and a verified domain): Chrome shows Google Pay instead.
         </p>
       </section>
 
@@ -967,33 +967,33 @@
         if (said) {
           runs =
             state.sdk === 'checkout' && said === 'checkout'
-              ? ' → работает Primer Checkout'
+              ? ' → Primer Checkout runs'
               : state.sdk === 'legacy' && said === 'checkout'
-                ? ' → эта сборка поле не читает, работает checkout-web v2'
-                : ' → работает checkout-web v2';
+                ? ' → this build ignores the field, checkout-web v2 runs'
+                : ' → checkout-web v2 runs';
         }
         $('sdkNote').textContent =
-          'Какой Primer SDK платит, решает org (поле primer_sdk в ответе сессии); переключатель выбирает сборку нашего SDK. ' +
-          (said ? `Сессия: primer_sdk = '${said}'${runs}.` : 'Сессия ещё не создана.');
+          'The org decides which Primer SDK pays (primer_sdk in the session response); the switch picks the build of our SDK. ' +
+          (said ? `Session: primer_sdk = '${said}'${runs}.` : 'No session yet.');
       }
       function renderCurNote() {
         const s = lastSession;
         if (!s || !s.charge_currency_code) {
           $('curNote').textContent = state.cur
-            ? 'Без displayCountry валюта должна совпадать со страной по IP, иначе Billing спишет в валюте тарифа.'
-            : 'Не передаём displayCurrency: Billing списывает в валюте тарифа.';
+            ? 'Without displayCountry the currency must match the IP country, otherwise Billing charges in the plan currency.'
+            : 'No displayCurrency: Billing charges in the plan currency.';
           return;
         }
         const why = {
-          requested: 'принял displayCurrency',
-          default_not_requested: 'displayCurrency не передан',
-          default_country_mismatch: 'валюта не совпала со страной по IP; передайте displayCountry',
-          default_not_offered: 'у этого тарифа нет цены в этой валюте',
-          'after updatePrice': 'валюта заказа по tax-change',
+          requested: 'displayCurrency accepted',
+          default_not_requested: 'no displayCurrency',
+          default_country_mismatch: 'currency does not match the IP country; pass displayCountry',
+          default_not_offered: 'this plan has no price in this currency',
+          'after updatePrice': 'order currency from tax-change',
         };
-        $('curNote').textContent = `Сессия списывает в ${s.charge_currency_code}: currency_resolution = '${s.currency_resolution || '—'}'${
+        $('curNote').textContent = `Session charges in ${s.charge_currency_code}: currency_resolution = '${s.currency_resolution || '—'}'${
           why[s.currency_resolution] ? ' (' + why[s.currency_resolution] + ')' : ''
-        }${s.detected_country_code ? `, страна по IP: ${s.detected_country_code}` : ''}.`;
+        }${s.detected_country_code ? `, IP country: ${s.detected_country_code}` : ''}.`;
       }
       const origFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
@@ -1222,11 +1222,11 @@
         const codes = p ? (p.prices || []).map(x => x.currency_code).filter(c => c !== base) : [];
         if (state.cur && !codes.includes(state.cur)) codes.unshift(state.cur);
         $('currency').innerHTML =
-          `<option value="">${h(base)}: валюта тарифа, displayCurrency не передаём</option>` +
+          `<option value="">${h(base)}: plan currency, no displayCurrency</option>` +
           codes
             .map(c => {
               const has = p && (p.prices || []).some(x => x.currency_code === c);
-              return `<option value="${h(c)}">${h(c)}${has ? ' · ' + h(describe(p, c).today) : ' · нет цены у этого тарифа'}</option>`;
+              return `<option value="${h(c)}">${h(c)}${has ? ' · ' + h(describe(p, c).today) : ' · no price for this plan'}</option>`;
             })
             .join('');
         $('currency').value = state.cur;
@@ -1286,7 +1286,7 @@
         });
       }
       async function loadPricePoints() {
-        $('ppNote').textContent = 'Загружаю price points…';
+        $('ppNote').textContent = 'Loading price points…';
         try {
           const r = await fetch(`/api/price_points?org=${encodeURIComponent(state.org)}&base=${encodeURIComponent(state.base)}`);
           const j = await r.json();
@@ -1298,8 +1298,8 @@
         const fallback = pricePoints.filter(p => ['weeks', 'months'].includes(p.next_period_duration)).map(p => p.ident);
         state.plans = state.plans.map((id, i) => (byIdent(id) ? id : fallback[i] || (pricePoints[i] || {}).ident || id));
         $('ppNote').textContent = pricePoints.length
-          ? `${pricePoints.length} price points в ${state.org}. Клик по тарифу на пейволе вызывает checkout.updatePrice().`
-          : 'Не удалось загрузить price points для этого org.';
+          ? `${pricePoints.length} price points in ${state.org}. A click on a paywall plan calls checkout.updatePrice().`
+          : 'Could not load price points for this org.';
         renderPlanSelects();
         renderPlans();
         renderCurrencySelect();
