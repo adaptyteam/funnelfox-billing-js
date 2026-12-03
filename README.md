@@ -19,8 +19,8 @@ A modern TypeScript SDK for subscription payments with Primer Headless Checkout 
 
 ```html
 <!-- Include Primer Headless Checkout SDK first -->
-<script src="https://sdk.primer.io/web/v2.57.3/Primer.min.js"></script>
-<link rel="stylesheet" href="https://sdk.primer.io/web/v2.57.3/Checkout.css" />
+<script src="https://sdk.primer.io/web/v2.59.10/Primer.min.js"></script>
+<link rel="stylesheet" href="https://sdk.primer.io/web/v2.59.10/Checkout.css" />
 
 <!-- Include Funnelfox Billing SDK -->
 <script src="https://unpkg.com/@funnelfox/billing@latest/dist/funnelfox-billing.min.js"></script>
@@ -140,6 +140,8 @@ const checkout = await createCheckout({
   - `customer.externalId` (string, required) - Your user identifier
   - `customer.email` (string, optional) - Customer email
   - `customer.countryCode` (string, optional) - ISO country code
+- `options.displayCurrency` (string, optional) - ISO 4217 currency the page showed the price in (from Billing's `price_points/resolve`). Billing charges it when the price point offers it, otherwise the price point's own currency. Also accepted by `initMethod`, `createClientSession`, the Stripe forms, and (currency only) `silentPurchase` and `mountWalletUpsell`, which sends it with both the wallet session and the charge.
+- `options.displayCountry` (string, optional) - ISO 3166-1 alpha-2 country the page resolved that currency for.
 - `options.container` (string, required) - CSS selector for checkout container
 - `options.card.emailAddress.visible` (boolean, optional) - Shows an email field in the card form. Disabled by default.
 - `options.card.emailAddress.template` (string, optional) - Wraps the entered email before it is sent with payment, for example `{{email}}`.
@@ -256,12 +258,22 @@ checkout.on('destroy', () => {
 
 #### Methods
 
-##### `updatePrice(priceId)`
+##### `updatePrice(priceId, clientMetadata?, displayLocale?)`
 
 Updates the checkout to use a different price.
 
 ```javascript
 await checkout.updatePrice('price_yearly');
+```
+
+When the page shows the new price in another currency than the checkout was opened with, pass it
+as `displayLocale`, otherwise the checkout keeps charging the currency it was opened in:
+
+```javascript
+await checkout.updatePrice('price_yearly', undefined, {
+  displayCurrency: 'EUR',
+  displayCountry: 'DE',
+});
 ```
 
 **Note:** Cannot update price while payment is processing.
@@ -316,10 +328,10 @@ if (checkout.isProcessing()) {
 <html>
   <head>
     <title>Funnelfox Checkout</title>
-    <script src="https://sdk.primer.io/web/v2.57.3/Primer.min.js"></script>
+    <script src="https://sdk.primer.io/web/v2.59.10/Primer.min.js"></script>
     <link
       rel="stylesheet"
-      href="https://sdk.primer.io/web/v2.57.3/Checkout.css"
+      href="https://sdk.primer.io/web/v2.59.10/Checkout.css"
     />
     <script src="https://unpkg.com/@funnelfox/billing@latest/dist/funnelfox-billing.min.js"></script>
   </head>
@@ -423,6 +435,7 @@ try {
     console.log('Request ID:', error.requestId); // For support
     console.log('Decline Code:', error.declineCode); // e.g., 'INSUFFICIENT_FUNDS', set on failed payments
     console.log('Decline Source:', error.declineCodeSource); // 'primer' | 'stripe' | 'adyen', when the provider reports one
+    console.log('Order ID:', error.orderId); // Billing order of the failed or cancelled payment
     console.log('Message:', error.message);
   } else if (error instanceof PrimerError) {
     // Primer SDK error
@@ -628,8 +641,8 @@ const paymentMethod = await Billing.initMethod(
     onLoaderChange: isLoading => {
       console.log('Loading state:', isLoading);
     },
-    onPaymentStarted: method => {
-      console.log('Payment started with:', method);
+    onPaymentStarted: (method, { orderId }) => {
+      console.log('Payment started with:', method, 'order:', orderId);
     },
     onPaymentSuccess: () => {
       console.log('Payment completed successfully!');
@@ -638,6 +651,7 @@ const paymentMethod = await Billing.initMethod(
       console.error('Payment failed:', error.message);
       console.log('Decline code:', error.declineCode); // e.g., 'INSUFFICIENT_FUNDS', when the provider reports one
       console.log('Decline source:', error.declineCodeSource); // 'primer' | 'stripe' | 'adyen'
+      console.log('Order ID:', error.orderId); // Billing order of the failed attempt
     },
     onPaymentCancel: () => {
       console.log('Payment was cancelled');
@@ -727,6 +741,7 @@ const mount = await Billing.mountWalletUpsell(container, {
   orgId: 'your-org-id',
   priceId: 'upsell_price',
   externalId: 'user_456',
+  displayCurrency: 'EUR', // optional: the currency the upsell page showed
   clientMetadata: { ff_billing_reason: 'upsell' },
   style: {
     buttonType: 'plain',

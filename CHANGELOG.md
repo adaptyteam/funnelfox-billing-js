@@ -280,6 +280,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New `Billing.mountWalletUpsell(container, options)`: a one-click upsell for buyers who paid with Apple Pay or Google Pay, confirmed in the wallet sheet and charged with that fresh wallet payment as a customer-initiated payment. Call it when the upsell screen loads; it prepares the wallet session (`one_click_wallet_session`), checks that the device can show the buyer's wallet and mounts Primer's native button. Mount results `mounted`, `not_wallet`, `wallet_unavailable`, `error`; `onResult` once per attempt with the `silentPurchase({ handle3DS: true })` outcomes plus `cancelled` (sheet closed, nothing charged, the button stays active). 3DS, idempotency keys and retries as in `silentPurchase({ handle3DS: true })`. The SDK ignores double taps, keeps the session alive until the tap and retries once on an invalid session when the amount is unchanged. Needs the backend with `one_click_wallet_session` (pay-backend FFB-836). (FFB-829)
 - `citGooglePayPanOnly` is deprecated and no longer sent: the backend ignores it, and a saved Google Pay token is never charged as CIT. Use `mountWalletUpsell` for wallet buyers. (FFB-829)
 
+## [0.15.0] - 2026-11-26
+
+- `Billing.initMethod` returns `InitializedPaymentMethod`: the handle now has `updatePrice(newPriceId, clientMetadata?, displayLocale?)`, which moves the mounted method to another price point without remounting (delegates to `CheckoutInstance.updatePrice`). (PAY-527)
+- `initMethod` and `CheckoutConfig` take an optional `sessionScope`, which becomes part of the client session cache key. Methods mounted with the same price point and customer share one session and one order unless their `sessionScope` differs; `updatePrice` on one of them moves that shared order. Pass a distinct `sessionScope` per method handle that can change price independently, or call `updatePrice` on every handle that shares the scope. (PAY-527)
+- `updatePrice` calls run one after another in call order per order, across every handle that shares it, so after rapid plan switches the order ends on the last requested price and each handle's `priceId` matches it. A failed call does not block the next one. (PAY-527)
+- `onTaxPending` fires only when a tax recalculation will actually run (an order and a country are known); a scheduled recalculation that is dropped because the country was cleared re-emits the last tax info instead of leaving the host pending. (PAY-527)
+- `updatePrice` and `destroy` drop only this checkout's cached client session instead of the whole cache, so checkouts with another `sessionScope` keep theirs. (PAY-527)
+- `TaxInfo` now carries `updateTotalInFunnel` from the session and recalculation `update_total_in_funnel`, in every `onTaxChange` (Primer, Stripe card form, wallet). It tells the host whether the funnel shows prices with tax (`amountTotal`) or the base price; the SDK passes Billing's value as is and omits it when Billing does not send it. (PAY-465)
+- `displayCurrency` / `displayCountry` options in `createCheckout`, `initMethod`, `createClientSession` and the Stripe forms: Billing charges the currency the page showed when the price point offers it. `silentPurchase` and `mountWalletUpsell` take `displayCurrency`, `updatePrice` takes a `displayLocale` argument. Malformed codes are dropped with a warning. (FFB-805)
+- A 429 with `Retry-After` now waits that long (up to 10 s) before retrying; other errors keep the 1 s / 2 s backoff. `APIError.retryAfterMs` carries the wait. (FFB-883)
+- Card form: the country select takes the label's color instead of iOS system blue. (FFB-868)
+- Primer Web SDK 2.59.10 (was 2.57.3): Apple Pay and Google Pay sheets no longer show IDR and RSD amounts 100x too high. The charged amount was not affected. (FFB-996)
+
+## [0.16.0] - 2026-11-30
+
+- New `Billing.createMethodGroup(options)` for several payment methods of one checkout (for example card, Apple Pay, Google Pay and PayPal next to one plan picker). It takes the `initMethod` options without the per-method callbacks and returns a group with `initMethod(method, element, options)` (per-method callbacks and button options: `style`, `card`, `applePay`, `googlePay`, `paypal`), `updatePrice(priceId, clientMetadata?, displayLocale?)` and `destroy()`. Methods mounted through the group share one client session and one order; each keeps its own Primer instance and its own payment callbacks. A plan switch sends one `update_client_session` and one `recalculate_tax` for the whole group instead of one per method, with the address entered in the card form (else the detected country), and every method gets `onTaxChange` / `onTaxError`. `updatePrice` on any handle of the group does the same as `group.updatePrice`; a repeated call for the price the group is already on sends nothing. A recalculation started for a previous price is not reported. `Billing.initMethod` is unchanged. (PAY-527)
+
+## [0.17.0] - 2026-12-02
+
+- Payment failures carry the Billing order id: `APIError.orderId` is set from `create_payment` / `resume_payment` responses with `checkout_status` `failed` or `cancelled`, and errors passed to `onPaymentFail` have `orderId`. A retry after a decline runs on a new Billing order, so the failure reports the order of that attempt; `getStatus().orderId` is unchanged. A failed 3DS resume reports the order being resumed when the response has none. (PAY-575)
+- `onPaymentStarted` gets a second argument `{ orderId }`: the checkout's current Billing order, as in `getStatus().orderId` (on a retry after a decline, Billing creates the new order during the payment, and the failure or success reports it). Listeners that take only the payment method keep working. (PAY-575)
+
+## [0.17.1] - 2026-12-02
+
+- Stripe.js is no longer downloaded when the SDK is imported: it loads only once a client session returns a Stripe key. Checkouts and funnels without Stripe stop requesting `js.stripe.com` and opening Stripe's `m.stripe.network` frame (~258 kB on every page). On Stripe checkouts the script now starts loading after the client session instead of with the page. (FFB-647)
+- One-click 3DS: when `threeDSTimeoutMs` runs out on a native Primer 3DS challenge (`3DS_AUTHENTICATION`), the bank window now closes together with the switch to the fallback. Before, it stayed on top of the page with no way to close it, and only a reload helped. (FFB-864)
+
 ## [Unreleased]
 
 - Checkout runs on Primer Checkout (`@primer-io/primer-js`) when the client session says `primer_sdk: 'checkout'`; other sessions keep checkout-web v2. Same `createCheckout` / `Billing.initMethod` calls, callbacks and events. Details: [docs/primer-checkout.md](./docs/primer-checkout.md)
