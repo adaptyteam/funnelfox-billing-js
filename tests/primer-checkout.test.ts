@@ -6,6 +6,12 @@ import { Billing } from '../src';
 import { PaymentMethod } from '../src/enums';
 import type { PaymentFailure } from '../src/types';
 
+jest.mock('../src/constants', () => ({
+  ...jest.requireActual('../src/constants'),
+  ORDER_STATUS_POLL_INTERVAL_MS: 1,
+  ORDER_STATUS_POLL_ATTEMPTS: 3,
+}));
+
 jest.mock('../src/utils/primer-checkout-loader', () => ({
   loadPrimerCheckout: jest.fn().mockResolvedValue(undefined),
 }));
@@ -43,6 +49,7 @@ function dispatch(type: string, detail?: unknown, cancelable = false) {
 }
 
 async function renderCard(callbacks: {
+  onLoaderChange?: jest.Mock;
   onPaymentSuccess?: jest.Mock;
   onPaymentFail?: jest.Mock;
   onPaymentCancel?: jest.Mock;
@@ -185,6 +192,62 @@ test('a Primer Checkout session renders the card form through a provider and pay
     orderId: 'order-1',
     status: 'succeeded',
   });
+});
+
+test('a Primer success waits while Billing still reports the order as processing', async () => {
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'processing' })
+  );
+  const onPaymentSuccess = jest.fn();
+  const onLoaderChange = jest.fn();
+  await renderCard({ onPaymentSuccess, onLoaderChange });
+
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(
+    () =>
+      requests.filter(r => r.endpoint === '/v1/checkout/order_status').length >=
+      2
+  );
+  expect(onPaymentSuccess).not.toHaveBeenCalled();
+  expect(onLoaderChange).toHaveBeenLastCalledWith(true);
+
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'succeeded' })
+  );
+  await until(() => onPaymentSuccess.mock.calls.length > 0);
+  expect(onPaymentSuccess).toHaveBeenCalledWith({
+    orderId: 'order-1',
+    status: 'succeeded',
+  });
+});
+
+test('an order that Billing never confirms is reported as still processing, not as a success', async () => {
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'processing' })
+  );
+  const onPaymentSuccess = jest.fn();
+  const onPaymentFail = jest.fn();
+  await renderCard({ onPaymentSuccess, onPaymentFail });
+
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(() => onPaymentFail.mock.calls.length > 0);
+
+  expect(onPaymentSuccess).not.toHaveBeenCalled();
+  expect(onPaymentFail.mock.calls[0][0].message).toBe(
+    'Payment is still processing. Please check back later.'
+  );
+  expect(
+    requests.filter(r => r.endpoint === '/v1/checkout/order_status')
+  ).toHaveLength(3);
 });
 
 test('a declined payment reports the decline reason from our order', async () => {
