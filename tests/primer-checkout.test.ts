@@ -712,6 +712,45 @@ test('a method re-rendered and destroyed as soon as the payment starts still app
   });
 });
 
+test('a method destroyed mid-payment before its replacement mounts still finishes the payment for its order', async () => {
+  const onFirstSuccess = jest.fn();
+  const { method: first, checkout: paying } = await renderCard({
+    externalId: 'same-customer',
+    onPaymentSuccess: onFirstSuccess,
+  });
+  await beginPayment(paying);
+
+  await first.destroy?.();
+  rendered.splice(rendered.indexOf(first), 1);
+  expect(paying.isConnected).toBe(true);
+
+  const onSecondSuccess = jest.fn();
+  await renderCard({
+    externalId: 'same-customer',
+    onPaymentSuccess: onSecondSuccess,
+  });
+
+  await requestApproval(paying);
+  expect(
+    requests.find(r => r.endpoint === '/v1/checkout/approve_payment')?.body
+  ).toMatchObject({ order_id: 'order-1', payment_attempt_id: 'att-1' });
+
+  dispatch(
+    'primer:payment-success',
+    {
+      paymentMethodType: 'PAYMENT_CARD',
+      payment: { id: 'pay-1', orderId: 'order-1' },
+    },
+    false,
+    paying
+  );
+  await flush();
+  await flush();
+  expect(paying.isConnected).toBe(false);
+  expect(onFirstSuccess).not.toHaveBeenCalled();
+  expect(onSecondSuccess).not.toHaveBeenCalled();
+});
+
 test('a method re-rendered after approval still reports the outcome to the instance that paid', async () => {
   const onFirstSuccess = jest.fn();
   await renderCard({
