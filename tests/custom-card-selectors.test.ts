@@ -5,6 +5,18 @@
 import { configure, createCheckout } from '../src';
 import PrimerWrapper from '../src/primer-wrapper';
 
+jest.mock('../src/assets/loader/loader.html', () => ({
+  __esModule: true,
+  default: jest
+    .requireActual('fs')
+    .readFileSync(
+      jest
+        .requireActual('path')
+        .join(__dirname, '../src/assets/loader/loader.html'),
+      'utf8'
+    ),
+}));
+
 jest.mock('../src/utils/primer-checkout-loader', () => ({
   loadPrimerCheckout: jest.fn().mockResolvedValue(undefined),
 }));
@@ -127,6 +139,104 @@ test('custom cardSelectors inside the container resolve to the integrator markup
   expect(document.querySelector('primer-card-form #my-pay')).not.toBeNull();
   expect(document.querySelector('primer-card-form #my-paypal')).toBeNull();
   expect(document.querySelector('.ff-sdk-loader-container')).toBeNull();
+
+  await checkout.destroy();
+});
+
+const flatMarkup = `
+  <div id="my-card-number"></div>
+  <div id="my-expiry"></div>
+  <div id="my-cvv"></div>
+  <button id="my-pay" type="submit">Pay</button>
+  <div id="my-paypal"></div>
+  <div id="my-google-pay"></div>
+  <div id="my-apple-pay"></div>`;
+
+async function openPrimerCheckout(
+  externalId: string,
+  cardSelectors = selectors.cardSelectors
+) {
+  respondWithSession({
+    client_token: `token-${externalId}`,
+    order_id: `order-${externalId}`,
+    primer_sdk: 'checkout',
+  });
+  const creating = createCheckout({
+    priceId: 'price-1',
+    customer: { externalId, email: 'a@b.test' },
+    container: '#checkout',
+    cardSelectors,
+    paymentButtonSelectors: selectors.paymentButtonSelectors,
+  });
+  while (!document.querySelector('primer-checkout')) {
+    await flush();
+  }
+  const primerCheckout = document.querySelector('primer-checkout');
+  primerCheckout?.dispatchEvent(
+    new CustomEvent('primer:ready', {
+      detail: { refreshSession: jest.fn(), setCardholderName: jest.fn() },
+      bubbles: true,
+    })
+  );
+  primerCheckout?.dispatchEvent(
+    new CustomEvent('primer:methods-update', {
+      detail: [{ type: 'PAYMENT_CARD' }, { type: 'PAYPAL' }],
+      bubbles: true,
+    })
+  );
+  return creating;
+}
+
+test('the card fields share the checkout container with the wallet mounts: the wallets stay outside the card form', async () => {
+  document.body.innerHTML = `<div id="checkout">${flatMarkup}</div>`;
+
+  const checkout = await openPrimerCheckout(`user-${Math.random()}`);
+
+  expect(document.querySelector('primer-card-form #my-pay')).not.toBeNull();
+  expect(document.querySelector('primer-card-form #my-paypal')).toBeNull();
+  expect(
+    document.querySelector('#my-paypal primer-payment-method[type="PAYPAL"]')
+  ).not.toBeNull();
+
+  await checkout.destroy();
+});
+
+test('destroy gives the integrator markup back, so a checkout opens on it again', async () => {
+  document.body.innerHTML = `<div id="checkout">${flatMarkup}</div>`;
+  const container = document.querySelector('#checkout') as HTMLElement;
+  const original = container.innerHTML;
+
+  const first = await openPrimerCheckout(`user-${Math.random()}`);
+  await first.destroy();
+
+  expect(container.innerHTML).toBe(original);
+  expect(container.querySelector('#my-paypal')).not.toBeNull();
+  expect(container.querySelector('#my-pay')?.getAttribute('type')).toBe(
+    'submit'
+  );
+
+  const second = await openPrimerCheckout(`user-${Math.random()}`);
+  expect(
+    container.querySelector('#my-card-number primer-input-card-number')
+  ).not.toBeNull();
+  expect(container.querySelectorAll('primer-input-card-number')).toHaveLength(
+    1
+  );
+  await second.destroy();
+  expect(container.innerHTML).toBe(original);
+});
+
+test('structural card selectors resolve before the loader is added to the container', async () => {
+  document.body.innerHTML = `<div id="checkout">${flatMarkup}</div>`;
+
+  const checkout = await openPrimerCheckout(`user-${Math.random()}`, {
+    ...selectors.cardSelectors,
+    cardNumber: '#checkout > div:first-child',
+  });
+
+  expect(
+    document.querySelector('#my-card-number primer-input-card-number')
+  ).not.toBeNull();
 
   await checkout.destroy();
 });
