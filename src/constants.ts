@@ -65,6 +65,9 @@ export const API_ENDPOINTS = {
   ORDER_STATUS: '/v1/checkout/order_status',
 } as const;
 
+export const ORDER_STATUS_POLL_INTERVAL_MS = 2000;
+export const ORDER_STATUS_POLL_ATTEMPTS = 15;
+
 export const APPROVE_PAYMENT_TIMEOUT_MS = 60000;
 
 export const PRIMER_CHECKOUT_DIR = 'primer-js';
