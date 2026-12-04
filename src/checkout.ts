@@ -215,11 +215,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   async initialize(): Promise<this> {
     try {
+      // The loader is prepended to the integrator's container, so structural selectors must resolve before it.
+      const customElements = this.resolveCustomSelectorElements();
       this.showInitializingLoader();
       this._setState('initializing');
 
       await this.createSession();
-      await this._initializePrimerCheckout();
+      await this._initializePrimerCheckout(customElements);
       this._setState('ready');
       if (this.isTaxEnabled()) {
         this.emitSessionTaxEstimate();
@@ -808,24 +810,42 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
   }
 
-  async _initializePrimerCheckout() {
-    // Get container element
+  private getContainerElement(): HTMLElement {
     const containerElement = this.getContainer() as HTMLElement;
     if (!containerElement) {
       throw new CheckoutError(
         `Checkout container not found: ${this.checkoutConfig.container}`
       );
     }
+    return containerElement;
+  }
+
+  private resolveCustomSelectorElements() {
+    if (!this.hasCustomSelectors()) {
+      return undefined;
+    }
+    return {
+      cardElements: this.convertCardSelectorsToElements(
+        this.checkoutConfig.cardSelectors,
+        this.getContainerElement()
+      ),
+      paymentButtonElements: this.convertPaymentButtonSelectorsToElements(
+        this.checkoutConfig.paymentButtonSelectors
+      ),
+    };
+  }
+
+  async _initializePrimerCheckout(
+    customElements = this.resolveCustomSelectorElements()
+  ) {
+    const containerElement = this.getContainerElement();
 
     // Get selectors (either from config or default skin)
     let cardElements: CardInputElementsWithButton;
     let paymentButtonElements: PaymentButtonElements;
     let checkoutOptions: CheckoutOptions;
 
-    if (
-      !this.checkoutConfig.cardSelectors ||
-      !this.checkoutConfig.paymentButtonSelectors
-    ) {
+    if (!customElements) {
       this.checkoutConfig.paymentMethodOrder =
         this.checkoutConfig.paymentMethodOrder || DEFAULT_PAYMENT_METHOD_ORDER;
       const defaultSkinCheckoutOptions =
@@ -849,13 +869,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           'paymentMethodOrder is using only for default skin and will be ignored if you are using custom checkout'
         );
       }
-      cardElements = this.convertCardSelectorsToElements(
-        this.checkoutConfig.cardSelectors,
-        containerElement
-      );
-      paymentButtonElements = this.convertPaymentButtonSelectorsToElements(
-        this.checkoutConfig.paymentButtonSelectors
-      );
+      cardElements = customElements.cardElements;
+      paymentButtonElements = customElements.paymentButtonElements;
       checkoutOptions = this.getCheckoutOptions({});
     }
     checkoutOptions = this.mergeApplePayCollectingEmailOptions(checkoutOptions);
@@ -1346,7 +1361,15 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.emit(EVENTS.LOADER_CHANGE, isLoading);
   };
   showInitializingLoader() {
-    renderLoader(this.checkoutConfig.container);
+    renderLoader(this.checkoutConfig.container, {
+      keepContent: this.hasCustomSelectors(),
+    });
+  }
+  private hasCustomSelectors() {
+    return Boolean(
+      this.checkoutConfig.cardSelectors &&
+      this.checkoutConfig.paymentButtonSelectors
+    );
   }
   hideInitializingLoader() {
     hideLoader();
