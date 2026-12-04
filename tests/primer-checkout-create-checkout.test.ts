@@ -137,10 +137,14 @@ test('createCheckout on a Primer Checkout session never loads the legacy SDK and
   await checkout.destroy();
 });
 
-async function availableMethods(primerMethods: { type: string }[]) {
+async function availableMethods(
+  primerMethods: { type: string }[],
+  countryCode?: string
+) {
   const loading = getAvailablePaymentMethods({
     orgId: 'org',
     baseUrl: 'https://billing.test',
+    countryCode,
   });
   while (!document.querySelector('primer-checkout')) {
     await flush();
@@ -199,4 +203,17 @@ test('Apple Pay is offered only where the browser has it natively, and then repl
   } finally {
     delete page.ApplePaySession;
   }
+});
+
+test('getAvailablePaymentMethods sends the requested country in the wire format Billing reads', async () => {
+  await availableMethods([{ type: 'PAYMENT_CARD' }], 'DE');
+  const [url, request] = (global.fetch as jest.Mock).mock.calls[0];
+  expect(new URL(url).pathname).toBe(
+    '/org/v1/checkout/create_simple_client_session'
+  );
+  expect(JSON.parse(request.body)).toEqual({
+    region: 'default',
+    integration_type: 'primer',
+    country_code: 'DE',
+  });
 });
