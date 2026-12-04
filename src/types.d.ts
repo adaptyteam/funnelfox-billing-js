@@ -148,6 +148,10 @@ export interface TaxInfo {
   taxRate?: number;
   taxBreakdown?: TaxBreakdownEntry[];
   updateTotalInFunnel?: boolean;
+  /** Minor units; the regular charge after any trial or intro, with tax added on top. */
+  recurringAmountTotal?: number;
+  /** Minor units; the tax added on top of the regular charge. */
+  recurringTaxAmount?: number;
 }
 
 export type TaxBehavior = 'inclusive' | 'exclusive';
@@ -863,6 +867,8 @@ export interface CreateClientSessionResponse {
     currency?: string;
     tax_calculation_id?: string;
     update_total_in_funnel?: boolean;
+    recurring_amount_total?: number | null;
+    recurring_tax_amount?: number | null;
   };
   error?: {
     code: string;
@@ -892,6 +898,8 @@ export interface TaxRecalculationData {
   tax_breakdown?: TaxBreakdownEntryResponse[];
   currency: string;
   update_total_in_funnel?: boolean;
+  recurring_amount_total?: number | null;
+  recurring_tax_amount?: number | null;
 }
 
 export interface TaxRecalculationResponse {
