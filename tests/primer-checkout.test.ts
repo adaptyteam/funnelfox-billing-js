@@ -699,7 +699,7 @@ test('a method re-rendered and destroyed as soon as the payment starts still app
       );
     },
   });
-  await startPayment();
+  await beginPayment();
   await remounting;
 
   await requestApproval();
