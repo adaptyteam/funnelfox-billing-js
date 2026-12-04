@@ -6,6 +6,18 @@ import { Billing } from '../src';
 import { PaymentMethod } from '../src/enums';
 import type { PaymentFailure } from '../src/types';
 
+jest.mock('../src/skins/card/template.html', () => ({
+  __esModule: true,
+  default: jest
+    .requireActual('fs')
+    .readFileSync(
+      jest
+        .requireActual('path')
+        .join(__dirname, '../src/skins/card/template.html'),
+      'utf8'
+    ),
+}));
+
 jest.mock('../src/constants', () => ({
   ...jest.requireActual('../src/constants'),
   ORDER_STATUS_POLL_INTERVAL_MS: 1,
@@ -48,11 +60,14 @@ function dispatch(type: string, detail?: unknown, cancelable = false) {
   return event;
 }
 
+const primerApi = { refreshSession: jest.fn(), setCardholderName: jest.fn() };
+
 async function renderCard(callbacks: {
   onLoaderChange?: jest.Mock;
   onPaymentSuccess?: jest.Mock;
   onPaymentFail?: jest.Mock;
   onPaymentCancel?: jest.Mock;
+  card?: { cardholderName?: { required: boolean } };
 }) {
   const node = document.createElement('div');
   document.body.appendChild(node);
@@ -67,7 +82,7 @@ async function renderCard(callbacks: {
   while (!document.querySelector('primer-checkout')) {
     await flush();
   }
-  dispatch('primer:ready', { refreshSession: jest.fn() });
+  dispatch('primer:ready', primerApi);
   dispatch('primer:methods-update', [
     { type: 'PAYMENT_CARD' },
     { type: 'GOOGLE_PAY' },
@@ -121,6 +136,7 @@ afterEach(async () => {
 
 beforeEach(() => {
   session += 1;
+  primerApi.setCardholderName.mockReset();
   document.body.innerHTML = '';
   requests.length = 0;
   for (const key of Object.keys(replies)) {
@@ -164,6 +180,18 @@ test('a Primer Checkout session renders the card form through a provider and pay
   const provider = node.querySelector('primer-provider') as HTMLElement;
   expect(provider.getAttribute('checkout-id')).toBe(checkout.id);
   const cardForm = provider.querySelector('primer-card-form') as HTMLElement;
+  // The SDK card skin sits in the form's slot, with Primer's secure inputs in its containers.
+  expect(cardForm.hasAttribute('hide-labels')).toBe(true);
+  expect(
+    cardForm.querySelector('#cardNumberInput > primer-input-card-number')
+  ).not.toBeNull();
+  expect(
+    cardForm.querySelector('#expiryInput > primer-input-card-expiry')
+  ).not.toBeNull();
+  expect(cardForm.querySelector('#cvvInput > primer-input-cvv')).not.toBeNull();
+  expect(
+    cardForm.querySelector('label[for="cardNumberInput"]')?.textContent
+  ).toBe('Card number');
 
   const submitted = jest.fn();
   cardForm.addEventListener('primer:card-submit', submitted);
@@ -309,4 +337,55 @@ test('a closed wallet sheet is a cancel, and destroying the last method removes 
   rendered.splice(0);
   expect(document.querySelector('primer-checkout')).toBeNull();
   expect(document.querySelector('primer-provider')).toBeNull();
+});
+
+test('our cardholder field is validated before Primer gets the submit, and its value reaches Primer', async () => {
+  const { node, method } = await renderCard({
+    card: { cardholderName: { required: true } },
+  });
+  const cardForm = node.querySelector('primer-card-form') as HTMLElement;
+  // As Primer Checkout does it: setCardholderName goes to the hosted name iframe, which exists only while
+  // <primer-input-card-holder-name> is mounted in the card form, and the token carries what that iframe holds.
+  let nameInPrimer = '';
+  primerApi.setCardholderName.mockImplementation((name: string) => {
+    if (cardForm.querySelector('primer-input-card-holder-name')) {
+      nameInPrimer = name;
+    }
+  });
+  const tokenizedNames: string[] = [];
+  cardForm.addEventListener('primer:card-submit', () =>
+    tokenizedNames.push(nameInPrimer)
+  );
+
+  await method.submit?.();
+  expect(tokenizedNames).toEqual([]);
+  expect(
+    node
+      .querySelector('#cardHolderInput')
+      ?.parentElement?.querySelector('.errorContainer')?.textContent
+  ).toBe('Please enter the cardholder name');
+
+  const cardholder = node.querySelector('#cardHolderInput') as HTMLInputElement;
+  cardholder.value = 'Jane Doe';
+  cardholder.dispatchEvent(new Event('input'));
+  await method.submit?.();
+  expect(tokenizedNames).toEqual(['Jane Doe']);
+
+  // A name that never fired an input event (typed before Primer's iframe was up) is sent again on submit.
+  cardholder.value = 'Jane Q Doe';
+  await method.submit?.();
+  expect(tokenizedNames).toEqual(['Jane Doe', 'Jane Q Doe']);
+
+  const relay = cardForm.querySelector(
+    'primer-input-card-holder-name'
+  )?.parentElement;
+  expect(relay?.hasAttribute('inert')).toBe(true);
+  expect(relay?.getAttribute('aria-hidden')).toBe('true');
+  expect(
+    (
+      document.querySelector('primer-checkout') as HTMLElement & {
+        options?: { card?: unknown };
+      }
+    ).options?.card
+  ).toEqual({ cardholderName: { visible: true, required: false } });
 });
