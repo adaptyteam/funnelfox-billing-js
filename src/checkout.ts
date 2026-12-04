@@ -132,6 +132,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   cardCountryCode?: string;
   cardPostalCode?: string;
   private taxRecalcDebounce?: ReturnType<typeof setTimeout>;
+  // A wallet sheet shows the amount from the moment it opens, while the checkout is in processing only once the
+  // shopper approves it.
+  private isPaymentAttemptOpen = false;
   private taxRecalcSeq = 0;
   private lastTaxInfo?: TaxInfo;
   private activePaymentMethodType?: PaymentMethod;
@@ -312,9 +315,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   }
 
   private primerCheckoutHooks(): PrimerCheckoutHooks {
-    // A wallet sheet closed before tokenization ends without a payment start, so the loader is released only by
-    // the payment that took it.
+    // The loader is taken when the payment is really processed, as in the legacy flow: on the card submit, and for
+    // a wallet only after the shopper approves the sheet. A cancelled sheet never takes it.
     let paymentInFlight = false;
+    const takeLoader = () => {
+      if (!paymentInFlight) {
+        paymentInFlight = true;
+        this.onLoaderChangeWithRace(true);
+        this._setState('processing');
+      }
+    };
     const releaseLoader = () => {
       if (paymentInFlight) {
         paymentInFlight = false;
@@ -322,6 +332,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
     };
     const finish = () => {
+      this.isPaymentAttemptOpen = false;
       if (this.isDestroyed) {
         return;
       }
@@ -336,19 +347,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           orderId: this.orderId as string,
           clientToken: this.clientToken as string,
         };
+        this.isPaymentAttemptOpen = true;
         this.activePaymentMethodType = method;
         this.emit(EVENTS.ERROR, undefined);
         this.emit(EVENTS.START_PURCHASE, method, { orderId: this.orderId });
-        paymentInFlight = true;
-        this.onLoaderChangeWithRace(true);
-        this._setState('processing');
         // The amount is final once Primer opens the attempt: an approve after a change gets a conflict.
         // Wallets authorize their own amount, as in the legacy flow.
         if (method === PaymentMethod.PAYMENT_CARD) {
+          takeLoader();
           await this.flushTaxRecalc();
         }
       },
       approve: async paymentAttemptId => {
+        takeLoader();
         const [radarSessionId, airwallexDeviceId] = await Promise.all([
           this.cachedSessionResponse?.radarSessionId,
           this.cachedSessionResponse?.airwallexDeviceId,
@@ -372,15 +383,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       onSuccess: () => {
         void this.confirmOrderSucceeded().then(
           () => {
+            this.isPaymentAttemptOpen = false;
             if (this.isDestroyed) {
               return;
             }
-            releaseLoader();
             this._setState('completed');
             this.emit(EVENTS.SUCCESS, {
               orderId: this.orderId as string,
               status: 'succeeded',
             });
+            releaseLoader();
           },
           error => {
             if (this.isDestroyed) {
@@ -1111,7 +1123,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   ) {
     this._ensureNotDestroyed();
     requireString(newPriceId, 'priceId');
-    if (this.state === 'processing') {
+    if (this.isPriceLocked()) {
       throw new CheckoutError(
         'Cannot update price while payment is processing'
       );
@@ -1210,6 +1222,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   isReady(): boolean {
     return this.state === 'ready' && !this.isDestroyed;
+  }
+
+  /** The amount is fixed from the payment start until its outcome. */
+  isPriceLocked(): boolean {
+    return this.state === 'processing' || this.isPaymentAttemptOpen;
   }
 
   isProcessing(): boolean {
