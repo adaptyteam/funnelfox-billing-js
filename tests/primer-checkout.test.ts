@@ -4,7 +4,7 @@
 
 import { Billing } from '../src';
 import { PaymentMethod } from '../src/enums';
-import type { PaymentFailure } from '../src/types';
+import type { InitializedPaymentMethod, PaymentFailure } from '../src/types';
 
 jest.mock('../src/skins/card/template.html', () => ({
   __esModule: true,
@@ -17,6 +17,16 @@ jest.mock('../src/skins/card/template.html', () => ({
       'utf8'
     ),
 }));
+
+jest.mock('../src/constants', () => {
+  const actual = jest.requireActual('../src/constants');
+  return {
+    ...actual,
+    DEFAULTS: { ...actual.DEFAULTS, RETRY_BASE_DELAY: 1 },
+    ORDER_STATUS_POLL_INTERVAL_MS: 1,
+    ORDER_STATUS_POLL_ATTEMPTS: 3,
+  };
+});
 
 jest.mock('../src/utils/primer-checkout-loader', () => ({
   loadPrimerCheckout: jest.fn().mockResolvedValue(undefined),
@@ -120,8 +130,7 @@ async function renderMethod(
 const renderCard = (options: Parameters<typeof renderMethod>[0] = {}) =>
   renderMethod(options);
 
-/** What Primer Checkout does after the customer submits: payment start, then the approval request. */
-async function pay(
+async function beginPayment(
   target: EventTarget = lastCheckout(),
   paymentMethodType = 'PAYMENT_CARD'
 ) {
@@ -143,6 +152,10 @@ async function pay(
   ) {
     await flush();
   }
+  return { start, continuePaymentCreation, abortPaymentCreation };
+}
+
+async function requestApproval(target: EventTarget = lastCheckout()) {
   const continueFlow = jest.fn().mockResolvedValue(undefined);
   dispatch(
     'primer:payment-approval-required',
@@ -153,7 +166,17 @@ async function pay(
   while (!continueFlow.mock.calls.length) {
     await flush();
   }
-  return { start, continuePaymentCreation, abortPaymentCreation, continueFlow };
+  return continueFlow;
+}
+
+/** What Primer Checkout does after the customer submits: payment start, then the approval request. */
+async function pay(
+  target: EventTarget = lastCheckout(),
+  paymentMethodType = 'PAYMENT_CARD'
+) {
+  const started = await beginPayment(target, paymentMethodType);
+  const continueFlow = await requestApproval(target);
+  return { ...started, continueFlow };
 }
 
 async function until(check: () => boolean) {
@@ -169,6 +192,7 @@ afterEach(async () => {
 });
 
 beforeEach(() => {
+  primerApi.setCardholderName.mockReset();
   document.body.innerHTML = '';
   requests.length = 0;
   for (const key of Object.keys(replies)) {
@@ -262,6 +286,62 @@ test('a Primer Checkout session renders the card form through a provider and pay
   });
 });
 
+test('a Primer success waits while Billing still reports the order as processing', async () => {
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'processing' })
+  );
+  const onPaymentSuccess = jest.fn();
+  const onLoaderChange = jest.fn();
+  await renderCard({ onPaymentSuccess, onLoaderChange });
+
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(
+    () =>
+      requests.filter(r => r.endpoint === '/v1/checkout/order_status').length >=
+      2
+  );
+  expect(onPaymentSuccess).not.toHaveBeenCalled();
+  expect(onLoaderChange).toHaveBeenLastCalledWith(true);
+
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'succeeded' })
+  );
+  await until(() => onPaymentSuccess.mock.calls.length > 0);
+  expect(onPaymentSuccess).toHaveBeenCalledWith({
+    orderId: 'order-1',
+    status: 'succeeded',
+  });
+});
+
+test('an order that Billing never confirms is reported as still processing, not as a success', async () => {
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'processing' })
+  );
+  const onPaymentSuccess = jest.fn();
+  const onPaymentFail = jest.fn();
+  await renderCard({ onPaymentSuccess, onPaymentFail });
+
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(() => onPaymentFail.mock.calls.length > 0);
+
+  expect(onPaymentSuccess).not.toHaveBeenCalled();
+  expect(onPaymentFail.mock.calls[0][0].message).toBe(
+    'Payment is still processing. Please check back later.'
+  );
+  expect(
+    requests.filter(r => r.endpoint === '/v1/checkout/order_status')
+  ).toHaveLength(3);
+});
+
 test('a declined payment reports the decline reason from our order', async () => {
   reply(
     '/v1/checkout/order_status',
@@ -330,11 +410,21 @@ test('Primer gets the submit to highlight its inputs, but no payment starts whil
     onPaymentFail,
   });
   const cardForm = node.querySelector('primer-card-form') as HTMLElement;
-  const submitted = jest.fn();
-  cardForm.addEventListener('primer:card-submit', submitted);
+  // As Primer Checkout does it: setCardholderName goes to the hosted name iframe, which exists only while
+  // <primer-input-card-holder-name> is mounted in the card form, and the token carries what that iframe holds.
+  let nameInPrimer = '';
+  primerApi.setCardholderName.mockImplementation((name: string) => {
+    if (cardForm.querySelector('primer-input-card-holder-name')) {
+      nameInPrimer = name;
+    }
+  });
+  const tokenizedNames: string[] = [];
+  cardForm.addEventListener('primer:card-submit', () =>
+    tokenizedNames.push(nameInPrimer)
+  );
 
   await method.submit?.();
-  expect(submitted).toHaveBeenCalledTimes(1);
+  expect(tokenizedNames).toEqual(['']);
   expect(
     node
       .querySelector('#cardHolderInput')
@@ -354,13 +444,29 @@ test('Primer gets the submit to highlight its inputs, but no payment starts whil
   const cardholder = node.querySelector('#cardHolderInput') as HTMLInputElement;
   cardholder.value = 'Jane Doe';
   cardholder.dispatchEvent(new Event('input'));
-  expect(primerApi.setCardholderName).toHaveBeenCalledWith('Jane Doe');
-
   await method.submit?.();
-  expect(submitted).toHaveBeenCalledTimes(2);
+  expect(tokenizedNames).toEqual(['', 'Jane Doe']);
   const { continuePaymentCreation, abortPaymentCreation } = await pay();
   expect(abortPaymentCreation).not.toHaveBeenCalled();
   expect(continuePaymentCreation).toHaveBeenCalledTimes(1);
+
+  // A name that never fired an input event (typed before Primer's iframe was up) is sent again on submit.
+  cardholder.value = 'Jane Q Doe';
+  await method.submit?.();
+  expect(tokenizedNames).toEqual(['', 'Jane Doe', 'Jane Q Doe']);
+
+  const relay = cardForm.querySelector(
+    'primer-input-card-holder-name'
+  )?.parentElement;
+  expect(relay?.hasAttribute('inert')).toBe(true);
+  expect(relay?.getAttribute('aria-hidden')).toBe('true');
+  expect(
+    (
+      document.querySelector('primer-checkout') as HTMLElement & {
+        options?: { card?: unknown };
+      }
+    ).options?.card
+  ).toEqual({ cardholderName: { visible: true, required: false } });
 });
 
 function startPayment(paymentMethodType: string) {
@@ -523,4 +629,114 @@ test('a checkout that fails to initialize is not reused by the next attempt', as
 
   const retry = await renderCard({ externalId: 'customer-broken' });
   expect(retry.checkout).not.toBe(broken);
+});
+
+test('a method re-rendered before approval leaves the payment to the instance that started it', async () => {
+  const onFirstLoaderChange = jest.fn();
+  await renderCard({
+    externalId: 'same-customer',
+    onLoaderChange: onFirstLoaderChange,
+  });
+  const first = rendered[rendered.length - 1];
+  await beginPayment();
+
+  const onSecondSuccess = jest.fn();
+  await renderCard({
+    externalId: 'same-customer',
+    onPaymentSuccess: onSecondSuccess,
+  });
+  await first.destroy?.();
+
+  await requestApproval();
+  expect(
+    requests.find(r => r.endpoint === '/v1/checkout/approve_payment')?.body
+  ).toMatchObject({ order_id: 'order-1', payment_attempt_id: 'att-1' });
+
+  dispatch('primer:payment-success', {
+    paymentMethodType: 'PAYMENT_CARD',
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await flush();
+  await flush();
+  expect(onSecondSuccess).not.toHaveBeenCalled();
+  expect(onFirstLoaderChange).toHaveBeenCalledWith(true);
+});
+
+test('a method re-rendered after approval still reports the outcome to the instance that paid', async () => {
+  const onFirstSuccess = jest.fn();
+  await renderCard({
+    externalId: 'same-customer',
+    onPaymentSuccess: onFirstSuccess,
+  });
+  await pay();
+
+  const onSecondSuccess = jest.fn();
+  const onSecondFail = jest.fn();
+  await renderCard({
+    externalId: 'same-customer',
+    onPaymentSuccess: onSecondSuccess,
+    onPaymentFail: onSecondFail,
+  });
+
+  dispatch('primer:payment-success', {
+    paymentMethodType: 'PAYMENT_CARD',
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(() => onFirstSuccess.mock.calls.length > 0);
+  expect(onSecondSuccess).not.toHaveBeenCalled();
+  expect(onSecondFail).not.toHaveBeenCalled();
+});
+
+test('an order status request that fails is retried, and success waits for Billing to confirm', async () => {
+  reply('/v1/checkout/order_status', { status: 'error', error: [] }, 500);
+  const onPaymentSuccess = jest.fn();
+  await renderCard({ onPaymentSuccess });
+
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(
+    () =>
+      requests.filter(r => r.endpoint === '/v1/checkout/order_status').length >=
+      3
+  );
+  expect(onPaymentSuccess).not.toHaveBeenCalled();
+
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'succeeded' })
+  );
+  await until(() => onPaymentSuccess.mock.calls.length > 0);
+});
+
+test('the price is locked from the moment a wallet sheet opens until the payment ends', async () => {
+  reply('/v1/checkout/update_client_session', { status: 'success', data: {} });
+  const onPaymentSuccess = jest.fn();
+  const { method } = await renderMethod(
+    { onPaymentSuccess },
+    PaymentMethod.GOOGLE_PAY
+  );
+  const updatePrice = (method as InitializedPaymentMethod).updatePrice;
+  const priceUpdates = () =>
+    requests.filter(r => r.endpoint === '/v1/checkout/update_client_session')
+      .length;
+
+  await beginPayment(lastCheckout(), 'GOOGLE_PAY');
+  await expect(updatePrice('price-2')).rejects.toThrow(
+    'Cannot update price while payment is processing'
+  );
+  dispatch('primer:payment-cancel', { paymentMethodType: 'GOOGLE_PAY' });
+  await updatePrice('price-2');
+  expect(priceUpdates()).toBe(1);
+
+  await beginPayment(lastCheckout(), 'GOOGLE_PAY');
+  await requestApproval();
+  await expect(updatePrice('price-3')).rejects.toThrow(
+    'Cannot update price while payment is processing'
+  );
+  dispatch('primer:payment-success', { paymentMethodType: 'GOOGLE_PAY' });
+  await until(() => onPaymentSuccess.mock.calls.length > 0);
+  await updatePrice('price-3');
+  expect(priceUpdates()).toBe(2);
 });

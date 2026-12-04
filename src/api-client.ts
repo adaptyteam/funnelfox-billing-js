@@ -488,14 +488,17 @@ class APIClient {
     })) as CreatePaymentResponse;
   }
 
-  async createSimpleClientSession(payload: { countryCode?: string }) {
+  async createSimpleClientSession(params: { countryCode?: string }) {
+    const payload: Record<string, string> = {
+      region: 'default',
+      integration_type: 'primer',
+    };
+    if (params.countryCode) {
+      payload.country_code = params.countryCode;
+    }
     return (await this.request(API_ENDPOINTS.CREATE_SIMPLE_CLIENT_SESSION, {
       method: 'POST',
-      body: JSON.stringify({
-        region: 'default',
-        integration_type: 'primer',
-        ...payload,
-      }),
+      body: JSON.stringify(payload),
     })) as CreateClientSessionResponse;
   }
 }

@@ -7,7 +7,6 @@ import PrimerWrapper from './primer-wrapper';
 import PrimerCheckoutWrapper, {
   type PrimerCheckoutHooks,
 } from './primer-checkout-wrapper';
-import { CheckoutError } from './errors';
 import { isValidEmail, requireString } from './utils/validation';
 import {
   generateId,
@@ -27,7 +26,10 @@ import {
   DEFAULT_PAYMENT_METHOD_ORDER,
   DEFAULTS,
   EVENTS,
+  ORDER_STATUS_POLL_ATTEMPTS,
+  ORDER_STATUS_POLL_INTERVAL_MS,
 } from './constants';
+import { APIError, CheckoutError } from './errors';
 import {
   type CheckoutConfigWithCallbacks,
   type PaymentResult,
@@ -130,6 +132,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   cardCountryCode?: string;
   cardPostalCode?: string;
   private taxRecalcDebounce?: ReturnType<typeof setTimeout>;
+  // A wallet sheet shows the amount from the moment it opens, while the checkout is in processing only once the
+  // shopper approves it.
+  private isPaymentAttemptOpen = false;
   private taxRecalcSeq = 0;
   private lastTaxInfo?: TaxInfo;
   private activePaymentMethodType?: PaymentMethod;
@@ -327,11 +332,18 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
     };
     const finish = () => {
+      this.isPaymentAttemptOpen = false;
+      if (this.isDestroyed) {
+        return;
+      }
       releaseLoader();
       this._setState('ready');
     };
+    // Destroying this instance clears its order, while Primer still asks it to approve the payment it started.
+    let attemptOrder: { orderId: string; clientToken: string } | undefined;
     return {
       beforePayment: async method => {
+        this.isPaymentAttemptOpen = true;
         this.activePaymentMethodType = method;
         this.emit(EVENTS.ERROR, undefined);
         this.emit(EVENTS.START_PURCHASE, method, { orderId: this.orderId });
@@ -341,6 +353,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           takeLoader();
           await this.flushTaxRecalc();
         }
+        attemptOrder = {
+          orderId: this.orderId as string,
+          clientToken: this.clientToken as string,
+        };
       },
       approve: async paymentAttemptId => {
         takeLoader();
@@ -349,9 +365,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           this.cachedSessionResponse?.airwallexDeviceId,
         ]);
         const response = await this.apiClient.approvePayment({
-          orderId: this.orderId as string,
+          orderId: attemptOrder?.orderId ?? (this.orderId as string),
           paymentAttemptId,
-          clientToken: this.clientToken as string,
+          clientToken:
+            attemptOrder?.clientToken ?? (this.clientToken as string),
           email: this.getPaymentEmailAddress(),
           countryCode: this.getPaymentCountryCode(),
           postalCode: this.getPaymentPostalCode(),
@@ -364,17 +381,27 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.apiClient.processPaymentResponse(response);
       },
       onSuccess: () => {
-        // The payment succeeded at Primer either way; a failed sync only leaves the order to the webhook.
-        void this.syncOrderStatus()
-          .catch(() => undefined)
-          .then(() => {
+        void this.confirmOrderSucceeded().then(
+          () => {
+            this.isPaymentAttemptOpen = false;
+            if (this.isDestroyed) {
+              return;
+            }
             this._setState('completed');
             this.emit(EVENTS.SUCCESS, {
               orderId: this.orderId as string,
               status: 'succeeded',
             });
             releaseLoader();
-          });
+          },
+          error => {
+            if (this.isDestroyed) {
+              return;
+            }
+            this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
+            finish();
+          }
+        );
       },
       onFailure: async approvalError => {
         let failure = approvalError;
@@ -399,6 +426,40 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   /** Syncs the order from Primer, so the purchase exists before the host reacts and does not wait for the webhook. */
   private syncOrderStatus() {
     return this.apiClient.orderStatus({ orderId: this.orderId as string });
+  }
+
+  /**
+   * Primer reports success once the processor accepts the payment, but the purchase is ours only when Billing
+   * confirms it. Until then the checkout stays in processing, as the legacy flow does for a processing payment.
+   */
+  private async confirmOrderSucceeded(): Promise<void> {
+    for (let attempt = 1; attempt <= ORDER_STATUS_POLL_ATTEMPTS; attempt += 1) {
+      if (attempt > 1) {
+        await new Promise(resolve =>
+          setTimeout(resolve, ORDER_STATUS_POLL_INTERVAL_MS)
+        );
+      }
+      if (this.state === 'destroyed') {
+        throw new CheckoutError('Checkout has been destroyed');
+      }
+      let response;
+      try {
+        response = await this.syncOrderStatus();
+      } catch {
+        continue;
+      }
+      if (
+        response.status === 'success' &&
+        this.apiClient.processPaymentResponse(response).type === 'success'
+      ) {
+        return;
+      }
+    }
+    throw new APIError(
+      'Payment is still processing. Please check back later.',
+      null,
+      { orderId: this.orderId }
+    );
   }
 
   private applySessionCardFieldConfig(
@@ -1059,7 +1120,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   ) {
     this._ensureNotDestroyed();
     requireString(newPriceId, 'priceId');
-    if (this.state === 'processing') {
+    if (this.isPriceLocked()) {
       throw new CheckoutError(
         'Cannot update price while payment is processing'
       );
@@ -1158,6 +1219,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   isReady(): boolean {
     return this.state === 'ready' && !this.isDestroyed;
+  }
+
+  /** The amount is fixed from the payment start until its outcome. */
+  isPriceLocked(): boolean {
+    return this.state === 'processing' || this.isPaymentAttemptOpen;
   }
 
   isProcessing(): boolean {

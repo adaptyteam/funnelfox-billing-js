@@ -67,6 +67,13 @@ primer-portal-dialog {
   display: block;
   margin-bottom: 3px;
 }
+.ff-primer-card .ff-primer-cardholder-relay {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 `;
 
 export function ensureTokens() {
@@ -157,6 +164,17 @@ export function renderPrimerCardForm(
     container.prepend(input);
   }
 
+  // Primer Checkout tokenizes the name from its hosted name iframe, and setCardholderName only reaches that iframe
+  // once it is mounted. The customer types into our field, so the iframe is kept out of sight and out of focus.
+  if (elements.cardholderName) {
+    const relay = document.createElement('div');
+    relay.className = 'ff-primer-cardholder-relay';
+    relay.setAttribute('aria-hidden', 'true');
+    relay.setAttribute('inert', '');
+    relay.appendChild(document.createElement('primer-input-card-holder-name'));
+    slot.appendChild(relay);
+  }
+
   const dispatchError = (
     name: keyof CardInputSelectors,
     error: string | null
@@ -223,6 +241,10 @@ export function renderPrimerCardForm(
   };
   const submit = async () => {
     validateOwnFields();
+    // A name typed before Primer's name iframe loaded never reached it.
+    if (elements.cardholderName) {
+      setCardholderName(elements.cardholderName.value);
+    }
     // Primer validates and highlights its inputs only on a submit, so it gets one even when our fields are invalid;
     // the payment it would then start is stopped by ownFieldsValid. The card form listens on itself: a submit
     // dispatched on the document does not reach a form inside a provider.
