@@ -74,7 +74,10 @@ class SharedCheckout {
   >();
   private attempt?: PaymentAttempt;
 
-  constructor(clientToken: string, options: CheckoutOptions) {
+  constructor(
+    private readonly clientToken: string,
+    options: CheckoutOptions
+  ) {
     this.element = document.createElement('primer-checkout');
     this.element.id = this.id;
     this.element.setAttribute('loader-disabled', '');
@@ -149,6 +152,10 @@ class SharedCheckout {
     this.api?.setCardholderName(cardholderName);
   }
 
+  get isPaying() {
+    return !!this.attempt;
+  }
+
   remove() {
     this.element.remove();
   }
@@ -168,7 +175,7 @@ class SharedCheckout {
       .detail?.paymentMethodType as PaymentMethod | null | undefined;
     const attempt = this.attempt;
     if (attempt && (!type || type === attempt.method)) {
-      this.attempt = undefined;
+      this.endAttempt();
       return attempt;
     }
     const hooks = type ? this.hooksByMethod.get(type) : undefined;
@@ -196,11 +203,17 @@ class SharedCheckout {
       error => {
         detail.abortPaymentCreation();
         if (this.attempt === attempt) {
-          this.attempt = undefined;
+          this.endAttempt();
         }
         void hooks.onFailure(error);
       }
     );
+  }
+
+  /** A checkout released while paying is removed only now: removing it earlier would drop the payment's outcome. */
+  private endAttempt() {
+    this.attempt = undefined;
+    removeIfUnused(this.clientToken, this);
   }
 
   private async onApprovalRequired(event: CustomEvent<ApprovalDetail>) {
@@ -244,8 +257,15 @@ function releaseCheckout(clientToken: string) {
     return;
   }
   checkout.users -= 1;
-  if (checkout.users <= 0) {
-    checkout.remove();
+  removeIfUnused(clientToken, checkout);
+}
+
+function removeIfUnused(clientToken: string, checkout: SharedCheckout) {
+  if (checkout.users > 0 || checkout.isPaying) {
+    return;
+  }
+  checkout.remove();
+  if (checkouts.get(clientToken) === checkout) {
     checkouts.delete(clientToken);
   }
 }
