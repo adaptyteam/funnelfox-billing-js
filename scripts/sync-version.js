@@ -17,6 +17,18 @@ const updatedConstants = constants.replace(
 );
 fs.writeFileSync(constantsPath, updatedConstants);
 
+// The CDN snippets in the README load this exact release: the script build imports dist/primer-js/ from the same
+// path, so the SDK file and its assets must come from one version.
+const readmePath = path.join(__dirname, '../README.md');
+const readme = fs.readFileSync(readmePath, 'utf8');
+fs.writeFileSync(
+  readmePath,
+  readme.replace(
+    /@funnelfox\/billing@[^/\s"']+\/dist\//g,
+    `@funnelfox/billing@${version}/dist/`
+  )
+);
+
 // Sync hardcoded tgz filename in build:examples
 pkg.scripts['build:examples'] =
   `npm run build && npm pack && npm i ./${pkgShortName}-${version}.tgz --prefix examples/basic && npm run build --prefix examples/basic`;

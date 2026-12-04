@@ -68,12 +68,9 @@ export const API_ENDPOINTS = {
 export const ORDER_STATUS_POLL_INTERVAL_MS = 2000;
 export const ORDER_STATUS_POLL_ATTEMPTS = 15;
 
-// Primer Checkout ships as an ESM package only. Loaded at runtime, so its ~200 KB gzip never lands in our bundle
-// and the legacy flow does not pay for it.
 export const APPROVE_PAYMENT_TIMEOUT_MS = 60000;
 
-export const PRIMER_CHECKOUT_MODULE_URL =
-  'https://cdn.jsdelivr.net/npm/@primer-io/primer-js@1.13.2/+esm';
+export const PRIMER_CHECKOUT_DIR = 'primer-js';
 
 export const ERROR_CODES = {
   SDK_ERROR: 'SDK_ERROR',
