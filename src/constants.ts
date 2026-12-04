@@ -65,6 +65,9 @@ export const API_ENDPOINTS = {
   ORDER_STATUS: '/v1/checkout/order_status',
 } as const;
 
+export const ORDER_STATUS_POLL_INTERVAL_MS = 2000;
+export const ORDER_STATUS_POLL_ATTEMPTS = 15;
+
 // Primer Checkout ships as an ESM package only. Loaded at runtime, so its ~200 KB gzip never lands in our bundle
 // and the legacy flow does not pay for it.
 export const PRIMER_CHECKOUT_MODULE_URL =
