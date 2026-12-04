@@ -84,6 +84,7 @@ async function renderMethod(
     onPaymentCancel?: jest.Mock;
     onLoaderChange?: jest.Mock;
     onRenderError?: jest.Mock;
+    onPaymentStarted?: () => void;
     card?: { cardholderName?: { required: boolean } };
     externalId?: string;
   } = {},
@@ -660,6 +661,55 @@ test('a method re-rendered before approval leaves the payment to the instance th
   await flush();
   expect(onSecondSuccess).not.toHaveBeenCalled();
   expect(onFirstLoaderChange).toHaveBeenCalledWith(true);
+});
+
+test('a method re-rendered and destroyed as soon as the payment starts still approves it for the order it started with', async () => {
+  reply('/v1/checkout/create_client_session', {
+    status: 'success',
+    data: {
+      order_id: 'order-1',
+      primer_sdk: 'checkout',
+      tax_enabled: true,
+      detected_country_code: 'DE',
+    },
+  });
+  reply('/v1/checkout/recalculate_tax', {
+    status: 'success',
+    data: { amount_total: 1190, currency: 'eur' },
+  });
+  let remounting: Promise<void> | undefined;
+  // The tax flush at payment start waits on the network, long enough for the page to remount the method.
+  const respond = (global.fetch as jest.Mock).getMockImplementation()!;
+  (global.fetch as jest.Mock).mockImplementation(
+    async (url: string, options: RequestInit) => {
+      if (url.includes('/v1/checkout/recalculate_tax')) {
+        await remounting;
+      }
+      return respond(url, options);
+    }
+  );
+  await renderCard({
+    externalId: 'same-customer',
+    onPaymentStarted: () => {
+      const first = rendered[rendered.length - 1];
+      remounting = renderCard({ externalId: 'same-customer' }).then(
+        async () => {
+          await first.destroy?.();
+        }
+      );
+    },
+  });
+  await startPayment();
+  await remounting;
+
+  await requestApproval();
+  expect(
+    requests.find(r => r.endpoint === '/v1/checkout/approve_payment')?.body
+  ).toMatchObject({
+    order_id: 'order-1',
+    client_token: expect.any(String),
+    payment_attempt_id: 'att-1',
+  });
 });
 
 test('a method re-rendered after approval still reports the outcome to the instance that paid', async () => {
