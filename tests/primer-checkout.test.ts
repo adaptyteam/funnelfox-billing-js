@@ -136,6 +136,7 @@ afterEach(async () => {
 
 beforeEach(() => {
   session += 1;
+  primerApi.setCardholderName.mockReset();
   document.body.innerHTML = '';
   requests.length = 0;
   for (const key of Object.keys(replies)) {
@@ -343,11 +344,21 @@ test('our cardholder field is validated before Primer gets the submit, and its v
     card: { cardholderName: { required: true } },
   });
   const cardForm = node.querySelector('primer-card-form') as HTMLElement;
-  const submitted = jest.fn();
-  cardForm.addEventListener('primer:card-submit', submitted);
+  // As Primer Checkout does it: setCardholderName goes to the hosted name iframe, which exists only while
+  // <primer-input-card-holder-name> is mounted in the card form, and the token carries what that iframe holds.
+  let nameInPrimer = '';
+  primerApi.setCardholderName.mockImplementation((name: string) => {
+    if (cardForm.querySelector('primer-input-card-holder-name')) {
+      nameInPrimer = name;
+    }
+  });
+  const tokenizedNames: string[] = [];
+  cardForm.addEventListener('primer:card-submit', () =>
+    tokenizedNames.push(nameInPrimer)
+  );
 
   await method.submit?.();
-  expect(submitted).not.toHaveBeenCalled();
+  expect(tokenizedNames).toEqual([]);
   expect(
     node
       .querySelector('#cardHolderInput')
@@ -357,8 +368,24 @@ test('our cardholder field is validated before Primer gets the submit, and its v
   const cardholder = node.querySelector('#cardHolderInput') as HTMLInputElement;
   cardholder.value = 'Jane Doe';
   cardholder.dispatchEvent(new Event('input'));
-  expect(primerApi.setCardholderName).toHaveBeenCalledWith('Jane Doe');
-
   await method.submit?.();
-  expect(submitted).toHaveBeenCalledTimes(1);
+  expect(tokenizedNames).toEqual(['Jane Doe']);
+
+  // A name that never fired an input event (typed before Primer's iframe was up) is sent again on submit.
+  cardholder.value = 'Jane Q Doe';
+  await method.submit?.();
+  expect(tokenizedNames).toEqual(['Jane Doe', 'Jane Q Doe']);
+
+  const relay = cardForm.querySelector(
+    'primer-input-card-holder-name'
+  )?.parentElement;
+  expect(relay?.hasAttribute('inert')).toBe(true);
+  expect(relay?.getAttribute('aria-hidden')).toBe('true');
+  expect(
+    (
+      document.querySelector('primer-checkout') as HTMLElement & {
+        options?: { card?: unknown };
+      }
+    ).options?.card
+  ).toEqual({ cardholderName: { visible: true, required: false } });
 });
