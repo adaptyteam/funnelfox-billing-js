@@ -36,6 +36,8 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
   private priceUpdate: Promise<void> = Promise.resolve();
   private recalcTimer?: ReturnType<typeof setTimeout>;
   private recalcSeq = 0;
+  private isSwitchingPrice = false;
+  private recalcDeferred = false;
   private isDestroyed = false;
 
   constructor(private readonly options: MethodGroupOptions) {
@@ -149,18 +151,24 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
       return;
     }
     this.cancelTaxRecalc();
+    this.isSwitchingPrice = true;
+    this.recalcDeferred = false;
     const locale = { displayCurrency, displayCountry };
-    await lead.applyGroupPrice(newPriceId, clientMetadata, locale, true);
-    this.appliedPrice = signature;
-    this.current = { priceId: newPriceId, displayCurrency, displayCountry };
-    const results = await Promise.allSettled(
-      others.map(member =>
-        member.applyGroupPrice(newPriceId, clientMetadata, locale, false)
-      )
-    );
-    if ([...this.members].some(member => member.taxEnabled())) {
-      this.scheduleTaxRecalc();
+    let results: PromiseSettledResult<void>[];
+    try {
+      await lead.applyGroupPrice(newPriceId, clientMetadata, locale, true);
+      this.appliedPrice = signature;
+      this.current = { priceId: newPriceId, displayCurrency, displayCountry };
+      results = await Promise.allSettled(
+        others.map(member =>
+          member.applyGroupPrice(newPriceId, clientMetadata, locale, false)
+        )
+      );
+    } catch (error) {
+      this.finishPriceSwitch(false);
+      throw error;
     }
+    this.finishPriceSwitch(true);
     const failure = results.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected'
     );
@@ -170,6 +178,10 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
   }
 
   scheduleTaxRecalc(): void {
+    if (this.isSwitchingPrice) {
+      this.recalcDeferred = true;
+      return;
+    }
     const hadPending = this.cancelTaxRecalc();
     if (!this.taxAddress()) {
       if (hadPending) {
@@ -207,6 +219,18 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
       sessionService.invalidate({ ...this.sessionKey, integration: 'primer' });
     }
     this.sessionRequest = undefined;
+  }
+
+  private finishPriceSwitch(priceApplied: boolean): void {
+    this.isSwitchingPrice = false;
+    const recalcDeferred = this.recalcDeferred;
+    this.recalcDeferred = false;
+    if (!priceApplied && !recalcDeferred) {
+      return;
+    }
+    if ([...this.members].some(member => member.taxEnabled())) {
+      this.scheduleTaxRecalc();
+    }
   }
 
   private cancelTaxRecalc(): boolean {

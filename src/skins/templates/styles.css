@@ -1,0 +1,363 @@
+/*
+ * Checkout templates: express, wallet-first, tiles.
+ * Every selector is scoped under .ff-tpl so the classic skin (.ff-skin-default) is never touched.
+ * Colors and radius come from CSS variables set on .ff-tpl by theme.ts.
+ */
+.ff-tpl {
+  --ff-gap: 12px;
+  --ff-field-radius: var(--ff-radius);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ff-gap);
+  width: 100%;
+  max-width: 400px;
+  margin: 0 auto;
+  text-align: left;
+  color: var(--ff-fg);
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.ff-tpl *,
+.ff-tpl *::before,
+.ff-tpl *::after {
+  box-sizing: border-box;
+}
+
+.ff-tpl .ff-tpl-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+/* Methods appear only once the SDK reports them as rendered */
+.ff-tpl .ff-tpl-method {
+  display: none;
+}
+.ff-tpl .ff-tpl-method.is-visible {
+  display: block;
+}
+
+/* ---------- Wallets (express, wallet-first) ---------- */
+.ff-tpl .ff-tpl-wallets {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ff-tpl:not(.has-wallets) .ff-tpl-wallets {
+  display: none;
+}
+.ff-tpl .ff-tpl-wallet-button {
+  min-height: 48px;
+  width: 100%;
+}
+/* primer-wrapper.ts forces 54px pill wallet buttons for every skin; inside templates follow the theme radius */
+.ff-tpl .ff-tpl-wallet-button > div button {
+  height: 52px !important;
+  border-radius: var(--ff-radius) !important;
+}
+
+.ff-tpl .ff-tpl-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--ff-muted);
+  font-size: 13px;
+}
+.ff-tpl .ff-tpl-divider::before,
+.ff-tpl .ff-tpl-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--ff-line);
+}
+.ff-tpl:not(.has-wallets) .ff-tpl-divider,
+.ff-tpl:not(.has-card) .ff-tpl-divider {
+  display: none;
+}
+
+/* ---------- Wallet first: collapsible card ---------- */
+.ff-tpl .ff-tpl-card-toggle {
+  appearance: none;
+  -webkit-appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 16px;
+  border: 1px solid var(--ff-line);
+  border-radius: var(--ff-radius);
+  background: transparent;
+  color: var(--ff-fg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ff-tpl .ff-tpl-card-toggle:hover {
+  border-color: var(--ff-muted);
+}
+.ff-tpl .ff-tpl-card-toggle .ff-tpl-chevron {
+  transition: transform 0.2s ease;
+}
+.ff-tpl .ff-tpl-card-toggle[aria-expanded='true'] .ff-tpl-chevron {
+  transform: rotate(180deg);
+}
+.ff-tpl .ff-tpl-card-toggle[aria-expanded='true'] {
+  margin-bottom: var(--ff-gap);
+}
+.ff-tpl:not(.has-wallets) .ff-tpl-card-toggle {
+  display: none;
+}
+
+/* Collapsed panels stay rendered (Primer needs a live node), just out of view */
+.ff-tpl .ff-tpl-card-panel.is-collapsed {
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---------- Tiles ---------- */
+.ff-tpl .ff-tpl-tiles {
+  display: flex;
+  gap: 8px;
+}
+.ff-tpl .ff-tpl-tile {
+  appearance: none;
+  -webkit-appearance: none;
+  display: none;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 56px;
+  padding: 8px 6px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px solid var(--ff-line);
+  border-radius: var(--ff-radius);
+  background: var(--ff-field-bg);
+  color: var(--ff-fg);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+.ff-tpl .ff-tpl-tile.is-visible {
+  display: flex;
+}
+.ff-tpl .ff-tpl-tile span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.ff-tpl .ff-tpl-tile[aria-selected='true'] {
+  border: 2px solid var(--ff-accent);
+  padding: 7px 5px;
+}
+.ff-tpl .ff-tpl-tile:focus-visible,
+.ff-tpl .ff-tpl-card-toggle:focus-visible,
+.ff-tpl .ff-tpl-submit:focus-visible {
+  outline: 2px solid var(--ff-accent);
+  outline-offset: 2px;
+}
+.ff-tpl .ff-tpl-panel.is-visible {
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.ff-tpl .ff-tpl-panel.is-visible.is-active {
+  height: auto;
+  overflow: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* ---------- Card form ---------- */
+.ff-tpl .ff-tpl-card-form {
+  position: relative;
+  flex-direction: column;
+  gap: var(--ff-gap);
+}
+.ff-tpl .ff-tpl-card-form[style*='block'] {
+  display: flex !important;
+}
+.ff-tpl .ff-card-form-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ff-muted);
+  margin-bottom: 6px;
+}
+.ff-tpl .card-form-row {
+  gap: var(--ff-gap);
+}
+.ff-tpl .card-form-row > div {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.ff-tpl .ff-card-form-text-input {
+  height: 48px;
+  padding-left: 14px;
+  padding-right: 14px;
+  margin: 0;
+  border: 1px solid var(--ff-line);
+  border-radius: var(--ff-field-radius);
+  background-color: var(--ff-field-bg);
+  color: var(--ff-fg);
+  font: inherit;
+  font-size: 16px;
+}
+.ff-tpl .ff-card-form-text-input::placeholder {
+  color: var(--ff-muted);
+}
+.ff-tpl .ff-card-form-text-input:focus {
+  border-color: var(--ff-accent);
+}
+.ff-tpl .ff-card-form-text-input.error {
+  border-color: var(--ff-error);
+}
+.ff-tpl .ff-card-form-select {
+  padding-right: 36px;
+}
+.ff-tpl .ff-select-arrow {
+  border-color: var(--ff-muted);
+}
+.ff-tpl .errorContainer:not(:empty) {
+  color: var(--ff-error);
+  font-size: 13px;
+  line-height: 1.3;
+  margin: 4px 0 0;
+}
+.ff-tpl [data-ff-id='cvvInput'] > svg {
+  top: 12px;
+  right: 12px;
+  width: 24px;
+  height: 24px;
+}
+
+/* ---------- Pay button ---------- */
+.ff-tpl .ff-tpl-submit {
+  appearance: none;
+  -webkit-appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 52px;
+  margin-top: 4px;
+  padding: 0 16px;
+  border: none;
+  border-radius: var(--ff-radius);
+  background: var(--ff-accent);
+  color: var(--ff-accent-contrast);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+.ff-tpl .ff-tpl-submit:hover {
+  opacity: 0.92;
+}
+.ff-tpl .ff-tpl-submit:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ff-tpl .ff-tpl-secure {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--ff-muted);
+  font-size: 12px;
+}
+.ff-tpl .ff-tpl-secure .ff-tpl-icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* ---------- Errors ---------- */
+.ff-tpl .ff-tpl-errors:empty {
+  display: none;
+}
+.ff-tpl .ff-tpl-errors {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border-radius: var(--ff-radius);
+  background: color-mix(in srgb, var(--ff-error) 12%, transparent);
+  color: var(--ff-error);
+  font-size: 14px;
+}
+.ff-tpl .ff-tpl-card-form > .ff-tpl-errors {
+  margin-top: 0;
+}
+
+/* ---------- Loading ---------- */
+.ff-tpl .ff-tpl-loader {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--ff-field-bg) 75%, transparent);
+  border-radius: var(--ff-radius);
+}
+.ff-tpl.is-loading .ff-tpl-loader {
+  display: flex;
+}
+.ff-tpl.is-loading .ff-tpl-wallet-button {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.ff-tpl .ff-tpl-spinner {
+  width: 24px;
+  height: 24px;
+  border: 3px solid var(--ff-accent);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: ff-tpl-spin 0.9s linear infinite;
+}
+@keyframes ff-tpl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ff-tpl .ff-tpl-spinner {
+    animation-duration: 2.5s;
+  }
+  .ff-tpl .ff-tpl-card-toggle .ff-tpl-chevron {
+    transition: none;
+  }
+}
+
+/* ---------- Success ---------- */
+.ff-tpl .ff-tpl-success {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px 0;
+  color: var(--ff-accent);
+  text-align: center;
+}
+.ff-tpl .ff-tpl-success p {
+  margin: 0;
+  color: var(--ff-fg);
+  font-weight: 600;
+}
+.ff-tpl .ff-tpl-success-icon {
+  width: 48px;
+  height: 48px;
+}
