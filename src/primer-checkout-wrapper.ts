@@ -258,8 +258,9 @@ function collectsApplePayEmail(options: CheckoutOptions) {
 function toPrimerOptions(options: CheckoutOptions) {
   return {
     submitButton: { useBuiltInButton: false },
-    // Our skin renders its own cardholder input and validates it; Primer only receives the value.
-    card: { cardholderName: { visible: false, required: false } },
+    // Our skin renders its own cardholder input and validates it; Primer only receives the value, through its
+    // hosted name input, which the card form mounts out of sight.
+    card: { cardholderName: { visible: true, required: false } },
     applePay: {
       buttonOptions: {
         type: options.applePay?.buttonType,

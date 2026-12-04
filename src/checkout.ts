@@ -7,7 +7,6 @@ import PrimerWrapper from './primer-wrapper';
 import PrimerCheckoutWrapper, {
   type PrimerCheckoutHooks,
 } from './primer-checkout-wrapper';
-import { CheckoutError } from './errors';
 import { isValidEmail, requireString } from './utils/validation';
 import {
   generateId,
@@ -27,7 +26,10 @@ import {
   DEFAULT_PAYMENT_METHOD_ORDER,
   DEFAULTS,
   EVENTS,
+  ORDER_STATUS_POLL_ATTEMPTS,
+  ORDER_STATUS_POLL_INTERVAL_MS,
 } from './constants';
+import { APIError, CheckoutError } from './errors';
 import {
   type CheckoutConfigWithCallbacks,
   type PaymentResult,
@@ -358,17 +360,23 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.apiClient.processPaymentResponse(response);
       },
       onSuccess: () => {
-        // The payment succeeded at Primer either way; a failed sync only leaves the order to the webhook.
-        void this.syncOrderStatus()
-          .catch(() => undefined)
-          .then(() => {
+        void this.confirmOrderSucceeded().then(
+          () => {
             releaseLoader();
             this._setState('completed');
             this.emit(EVENTS.SUCCESS, {
               orderId: this.orderId as string,
               status: 'succeeded',
             });
-          });
+          },
+          error => {
+            if (this.state === 'destroyed') {
+              return;
+            }
+            this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
+            finish();
+          }
+        );
       },
       onFailure: async approvalError => {
         let failure = approvalError;
@@ -393,6 +401,40 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   /** Syncs the order from Primer, so the purchase exists before the host reacts and does not wait for the webhook. */
   private syncOrderStatus() {
     return this.apiClient.orderStatus({ orderId: this.orderId as string });
+  }
+
+  /**
+   * Primer reports success once the processor accepts the payment, but the purchase is ours only when Billing
+   * confirms it. Until then the checkout stays in processing, as the legacy flow does for a processing payment.
+   */
+  private async confirmOrderSucceeded(): Promise<void> {
+    for (let attempt = 1; attempt <= ORDER_STATUS_POLL_ATTEMPTS; attempt += 1) {
+      if (attempt > 1) {
+        await new Promise(resolve =>
+          setTimeout(resolve, ORDER_STATUS_POLL_INTERVAL_MS)
+        );
+      }
+      if (this.state === 'destroyed') {
+        throw new CheckoutError('Checkout has been destroyed');
+      }
+      let response;
+      try {
+        response = await this.syncOrderStatus();
+      } catch {
+        continue;
+      }
+      if (
+        response.status === 'success' &&
+        this.apiClient.processPaymentResponse(response).type === 'success'
+      ) {
+        return;
+      }
+    }
+    throw new APIError(
+      'Payment is still processing. Please check back later.',
+      null,
+      { orderId: this.orderId }
+    );
   }
 
   private applySessionCardFieldConfig(
