@@ -46,6 +46,13 @@ interface ApprovalDetail {
   continueFlow(): Promise<void>;
 }
 
+/** A payment from its start to its outcome, handled by the method instance that started it even if that one is re-rendered. */
+interface PaymentAttempt {
+  method: PaymentMethod;
+  hooks: PrimerCheckoutHooks;
+  approvalError?: unknown;
+}
+
 // Primer reports readiness within seconds; a checkout that never gets there is a failed initialization.
 const READY_TIMEOUT_MS = 30000;
 
@@ -65,8 +72,7 @@ class SharedCheckout {
     PaymentMethod,
     PrimerCheckoutHooks
   >();
-  private activeHooks?: PrimerCheckoutHooks;
-  private approvalError: unknown;
+  private attempt?: PaymentAttempt;
 
   constructor(clientToken: string, options: CheckoutOptions) {
     this.element = document.createElement('primer-checkout');
@@ -107,14 +113,14 @@ class SharedCheckout {
       void this.onApprovalRequired(event as CustomEvent<ApprovalDetail>);
     });
     this.listen('primer:payment-success', event => {
-      this.settle(event)?.onSuccess();
+      this.settle(event)?.hooks.onSuccess();
     });
     this.listen('primer:payment-failure', event => {
-      const approvalError = this.approvalError;
-      void this.settle(event)?.onFailure(approvalError);
+      const settled = this.settle(event);
+      void settled?.hooks.onFailure(settled.approvalError);
     });
     this.listen('primer:payment-cancel', event => {
-      this.settle(event)?.onCancel();
+      this.settle(event)?.hooks.onCancel();
     });
 
     document.body.appendChild(this.element);
@@ -125,14 +131,13 @@ class SharedCheckout {
     this.hooksByMethod.set(method, hooks);
   }
 
-  /** Only the instance that registered the method may remove it: a re-rendered method registers before the old one is destroyed. */
+  /**
+   * Only the instance that registered the method may remove it: a re-rendered method registers before the old one
+   * is destroyed. A payment that instance already started keeps it until the payment's outcome.
+   */
   unregister(method: PaymentMethod, hooks: PrimerCheckoutHooks) {
     if (this.hooksByMethod.get(method) === hooks) {
       this.hooksByMethod.delete(method);
-    }
-    if (this.activeHooks === hooks) {
-      this.activeHooks = undefined;
-      this.approvalError = undefined;
     }
   }
 
@@ -152,16 +157,22 @@ class SharedCheckout {
     this.element.addEventListener(type, listener);
   }
 
-  /** The hooks a payment outcome belongs to; the payment is over, so nothing stays active. */
-  private settle(event: Event) {
+  /**
+   * The hooks a payment outcome belongs to: those of the attempt in flight, otherwise (a wallet sheet closed before
+   * any payment start) the method's current ones. The payment is over, so no attempt stays in flight.
+   */
+  private settle(
+    event: Event
+  ): Pick<PaymentAttempt, 'hooks' | 'approvalError'> | undefined {
     const type = (event as CustomEvent<{ paymentMethodType?: string | null }>)
-      .detail?.paymentMethodType;
-    const hooks =
-      (type && this.hooksByMethod.get(type as PaymentMethod)) ||
-      this.activeHooks;
-    this.activeHooks = undefined;
-    this.approvalError = undefined;
-    return hooks;
+      .detail?.paymentMethodType as PaymentMethod | null | undefined;
+    const attempt = this.attempt;
+    if (attempt && (!type || type === attempt.method)) {
+      this.attempt = undefined;
+      return attempt;
+    }
+    const hooks = type ? this.hooksByMethod.get(type) : undefined;
+    return hooks ? { hooks } : undefined;
   }
 
   private onPaymentStart(event: Event) {
@@ -175,13 +186,18 @@ class SharedCheckout {
       detail.abortPaymentCreation();
       return;
     }
-    this.activeHooks = hooks;
-    this.approvalError = undefined;
-    hooks.beforePayment(detail.paymentMethodType as PaymentMethod).then(
+    const attempt: PaymentAttempt = {
+      method: detail.paymentMethodType as PaymentMethod,
+      hooks,
+    };
+    this.attempt = attempt;
+    hooks.beforePayment(attempt.method).then(
       () => detail.continuePaymentCreation(),
       error => {
         detail.abortPaymentCreation();
-        this.activeHooks = undefined;
+        if (this.attempt === attempt) {
+          this.attempt = undefined;
+        }
         void hooks.onFailure(error);
       }
     );
@@ -189,13 +205,16 @@ class SharedCheckout {
 
   private async onApprovalRequired(event: CustomEvent<ApprovalDetail>) {
     const { paymentAttemptId, continueFlow } = event.detail;
+    const attempt = this.attempt;
     try {
-      if (!this.activeHooks) {
+      if (!attempt) {
         throw new PrimerError('No payment method is waiting for this approval');
       }
-      await this.activeHooks.approve(paymentAttemptId);
+      await attempt.hooks.approve(paymentAttemptId);
     } catch (error) {
-      this.approvalError = error;
+      if (attempt) {
+        attempt.approvalError = error;
+      }
     }
     try {
       // Primer keeps the checkout locked until this is called, whatever our backend decided.

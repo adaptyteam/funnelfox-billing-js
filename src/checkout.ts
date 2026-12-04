@@ -322,9 +322,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
     };
     const finish = () => {
+      if (this.isDestroyed) {
+        return;
+      }
       releaseLoader();
       this._setState('ready');
     };
+    // Destroying this instance clears its order, while Primer still asks it to approve the payment it started.
+    let attemptOrder: { orderId: string; clientToken: string } | undefined;
     return {
       beforePayment: async method => {
         this.activePaymentMethodType = method;
@@ -338,6 +343,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         if (method === PaymentMethod.PAYMENT_CARD) {
           await this.flushTaxRecalc();
         }
+        attemptOrder = {
+          orderId: this.orderId as string,
+          clientToken: this.clientToken as string,
+        };
       },
       approve: async paymentAttemptId => {
         const [radarSessionId, airwallexDeviceId] = await Promise.all([
@@ -345,9 +354,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           this.cachedSessionResponse?.airwallexDeviceId,
         ]);
         const response = await this.apiClient.approvePayment({
-          orderId: this.orderId as string,
+          orderId: attemptOrder?.orderId ?? (this.orderId as string),
           paymentAttemptId,
-          clientToken: this.clientToken as string,
+          clientToken:
+            attemptOrder?.clientToken ?? (this.clientToken as string),
           email: this.getPaymentEmailAddress(),
           countryCode: this.getPaymentCountryCode(),
           postalCode: this.getPaymentPostalCode(),
@@ -362,6 +372,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       onSuccess: () => {
         void this.confirmOrderSucceeded().then(
           () => {
+            if (this.isDestroyed) {
+              return;
+            }
             releaseLoader();
             this._setState('completed');
             this.emit(EVENTS.SUCCESS, {
@@ -370,7 +383,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
             });
           },
           error => {
-            if (this.state === 'destroyed') {
+            if (this.isDestroyed) {
               return;
             }
             this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
