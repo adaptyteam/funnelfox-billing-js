@@ -312,15 +312,34 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   }
 
   private primerCheckoutHooks(): PrimerCheckoutHooks {
+    // A wallet sheet closed before tokenization ends without a payment start, so the loader is released only by
+    // the payment that took it.
+    let paymentInFlight = false;
+    const releaseLoader = () => {
+      if (paymentInFlight) {
+        paymentInFlight = false;
+        this.onLoaderChangeWithRace(false);
+      }
+    };
     const finish = () => {
-      this.onLoaderChangeWithRace(false);
+      if (this.isDestroyed) {
+        return;
+      }
+      releaseLoader();
       this._setState('ready');
     };
+    // Destroying this instance clears its order, while Primer still asks it to approve the payment it started.
+    let attemptOrder: { orderId: string; clientToken: string } | undefined;
     return {
       beforePayment: async method => {
+        attemptOrder = {
+          orderId: this.orderId as string,
+          clientToken: this.clientToken as string,
+        };
         this.activePaymentMethodType = method;
         this.emit(EVENTS.ERROR, undefined);
         this.emit(EVENTS.START_PURCHASE, method, { orderId: this.orderId });
+        paymentInFlight = true;
         this.onLoaderChangeWithRace(true);
         this._setState('processing');
         // The amount is final once Primer opens the attempt: an approve after a change gets a conflict.
@@ -335,9 +354,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           this.cachedSessionResponse?.airwallexDeviceId,
         ]);
         const response = await this.apiClient.approvePayment({
-          orderId: this.orderId as string,
+          orderId: attemptOrder?.orderId ?? (this.orderId as string),
           paymentAttemptId,
-          clientToken: this.clientToken as string,
+          clientToken:
+            attemptOrder?.clientToken ?? (this.clientToken as string),
           email: this.getPaymentEmailAddress(),
           countryCode: this.getPaymentCountryCode(),
           postalCode: this.getPaymentPostalCode(),
@@ -352,7 +372,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       onSuccess: () => {
         void this.confirmOrderSucceeded().then(
           () => {
-            this.onLoaderChangeWithRace(false);
+            if (this.isDestroyed) {
+              return;
+            }
+            releaseLoader();
             this._setState('completed');
             this.emit(EVENTS.SUCCESS, {
               orderId: this.orderId as string,
@@ -360,7 +383,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
             });
           },
           error => {
-            if (this.state === 'destroyed') {
+            if (this.isDestroyed) {
               return;
             }
             this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
