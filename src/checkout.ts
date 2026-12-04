@@ -332,6 +332,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let attemptOrder: { orderId: string; clientToken: string } | undefined;
     return {
       beforePayment: async method => {
+        attemptOrder = {
+          orderId: this.orderId as string,
+          clientToken: this.clientToken as string,
+        };
         this.activePaymentMethodType = method;
         this.emit(EVENTS.ERROR, undefined);
         this.emit(EVENTS.START_PURCHASE, method, { orderId: this.orderId });
@@ -343,10 +347,6 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         if (method === PaymentMethod.PAYMENT_CARD) {
           await this.flushTaxRecalc();
         }
-        attemptOrder = {
-          orderId: this.orderId as string,
-          clientToken: this.clientToken as string,
-        };
       },
       approve: async paymentAttemptId => {
         const [radarSessionId, airwallexDeviceId] = await Promise.all([
