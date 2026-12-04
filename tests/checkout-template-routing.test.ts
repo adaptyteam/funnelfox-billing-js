@@ -3,6 +3,7 @@
  */
 
 import { configure, createCheckout } from '../src';
+import { TAX_RECALC_DEBOUNCE_MS } from '../src/checkout';
 import { CheckoutConfig } from '../src/types';
 import PrimerWrapper from '../src/primer-wrapper';
 import defaultSkinFactory from '../src/skins/default';
@@ -275,6 +276,99 @@ describe('checkout template routing', () => {
 
     expect(mockAmountChange.mock.calls).toEqual([
       [{ value: 1999, currency: 'usd' }],
+    ]);
+    await checkout.destroy();
+  });
+
+  test('an address change while a price update is pending recalculates tax for the new price with the latest address', async () => {
+    configure({ baseUrl: 'https://api.example.com', orgId: 'test-org' });
+    let releasePriceUpdate: () => void = () => undefined;
+    const priceUpdateResponse = new Promise<void>(resolve => {
+      releasePriceUpdate = resolve;
+    });
+    let priceUpdated = false;
+    let priceUpdateStarted = false;
+    const taxRequests: { country: string; afterPriceUpdate: boolean }[] = [];
+    (global.fetch as jest.Mock).mockImplementation(
+      async (url: string, init?: RequestInit) => {
+        if (url.includes('recalculate_tax')) {
+          const body = JSON.parse(String(init?.body ?? '{}'));
+          taxRequests.push({
+            country: body.country_code,
+            afterPriceUpdate: priceUpdated,
+          });
+          return {
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                status: 'success',
+                data: {
+                  amount_total: priceUpdated ? 2199 : 1099,
+                  currency: 'usd',
+                },
+              }),
+          } as Response;
+        }
+        if (url.includes('update_client_session')) {
+          priceUpdateStarted = true;
+          await priceUpdateResponse;
+          priceUpdated = true;
+          return {
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                status: 'success',
+                data: { amount_total: 1999, currency: 'usd' },
+              }),
+          } as Response;
+        }
+        return {
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              status: 'success',
+              data: {
+                client_token: 'test-token',
+                order_id: 'order-123',
+                amount_total: 999,
+                currency: 'usd',
+                tax_enabled: true,
+              },
+            }),
+        } as Response;
+      }
+    );
+    const checkout = await createCheckout({
+      priceId: 'price-123',
+      customer: { externalId: 'user-1', email: 'test@example.com' },
+      container: '#test-container',
+      template: 'express',
+    });
+    const internals = checkout as unknown as {
+      handleCardInputValueChange: (name: 'countryCode', value: string) => void;
+    };
+    internals.handleCardInputValueChange('countryCode', 'US');
+    mockAmountChange.mockClear();
+    jest.useFakeTimers();
+    try {
+      const priceUpdate = checkout.updatePrice('price-456');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(priceUpdateStarted).toBe(true);
+      internals.handleCardInputValueChange('countryCode', 'DE');
+      await jest.advanceTimersByTimeAsync(TAX_RECALC_DEBOUNCE_MS * 2);
+      expect(taxRequests).toEqual([]);
+
+      releasePriceUpdate();
+      await priceUpdate;
+      await jest.advanceTimersByTimeAsync(TAX_RECALC_DEBOUNCE_MS * 2);
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(taxRequests).toEqual([{ country: 'DE', afterPriceUpdate: true }]);
+    expect(mockAmountChange.mock.calls).toEqual([
+      [{ value: 1999, currency: 'usd' }],
+      [{ value: 2199, currency: 'usd' }],
     ]);
     await checkout.destroy();
   });

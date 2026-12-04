@@ -194,6 +194,43 @@ describe('createMethodGroup', () => {
     expect(onTaxChange).toHaveBeenCalledTimes(WALLETS.length);
   });
 
+  test('an address change while a plan switch is pending recalculates only after the switch', async () => {
+    let releaseSwitch: () => void = () => undefined;
+    let switchStarted = false;
+    let switched = false;
+    const recalcAfterSwitch: boolean[] = [];
+    respondByEndpoint(() => {
+      recalcAfterSwitch.push(switched);
+      return json(recalcBody);
+    });
+    const createSession = fetchMock().getMockImplementation();
+    fetchMock().mockImplementation(async (url, init) => {
+      if (String(url).includes('update_client_session')) {
+        switchStarted = true;
+        await new Promise<void>(resolve => (releaseSwitch = resolve));
+        switched = true;
+        return json({ status: 'success', data: {} });
+      }
+      return createSession!(url, init);
+    });
+    const { group, onTaxChange } = await mountGroup();
+    onTaxChange.mockClear();
+
+    const priceUpdate = group.updatePrice('price_a');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(switchStarted).toBe(true);
+    group.scheduleTaxRecalc();
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(recalcAfterSwitch).toEqual([]);
+
+    releaseSwitch();
+    await priceUpdate;
+    await jest.advanceTimersByTimeAsync(2000);
+
+    expect(recalcAfterSwitch).toEqual([true]);
+    expect(onTaxChange).toHaveBeenCalledTimes(WALLETS.length);
+  });
+
   test('a destroyed method gets no more tax updates, the others do', async () => {
     respondByEndpoint();
     const { handles, onTaxChange } = await mountGroup();

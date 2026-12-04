@@ -130,6 +130,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   cardPostalCode?: string;
   private taxRecalcDebounce?: ReturnType<typeof setTimeout>;
   private taxRecalcSeq = 0;
+  private isSwitchingPrice = false;
   private lastTaxInfo?: TaxInfo;
   private onAmountChange?: (
     amount: { value: number; currency: string } | null
@@ -572,6 +573,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.group.scheduleTaxRecalc();
       return;
     }
+    if (this.isSwitchingPrice) {
+      return;
+    }
     if (this.taxRecalcDebounce) {
       clearTimeout(this.taxRecalcDebounce);
       this.taxRecalcDebounce = undefined;
@@ -1004,6 +1008,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
     if (!this.group) {
       this.cancelTaxRecalc();
+      this.isSwitchingPrice = true;
     }
     try {
       this.onLoaderChangeWithRace(true);
@@ -1038,12 +1043,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       await this.primerWrapper.refreshClientSession();
       this.onLoaderChangeWithRace(false);
       this._setState('ready');
+      this.isSwitchingPrice = false;
       if (!this.group && this.isTaxEnabled()) {
         this.scheduleTaxRecalc();
       }
     } catch (error) {
       this.onLoaderChangeWithRace(false);
       this._setState('error');
+      this.isSwitchingPrice = false;
       if (!this.group && this.isTaxEnabled()) {
         this.scheduleTaxRecalc();
       }
