@@ -4,7 +4,7 @@
 
 import { Billing } from '../src';
 import { PaymentMethod } from '../src/enums';
-import type { PaymentFailure } from '../src/types';
+import type { InitializedPaymentMethod, PaymentFailure } from '../src/types';
 
 jest.mock('../src/skins/card/template.html', () => ({
   __esModule: true,
@@ -708,4 +708,35 @@ test('an order status request that fails is retried, and success waits for Billi
     paymentData({ checkout_status: 'succeeded' })
   );
   await until(() => onPaymentSuccess.mock.calls.length > 0);
+});
+
+test('the price is locked from the moment a wallet sheet opens until the payment ends', async () => {
+  reply('/v1/checkout/update_client_session', { status: 'success', data: {} });
+  const onPaymentSuccess = jest.fn();
+  const { method } = await renderMethod(
+    { onPaymentSuccess },
+    PaymentMethod.GOOGLE_PAY
+  );
+  const updatePrice = (method as InitializedPaymentMethod).updatePrice;
+  const priceUpdates = () =>
+    requests.filter(r => r.endpoint === '/v1/checkout/update_client_session')
+      .length;
+
+  await beginPayment(lastCheckout(), 'GOOGLE_PAY');
+  await expect(updatePrice('price-2')).rejects.toThrow(
+    'Cannot update price while payment is processing'
+  );
+  dispatch('primer:payment-cancel', { paymentMethodType: 'GOOGLE_PAY' });
+  await updatePrice('price-2');
+  expect(priceUpdates()).toBe(1);
+
+  await beginPayment(lastCheckout(), 'GOOGLE_PAY');
+  await requestApproval();
+  await expect(updatePrice('price-3')).rejects.toThrow(
+    'Cannot update price while payment is processing'
+  );
+  dispatch('primer:payment-success', { paymentMethodType: 'GOOGLE_PAY' });
+  await until(() => onPaymentSuccess.mock.calls.length > 0);
+  await updatePrice('price-3');
+  expect(priceUpdates()).toBe(2);
 });

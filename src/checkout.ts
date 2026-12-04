@@ -132,6 +132,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   cardCountryCode?: string;
   cardPostalCode?: string;
   private taxRecalcDebounce?: ReturnType<typeof setTimeout>;
+  // A wallet sheet shows the amount from the moment it opens, while the checkout is in processing only once the
+  // shopper approves it.
+  private isPaymentAttemptOpen = false;
   private taxRecalcSeq = 0;
   private lastTaxInfo?: TaxInfo;
   private activePaymentMethodType?: PaymentMethod;
@@ -329,6 +332,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
     };
     const finish = () => {
+      this.isPaymentAttemptOpen = false;
       if (this.isDestroyed) {
         return;
       }
@@ -339,6 +343,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let attemptOrder: { orderId: string; clientToken: string } | undefined;
     return {
       beforePayment: async method => {
+        this.isPaymentAttemptOpen = true;
         this.activePaymentMethodType = method;
         this.emit(EVENTS.ERROR, undefined);
         this.emit(EVENTS.START_PURCHASE, method, { orderId: this.orderId });
@@ -378,6 +383,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       onSuccess: () => {
         void this.confirmOrderSucceeded().then(
           () => {
+            this.isPaymentAttemptOpen = false;
             if (this.isDestroyed) {
               return;
             }
@@ -1117,7 +1123,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   ) {
     this._ensureNotDestroyed();
     requireString(newPriceId, 'priceId');
-    if (this.state === 'processing') {
+    if (this.isPriceLocked()) {
       throw new CheckoutError(
         'Cannot update price while payment is processing'
       );
@@ -1216,6 +1222,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   isReady(): boolean {
     return this.state === 'ready' && !this.isDestroyed;
+  }
+
+  /** The amount is fixed from the payment start until its outcome. */
+  isPriceLocked(): boolean {
+    return this.state === 'processing' || this.isPaymentAttemptOpen;
   }
 
   isProcessing(): boolean {
