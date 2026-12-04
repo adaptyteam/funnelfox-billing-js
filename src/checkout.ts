@@ -345,6 +345,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let attemptOrder: { orderId: string; clientToken: string } | undefined;
     return {
       beforePayment: async method => {
+        attemptOrder = {
+          orderId: this.orderId as string,
+          clientToken: this.clientToken as string,
+        };
         this.isPaymentAttemptOpen = true;
         this.activePaymentMethodType = method;
         this.emit(EVENTS.ERROR, undefined);
@@ -355,10 +359,6 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           takeLoader();
           await this.flushTaxRecalc();
         }
-        attemptOrder = {
-          orderId: this.orderId as string,
-          clientToken: this.clientToken as string,
-        };
       },
       approve: async paymentAttemptId => {
         takeLoader();
