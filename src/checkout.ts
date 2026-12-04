@@ -559,6 +559,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private canRecalcTax = (): boolean =>
     !!this.orderId && !!this.getSelectedCountryCode();
 
+  private cancelTaxRecalc = () => {
+    this.taxRecalcSeq++;
+    if (this.taxRecalcDebounce) {
+      clearTimeout(this.taxRecalcDebounce);
+      this.taxRecalcDebounce = undefined;
+    }
+  };
+
   private scheduleTaxRecalc = () => {
     if (this.group) {
       this.group.scheduleTaxRecalc();
@@ -994,6 +1002,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       );
     }
 
+    if (!this.group) {
+      this.cancelTaxRecalc();
+    }
     try {
       this.onLoaderChangeWithRace(true);
       this._setState('updating');
@@ -1033,6 +1044,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     } catch (error) {
       this.onLoaderChangeWithRace(false);
       this._setState('error');
+      if (!this.group && this.isTaxEnabled()) {
+        this.scheduleTaxRecalc();
+      }
       this.emit(EVENTS.ERROR, error);
       throw error;
     }

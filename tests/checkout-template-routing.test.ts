@@ -215,4 +215,67 @@ describe('checkout template routing', () => {
       [{ value: 1999, currency: 'usd' }],
     ]);
   });
+
+  test('a tax response for the old price that lands after a price update never reaches the pay button', async () => {
+    configure({ baseUrl: 'https://api.example.com', orgId: 'test-org' });
+    let releaseOldTax: () => void = () => undefined;
+    const oldTaxResponse = new Promise<void>(resolve => {
+      releaseOldTax = resolve;
+    });
+    (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+      if (url.includes('recalculate_tax')) {
+        await oldTaxResponse;
+        return {
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              status: 'success',
+              data: { amount_total: 1099, currency: 'usd' },
+            }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            status: 'success',
+            data: url.includes('update_client_session')
+              ? { amount_total: 1999, currency: 'usd' }
+              : {
+                  client_token: 'test-token',
+                  order_id: 'order-123',
+                  amount_total: 999,
+                  currency: 'usd',
+                  tax_enabled: true,
+                },
+          }),
+      } as Response;
+    });
+    const checkout = await createCheckout({
+      priceId: 'price-123',
+      customer: { externalId: 'user-1', email: 'test@example.com' },
+      container: '#test-container',
+      template: 'express',
+    });
+    const internals = checkout as unknown as {
+      handleCardInputValueChange: (name: 'countryCode', value: string) => void;
+      runTaxRecalc: () => Promise<void>;
+    };
+    internals.handleCardInputValueChange('countryCode', 'US');
+    const oldTaxRecalc = internals.runTaxRecalc();
+    mockAmountChange.mockClear();
+
+    await checkout.updatePrice('price-456');
+    expect(mockAmountChange.mock.calls).toEqual([
+      [{ value: 1999, currency: 'usd' }],
+    ]);
+
+    releaseOldTax();
+    await oldTaxRecalc;
+
+    expect(mockAmountChange.mock.calls).toEqual([
+      [{ value: 1999, currency: 'usd' }],
+    ]);
+    await checkout.destroy();
+  });
 });
