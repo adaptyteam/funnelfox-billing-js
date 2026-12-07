@@ -4,7 +4,7 @@
 
 import { Billing, configure, createCheckout } from '../src';
 import { PaymentMethod } from '../src/enums';
-import type { PaymentFailure } from '../src/types';
+import type { InitializedPaymentMethod, PaymentFailure } from '../src/types';
 
 jest.mock('../src/constants', () => ({
   ...jest.requireActual('../src/constants'),
@@ -295,7 +295,11 @@ function orderStatusSequence(...statuses: string[]) {
   );
 }
 
-test('an order Billing has not confirmed in time is pending: no success, the loader stays, and the checkout stays locked after giving up', async () => {
+function orderStatusRequests() {
+  return requests.filter(r => r.endpoint === '/v1/checkout/order_status');
+}
+
+test('an order Billing has not confirmed in time stays pending after polling runs out: no success, no failure, still locked', async () => {
   reply(
     '/v1/checkout/order_status',
     paymentData({ checkout_status: 'processing' })
@@ -316,33 +320,121 @@ test('an order Billing has not confirmed in time is pending: no success, the loa
     payment: { id: 'pay-1', orderId: 'order-1' },
   });
   await until(() => onPaymentPending.mock.calls.length > 0);
-
   expect(onPaymentPending.mock.calls).toEqual([[{ orderId: 'order-1' }]]);
+
+  // 3 polls before pending, then 5 while pending (mocked limits).
+  await until(() => orderStatusRequests().length >= 8);
+  for (let tick = 0; tick < 10; tick += 1) {
+    await flush();
+  }
+
+  expect(orderStatusRequests()).toHaveLength(8);
   expect(onPaymentSuccess).not.toHaveBeenCalled();
   expect(onPaymentFail).not.toHaveBeenCalled();
   expect(onLoaderChange).toHaveBeenLastCalledWith(true);
 
-  await until(() => onPaymentFail.mock.calls.length > 0);
-  await flush();
-
-  expect(onPaymentSuccess).not.toHaveBeenCalled();
-  expect(onPaymentFail).toHaveBeenCalledTimes(1);
-  expect(onPaymentFail.mock.calls[0][0].message).toBe(
-    'Payment is still processing. Please check back later.'
-  );
-  expect(onLoaderChange).toHaveBeenLastCalledWith(false);
-
+  const continuePaymentCreation = jest.fn();
   const abortPaymentCreation = jest.fn();
   dispatch(
     'primer:payment-start',
     {
       paymentMethodType: 'PAYMENT_CARD',
-      continuePaymentCreation: jest.fn(),
+      continuePaymentCreation,
       abortPaymentCreation,
     },
     true
   );
   await until(() => abortPaymentCreation.mock.calls.length > 0);
+  expect(continuePaymentCreation).not.toHaveBeenCalled();
+});
+
+test('checkOrderStatus rechecks a pending order and reports it once it settles', async () => {
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'processing' })
+  );
+  const onPaymentSuccess = jest.fn();
+  const onPaymentPending = jest.fn();
+  const onPaymentFail = jest.fn();
+  const onLoaderChange = jest.fn();
+  const { method } = await renderCard({
+    onPaymentSuccess,
+    onPaymentPending,
+    onPaymentFail,
+    onLoaderChange,
+  });
+  const { checkOrderStatus } = method as InitializedPaymentMethod;
+
+  await expect(checkOrderStatus()).rejects.toThrow(
+    'No payment is waiting for confirmation'
+  );
+
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(() => orderStatusRequests().length >= 8);
+  await flush();
+
+  await expect(checkOrderStatus()).resolves.toBe('processing');
+  expect(onPaymentSuccess).not.toHaveBeenCalled();
+  expect(onPaymentFail).not.toHaveBeenCalled();
+
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'succeeded' })
+  );
+  await expect(checkOrderStatus()).resolves.toBe('succeeded');
+  await flush();
+
+  expect(orderStatusRequests().at(-1)?.body).toMatchObject({
+    order_id: 'order-1',
+  });
+  expect(onPaymentSuccess.mock.calls).toEqual([
+    [{ orderId: 'order-1', status: 'succeeded' }],
+  ]);
+  expect(onPaymentFail).not.toHaveBeenCalled();
+  expect(onLoaderChange).toHaveBeenLastCalledWith(false);
+  await expect(checkOrderStatus()).rejects.toThrow(
+    'No payment is waiting for confirmation'
+  );
+});
+
+test('checkOrderStatus reports a pending order Billing declined as one failure with its reason', async () => {
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'processing' })
+  );
+  const onPaymentSuccess = jest.fn();
+  const onPaymentFail = jest.fn();
+  const { method } = await renderCard({ onPaymentSuccess, onPaymentFail });
+
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(() => orderStatusRequests().length >= 8);
+  await flush();
+
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({
+      checkout_status: 'failed',
+      failed_message_for_user: 'Insufficient funds',
+      decline_code: 'insufficient_funds',
+    })
+  );
+  await expect(
+    (method as InitializedPaymentMethod).checkOrderStatus()
+  ).resolves.toBe('failed');
+  await flush();
+
+  expect(onPaymentSuccess).not.toHaveBeenCalled();
+  expect(onPaymentFail).toHaveBeenCalledTimes(1);
+  expect(onPaymentFail.mock.calls[0][0]).toMatchObject({
+    message: 'Insufficient funds',
+    declineCode: 'insufficient_funds',
+  });
 });
 
 test('a pending order that Billing confirms later is reported as succeeded exactly once', async () => {
