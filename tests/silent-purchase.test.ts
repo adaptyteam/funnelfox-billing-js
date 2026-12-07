@@ -1478,6 +1478,12 @@ describe('one_click idempotency key and retry (FFB-758)', () => {
     ],
     ['429 one-click limit', jsonResponse(429, errorBody('rate_limit'))],
     ['409 other code', jsonResponse(409, errorBody('something_else'))],
+    [
+      '409 three_ds_in_progress',
+      jsonResponse(409, errorBody('three_ds_in_progress'), {
+        'Retry-After': '5',
+      }),
+    ],
   ])('%s is not retried', async (_name, response) => {
     routeFetch({ [ENDPOINT.ONE_CLICK]: [response] });
     const result = await withRetryTimers(
