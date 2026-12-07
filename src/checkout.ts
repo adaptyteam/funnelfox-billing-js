@@ -109,6 +109,11 @@ export interface CheckoutGroup {
 }
 
 type OrderSettlement = 'succeeded' | 'processing';
+type OrderOutcome = OrderSettlement | 'failed';
+type OrderSettlementHandlers = {
+  finish: () => void;
+  releaseLoader: () => void;
+};
 
 class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   id: string;
@@ -132,6 +137,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   primerWrapper: PrimerWrapper | PrimerCheckoutWrapper;
   isDestroyed: boolean;
   private isOrderPending = false;
+  private pendingSettlement?: OrderSettlementHandlers;
+  private orderCheck?: Promise<OrderOutcome>;
   apiClient: APIClient;
   private counter: number = 0;
   private cachedSessionResponse: CachedClientSessionResponse | null = null;
@@ -445,61 +452,85 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   /**
    * Primer reports success once the processor accepts the payment, but the purchase is ours only when Billing
    * confirms it. An order Billing has not settled in time is reported as pending, never as success: it can still go
-   * through, so the checkout stays locked behind the loader and keeps watching the order until it settles.
+   * through, so the checkout stays locked behind the loader and keeps watching the order. Running out of polls is
+   * not an outcome: the order stays pending until `checkOrderStatus` finds it settled.
    */
   private async settleOrder(
     finish: () => void,
     releaseLoader: () => void
   ): Promise<void> {
-    let status: OrderSettlement;
-    try {
-      status = await this.waitForOrder(
-        ORDER_STATUS_POLL_ATTEMPTS,
-        ORDER_STATUS_POLL_INTERVAL_MS
-      );
-    } catch (error) {
-      this.reportOrderFailure(error, finish);
-      return;
-    }
+    const settlement = { finish, releaseLoader };
+    const status = await this.watchOrder(
+      settlement,
+      ORDER_STATUS_POLL_ATTEMPTS,
+      ORDER_STATUS_POLL_INTERVAL_MS
+    );
     if (this.isDestroyed) {
       this.isPaymentAttemptOpen = false;
       return;
     }
-    if (status === 'succeeded') {
-      this.completeOrder();
-      releaseLoader();
+    if (status !== 'processing') {
       return;
     }
     this.isOrderPending = true;
+    this.pendingSettlement = settlement;
     this.emit(EVENTS.PURCHASE_PENDING, { orderId: this.orderId as string });
-    try {
-      status = await this.waitForOrder(
-        PENDING_ORDER_POLL_ATTEMPTS,
-        PENDING_ORDER_POLL_INTERVAL_MS
-      );
-    } catch (error) {
-      this.reportOrderFailure(error, finish);
-      return;
-    }
-    if (this.isDestroyed) {
-      return;
-    }
-    if (status === 'succeeded') {
-      this.completeOrder();
-      releaseLoader();
-      return;
-    }
-    releaseLoader();
-    // The order can still settle, so the checkout stays locked against a second payment.
-    this.emit(
-      EVENTS.PURCHASE_FAILURE,
-      new CheckoutError('Payment is still processing. Please check back later.')
+    await this.watchOrder(
+      settlement,
+      PENDING_ORDER_POLL_ATTEMPTS,
+      PENDING_ORDER_POLL_INTERVAL_MS
     );
+  }
+
+  private async watchOrder(
+    settlement: OrderSettlementHandlers,
+    attempts: number,
+    intervalMs: number
+  ): Promise<OrderOutcome> {
+    const wasPending = this.isOrderPending;
+    // The background watch and checkOrderStatus can both see the order settle; only the first one reports it.
+    const settledElsewhere = () => wasPending && !this.isOrderPending;
+    let status: OrderSettlement;
+    try {
+      status = await this.waitForOrder(attempts, intervalMs);
+    } catch (error) {
+      if (!settledElsewhere()) {
+        this.reportOrderFailure(error, settlement.finish);
+      }
+      return 'failed';
+    }
+    if (settledElsewhere()) {
+      return status;
+    }
+    if (this.isDestroyed || status === 'processing') {
+      return 'processing';
+    }
+    this.completeOrder();
+    settlement.releaseLoader();
+    return 'succeeded';
+  }
+
+  /**
+   * Asks Billing once more about an order reported as pending. A settled order is reported through the usual
+   * success or failure callbacks; an order still processing stays pending.
+   */
+  async checkOrderStatus(): Promise<OrderOutcome> {
+    const settlement = this.pendingSettlement;
+    if (!this.isOrderPending || !settlement) {
+      throw new CheckoutError('No payment is waiting for confirmation');
+    }
+    if (!this.orderCheck) {
+      this.orderCheck = this.watchOrder(settlement, 1, 0).finally(() => {
+        this.orderCheck = undefined;
+      });
+    }
+    return this.orderCheck;
   }
 
   private completeOrder() {
     this.isOrderPending = false;
     this.isPaymentAttemptOpen = false;
+    this.pendingSettlement = undefined;
     this._setState('completed');
     this.emit(EVENTS.SUCCESS, {
       orderId: this.orderId as string,
@@ -509,6 +540,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   private reportOrderFailure(error: unknown, finish: () => void) {
     this.isOrderPending = false;
+    this.pendingSettlement = undefined;
     if (this.isDestroyed) {
       return;
     }
@@ -521,11 +553,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     attempts: number,
     intervalMs: number
   ): Promise<OrderSettlement> {
+    const wasPending = this.isOrderPending;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       if (attempt > 1) {
         await new Promise(resolve => setTimeout(resolve, intervalMs));
       }
-      if (this.isDestroyed) {
+      if (this.isDestroyed || (wasPending && !this.isOrderPending)) {
         return 'processing';
       }
       let response;
@@ -1549,6 +1582,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         clientMetadata?: MetadataType,
         displayLocale?: DisplayLocaleOptions
       ) => this.updatePrice(newPriceId, clientMetadata, displayLocale),
+      checkOrderStatus: () => this.checkOrderStatus(),
     };
   }
 
