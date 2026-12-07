@@ -834,6 +834,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const emailAddress = selectors.emailAddress
       ? (container.querySelector(selectors.emailAddress) as HTMLInputElement)
       : undefined;
+    const postalCode = selectors.postalCode
+      ? (container.querySelector(selectors.postalCode) as HTMLInputElement)
+      : undefined;
     const button = container.querySelector(
       selectors.button
     ) as HTMLButtonElement;
@@ -850,6 +853,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       cvv,
       cardholderName,
       emailAddress,
+      postalCode,
       button,
     };
   }

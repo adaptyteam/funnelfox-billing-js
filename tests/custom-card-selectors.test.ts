@@ -346,3 +346,72 @@ test('a required cardholder name without a field in the markup is reported to th
 
   await checkout.destroy();
 });
+
+test('a postal code field passed in cardSelectors is used, and a filled one lets the payment start', async () => {
+  document.body.innerHTML = `<div id="checkout">${integratorMarkup}<input id="my-postal" /></div>`;
+  const onError = jest.fn();
+  const externalId = `user-${Math.random()}`;
+  respondWithSession({
+    client_token: `token-${externalId}`,
+    order_id: `order-${externalId}`,
+    primer_sdk: 'checkout',
+    show_postal_code_field: true,
+    detected_country_code: 'US',
+  });
+  const creating = createCheckout({
+    priceId: 'price-1',
+    customer: { externalId, email: 'a@b.test' },
+    container: '#checkout',
+    cardSelectors: { ...selectors.cardSelectors, postalCode: '#my-postal' },
+    paymentButtonSelectors: selectors.paymentButtonSelectors,
+    onError,
+  });
+  while (!document.querySelector('primer-checkout')) {
+    await flush();
+  }
+  const primerCheckout = document.querySelector('primer-checkout')!;
+  primerCheckout.dispatchEvent(
+    new CustomEvent('primer:ready', {
+      detail: { refreshSession: jest.fn(), setCardholderName: jest.fn() },
+      bubbles: true,
+    })
+  );
+  primerCheckout.dispatchEvent(
+    new CustomEvent('primer:methods-update', {
+      detail: [{ type: 'PAYMENT_CARD' }, { type: 'PAYPAL' }],
+      bubbles: true,
+    })
+  );
+  const checkout = await creating;
+  const postal = document.querySelector('#my-postal') as HTMLInputElement;
+  postal.value = '10001';
+  postal.dispatchEvent(new Event('input', { bubbles: true }));
+
+  const continuePaymentCreation = jest.fn();
+  const abortPaymentCreation = jest.fn();
+  primerCheckout.dispatchEvent(
+    new CustomEvent('primer:payment-start', {
+      detail: {
+        paymentMethodType: 'PAYMENT_CARD',
+        continuePaymentCreation,
+        abortPaymentCreation,
+      },
+      cancelable: true,
+      bubbles: true,
+    })
+  );
+  while (
+    !continuePaymentCreation.mock.calls.length &&
+    !abortPaymentCreation.mock.calls.length
+  ) {
+    await flush();
+  }
+
+  expect(continuePaymentCreation).toHaveBeenCalled();
+  expect(abortPaymentCreation).not.toHaveBeenCalled();
+  expect(onError.mock.calls.map(([error]) => error).filter(Boolean)).toEqual(
+    []
+  );
+
+  await checkout.destroy();
+});
