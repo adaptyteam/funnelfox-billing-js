@@ -171,7 +171,7 @@ When using the default skin, the container element must have the following CSS p
 - `options.paymentMethodOrder` (array, optional) - Custom order for payment methods. Available values: `'PAYMENT_CARD'`, `'PAYPAL'`, `'GOOGLE_PAY'`, `'APPLE_PAY'`. Defaults to `['PAYMENT_CARD', 'PAYPAL', 'GOOGLE_PAY', 'APPLE_PAY']`
 - `options.onInitialized` (function, optional) - Initialized callback
 - `options.onSuccess` (function, optional) - Success callback
-- `options.onPending` (function, optional) - Called with `{ orderId }` when the payment went through on Primer Checkout but Billing has not confirmed the order yet; `onSuccess` or a failure follows once it settles
+- `options.onPending` (function, optional) - Called with `{ orderId }` when the payment went through on Primer Checkout but Billing has not confirmed the order yet; `onSuccess` or a failure follows once it settles. If it is still not settled after 15 minutes it stays pending: `checkout.checkOrderStatus()` (also on the object `initMethod` returns) asks Billing again and resolves to `'succeeded'`, `'failed'` or `'processing'`
 - `options.onError` (function, optional) - Error callback
 - `options.onStatusChange` (function, optional) - State change callback
 
