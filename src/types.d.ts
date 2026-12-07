@@ -211,6 +211,12 @@ export interface CheckoutRenderOptions {
 export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
   onInitialized?: () => void;
   onSuccess?: (result: PaymentResult) => void;
+  /**
+   * The payment went through on Primer but Billing has not confirmed the order yet. It can still succeed or fail:
+   * `onSuccess` or `onPaymentFail` follows once it settles. Until then the checkout keeps its loader and takes no
+   * new payment.
+   */
+  onPending?: (info: PaymentPendingInfo) => void;
   onError?: (error: Error) => void;
   onStatusChange?: (newState: CheckoutState, oldState?: CheckoutState) => void;
   onDestroy?: () => void;
@@ -219,6 +225,10 @@ export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
 export interface CreateCheckoutOptions extends CheckoutConfigWithCallbacks {
   orgId: string;
   apiConfig?: APIConfig;
+}
+
+export interface PaymentPendingInfo {
+  orderId: string;
 }
 
 export interface PaymentResult {
@@ -489,6 +499,8 @@ export interface InitMethodCallbacks {
   onRenderSuccess?: () => void;
   onRenderError?: (err: PaymentMethod) => void;
   onPaymentSuccess?: () => void;
+  /** See `onPending` in `CheckoutConfigWithCallbacks`. */
+  onPaymentPending?: (info: PaymentPendingInfo) => void;
   onPaymentFail?: (err: PaymentFailure) => void;
   onPaymentCancel?: () => void;
   onErrorMessageChange?: (msg: string) => void;

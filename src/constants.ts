@@ -47,6 +47,7 @@ export const EVENTS = {
   PURCHASE_FAILURE: 'purchase-failure',
   PURCHASE_COMPLETED: 'purchase-completed',
   PURCHASE_CANCELLED: 'purchase-cancelled',
+  PURCHASE_PENDING: 'purchase-pending',
   METHODS_AVAILABLE: 'methods-available',
   TAX_CHANGE: 'tax-change',
   TAX_PENDING: 'tax-pending',
