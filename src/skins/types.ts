@@ -9,6 +9,7 @@ import type {
   CardInputElementsWithButton,
   CountryFieldOverride,
   CountryOption,
+  CheckoutStyle,
 } from '../types';
 
 export interface CardSessionFieldConfig {
@@ -35,6 +36,8 @@ export interface Skin {
     applePay?: CheckoutOptions['applePay'];
     paypal?: CheckoutOptions['paypal'];
     googlePay?: CheckoutOptions['googlePay'];
+    /** Style for Primer hosted card inputs; omitted by the classic skin. */
+    cardInputStyle?: CheckoutStyle;
   };
 
   /**
@@ -48,6 +51,8 @@ export interface Skin {
   onError?(error: Error, paymentMethod?: PaymentMethod): void;
 
   onMethodRender?(paymentMethod: PaymentMethod): void;
+
+  onMethodRenderError?(paymentMethod: PaymentMethod): void;
 
   onStatusChange?(state: CheckoutState, oldState: CheckoutState): void;
 
@@ -64,6 +69,9 @@ export interface Skin {
   onPurchaseCompleted?(): void;
 
   onMethodsAvailable?(methods: PaymentMethod[]): void;
+
+  /** Amount due today in minor units, or null while unknown (e.g. during a price update). */
+  onAmountChange?(amount: { value: number; currency: string } | null): void;
 }
 
 export type SkinFactory = (

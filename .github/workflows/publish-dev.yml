@@ -6,6 +6,8 @@ on:
 jobs:
   publish-dev:
     runs-on: ubuntu-latest
+    env:
+      CDN_BASE_URL: ${{ vars.CDN_BASE_URL_DEV }}
     permissions:
       contents: read
       id-token: write
@@ -36,6 +38,7 @@ jobs:
           BASE=$(node -p "require('./package.json').version.replace(/-.*/, '')")
           SLUG=$(echo "$GITHUB_REF_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g;s/-\+/-/g;s/^-\|-$//g')
           echo "version=${BASE}-${SLUG}.${{ github.run_number }}" >> $GITHUB_OUTPUT
+          echo "cdn_key=${BASE}-${SLUG}" >> $GITHUB_OUTPUT
           echo "tag=${SLUG}" >> $GITHUB_OUTPUT
 
       - name: Set version
@@ -46,3 +49,22 @@ jobs:
 
       - name: Publish
         run: npm publish --tag ${{ steps.meta.outputs.tag }} --access public
+
+      - name: Upload to CDN
+        uses: ./.github/actions/cdn-upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        with:
+          version: ${{ steps.meta.outputs.version }}
+          key: ${{ steps.meta.outputs.cdn_key }}
+          cache-control: public, max-age=60, s-maxage=60, must-revalidate
+          bucket: ${{ secrets.R2_BUCKET_DEV }}
+          endpoint: ${{ secrets.R2_ENDPOINT }}
+
+      - name: Verify CDN
+        uses: ./.github/actions/cdn-verify
+        with:
+          cdn-base-url: ${{ vars.CDN_BASE_URL_DEV }}
+          key: ${{ steps.meta.outputs.cdn_key }}
+          version: ${{ steps.meta.outputs.version }}

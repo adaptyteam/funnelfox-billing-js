@@ -53,6 +53,7 @@ import type {
 } from '@primer-io/checkout-web';
 import { PaymentMethod } from './enums';
 import type { CardSessionFieldConfig, Skin, SkinFactory } from './skins/types';
+import { isTemplateSkin } from './skins/template-names';
 import { renderLoader, hideLoader } from './assets/loader/loader';
 import type {
   CheckoutRenderOptions,
@@ -62,6 +63,7 @@ import type {
   MetadataType,
   PaymentStartedInfo,
   TaxInfo,
+  TaxRecalculationResponse,
 } from './types';
 import { loadStripe } from '@stripe/stripe-js/pure';
 import { renderError } from './assets/error/error';
@@ -144,7 +146,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   // shopper approves it.
   private isPaymentAttemptOpen = false;
   private taxRecalcSeq = 0;
+  private isSwitchingPrice = false;
   private lastTaxInfo?: TaxInfo;
+  private onAmountChange?: (
+    amount: { value: number; currency: string } | null
+  ) => void;
   private activePaymentMethodType?: PaymentMethod;
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
@@ -713,6 +719,15 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
   };
 
+  private getSessionAmount = (): { value: number; currency: string } | null => {
+    const data = this.cachedSessionResponse?.data;
+    const value = data?.amount_total ?? data?.amount;
+    if (value == null || !data?.currency) {
+      return null;
+    }
+    return { value, currency: data.currency };
+  };
+
   private emitTaxInfo = (info: TaxInfo) => {
     this.lastTaxInfo = info;
     this.checkoutConfig.onTaxChange?.(info);
@@ -758,6 +773,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   receiveTaxInfo = (info: TaxInfo) => {
     this.emitTaxInfo(info);
+    this.onAmountChange?.({ value: info.amountTotal, currency: info.currency });
   };
 
   receiveTaxError = (err: Error) => {
@@ -791,9 +807,20 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private canRecalcTax = (): boolean =>
     !!this.orderId && !!this.getSelectedCountryCode();
 
+  private cancelTaxRecalc = () => {
+    this.taxRecalcSeq++;
+    if (this.taxRecalcDebounce) {
+      clearTimeout(this.taxRecalcDebounce);
+      this.taxRecalcDebounce = undefined;
+    }
+  };
+
   private scheduleTaxRecalc = () => {
     if (this.group) {
       this.group.scheduleTaxRecalc();
+      return;
+    }
+    if (this.isSwitchingPrice) {
       return;
     }
     if (this.taxRecalcDebounce) {
@@ -928,6 +955,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let cardElements: CardInputElementsWithButton;
     let paymentButtonElements: PaymentButtonElements;
     let checkoutOptions: CheckoutOptions;
+    let cardInputStyle: CheckoutRenderOptions['cardInputStyle'];
 
     if (!customElements) {
       this.checkoutConfig.paymentMethodOrder =
@@ -945,12 +973,22 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       cardElements =
         defaultSkinCheckoutOptions.cardElements as CardInputElementsWithButton;
       paymentButtonElements = defaultSkinCheckoutOptions.paymentButtonElements;
-      checkoutOptions = this.getCheckoutOptions(defaultSkinCheckoutOptions);
+      // Only non-classic templates return a card input style; the classic skin keeps the built-in one.
+      const { cardInputStyle: skinCardInputStyle, ...skinCheckoutOptions } =
+        defaultSkinCheckoutOptions;
+      cardInputStyle = skinCardInputStyle;
+      checkoutOptions = this.getCheckoutOptions(skinCheckoutOptions);
     } else {
       if (this.checkoutConfig.paymentMethodOrder) {
         // eslint-disable-next-line no-console
         console.warn(
           'paymentMethodOrder is using only for default skin and will be ignored if you are using custom checkout'
+        );
+      }
+      if (isTemplateSkin(this.checkoutConfig.template)) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          'template and theme apply only to the built-in checkout and are ignored with cardSelectors/paymentButtonSelectors'
         );
       }
       cardElements = customElements.cardElements;
@@ -973,6 +1011,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         onMethodRender: this.handleMethodRender,
         onMethodsAvailable: this.handleMethodsAvailable,
         onMethodRenderError: this.handleMethodRenderError,
+        cardInputStyle,
       }
     );
   }
@@ -1120,6 +1159,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let wasPaymentProcessedStarted = false;
     const checkoutConfig = { ...this.checkoutConfig };
     delete checkoutConfig.card;
+    // UI-only settings for the built-in skins; Primer never needs them.
+    delete checkoutConfig.template;
+    delete checkoutConfig.theme;
     return {
       ...checkoutConfig,
       ...options,
@@ -1228,6 +1270,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       );
     }
 
+    if (!this.group) {
+      this.cancelTaxRecalc();
+      this.isSwitchingPrice = true;
+    }
     try {
       this.onLoaderChangeWithRace(true);
       this._setState('updating');
@@ -1239,14 +1285,21 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       const displayCountry =
         displayLocale?.displayCountry ?? this.checkoutConfig.displayCountry;
       if (sendToBilling) {
-        await this.apiClient.updateClientSession({
+        const response = (await this.apiClient.updateClientSession({
           orderId: this.orderId,
           clientToken: this.clientToken,
           priceId: newPriceId,
           clientMetadata,
           displayCurrency,
           displayCountry,
-        });
+        })) as TaxRecalculationResponse;
+        const amount = response?.data;
+        if (amount?.amount_total != null && amount.currency) {
+          this.onAmountChange?.({
+            value: amount.amount_total,
+            currency: amount.currency,
+          });
+        }
       }
       this.checkoutConfig.priceId = newPriceId;
       this.checkoutConfig.displayCurrency = displayCurrency;
@@ -1254,12 +1307,17 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       await this.primerWrapper.refreshClientSession();
       this.onLoaderChangeWithRace(false);
       this._setState('ready');
+      this.isSwitchingPrice = false;
       if (!this.group && this.isTaxEnabled()) {
         this.scheduleTaxRecalc();
       }
     } catch (error) {
       this.onLoaderChangeWithRace(false);
       this._setState('error');
+      this.isSwitchingPrice = false;
+      if (!this.group && this.isTaxEnabled()) {
+        this.scheduleTaxRecalc();
+      }
       this.emit(EVENTS.ERROR, error);
       throw error;
     }
@@ -1405,8 +1463,18 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   // Creates containers to render hosted inputs with labels and error messages,
   // a card holder input with label and error, and a submit button.
   private async getDefaultSkinCheckoutOptions() {
-    const skinFactory = (await import('./skins/default'))
-      .default as SkinFactory;
+    const { template } = this.checkoutConfig;
+    if (template && template !== 'classic' && !isTemplateSkin(template)) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `Unknown checkout template "${String(template)}", using 'classic'`
+      );
+    }
+    const skinFactory = (
+      isTemplateSkin(this.checkoutConfig.template)
+        ? (await import('./skins/templates')).default
+        : (await import('./skins/default')).default
+    ) as SkinFactory;
     const skin: Skin = await skinFactory(
       this.checkoutConfig,
       this.cardSessionFieldConfig
@@ -1423,6 +1491,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.on(EVENTS.PURCHASE_COMPLETED, skin.onPurchaseCompleted);
     this.on(EVENTS.METHODS_AVAILABLE, skin.onMethodsAvailable);
     this.on(EVENTS.METHODS_AVAILABLE, this.hideInitializingLoader);
+    if (skin.onMethodRenderError) {
+      this.on(EVENTS.METHOD_RENDER_ERROR, skin.onMethodRenderError);
+    }
+    if (skin.onAmountChange) {
+      // Only template skins show the amount. Fed with fresh amounts only (session, price switch,
+      // tax recalculation): TAX_CHANGE also replays the last tax info, which after a price switch
+      // belongs to the old price.
+      this.onAmountChange = skin.onAmountChange;
+      this.onAmountChange(this.getSessionAmount());
+    }
     return skin.getCheckoutOptions();
   }
   private async getCardDefaultSkinCheckoutOptions(node: HTMLElement) {
