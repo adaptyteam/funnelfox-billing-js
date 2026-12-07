@@ -69,7 +69,10 @@ function copyPrimerCheckout() {
       fs.cpSync(path.join(source, 'dist/chunks'), path.join(target, 'chunks'), {
         recursive: true,
       });
-      fs.cpSync(path.join(source, 'LICENSE.md'), path.join(target, 'LICENSE.md'));
+      fs.cpSync(
+        path.join(source, 'LICENSE.md'),
+        path.join(target, 'LICENSE.md')
+      );
     },
   };
 }
