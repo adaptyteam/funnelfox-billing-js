@@ -42,6 +42,10 @@ Under the hood, on a `checkout` session:
 - **Failures.** Primer Checkout gives the browser only a generic failure. The SDK reads the decline from
   `/v1/checkout/order_status`, so `onPaymentFail` errors keep `declineCode` and `declineCodeSource`.
 - **Cancel.** A closed wallet sheet is reported as a cancel (`onPaymentCancel`, `purchase-cancelled`), as before.
+- **Custom `cardSelectors`.** The SDK validates the cardholder name and postal code itself, and only the fields
+  you point it to. When the payment needs one of them (the name when `card.cardholderName.required`, the postal code
+  when Billing asks for it for the shopper's country) and `cardSelectors` has no field for it, the payment does not
+  start and `onError` / `onPaymentFail` get a `ConfigurationError` naming the field. Add the field to your markup.
 
 ## Visible differences
 

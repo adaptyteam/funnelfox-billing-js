@@ -240,3 +240,109 @@ test('structural card selectors resolve before the loader is added to the contai
 
   await checkout.destroy();
 });
+
+async function openCheckoutRequiring(
+  session: Record<string, unknown>,
+  callbacks: { onError: jest.Mock },
+  card?: { cardholderName: { required: boolean } }
+) {
+  const externalId = `user-${Math.random()}`;
+  respondWithSession({
+    client_token: `token-${externalId}`,
+    order_id: `order-${externalId}`,
+    primer_sdk: 'checkout',
+    ...session,
+  });
+  const creating = createCheckout({
+    priceId: 'price-1',
+    customer: { externalId, email: 'a@b.test' },
+    container: '#checkout',
+    ...selectors,
+    ...(card ? { card } : {}),
+    ...callbacks,
+  });
+  while (!document.querySelector('primer-checkout')) {
+    await flush();
+  }
+  const primerCheckout = document.querySelector('primer-checkout')!;
+  primerCheckout.dispatchEvent(
+    new CustomEvent('primer:ready', {
+      detail: { refreshSession: jest.fn(), setCardholderName: jest.fn() },
+      bubbles: true,
+    })
+  );
+  primerCheckout.dispatchEvent(
+    new CustomEvent('primer:methods-update', {
+      detail: [{ type: 'PAYMENT_CARD' }, { type: 'PAYPAL' }],
+      bubbles: true,
+    })
+  );
+  return { checkout: await creating, primerCheckout };
+}
+
+/** What Primer does on the integrator's pay button: payment start, and a failure event once the start is aborted. */
+async function payWithPrimer(primerCheckout: Element) {
+  const continuePaymentCreation = jest.fn();
+  const abortPaymentCreation = jest.fn();
+  primerCheckout.dispatchEvent(
+    new CustomEvent('primer:payment-start', {
+      detail: {
+        paymentMethodType: 'PAYMENT_CARD',
+        continuePaymentCreation,
+        abortPaymentCreation,
+      },
+      cancelable: true,
+      bubbles: true,
+    })
+  );
+  await flush();
+  primerCheckout.dispatchEvent(
+    new CustomEvent('primer:payment-failure', {
+      detail: { paymentMethodType: 'PAYMENT_CARD' },
+      bubbles: true,
+    })
+  );
+  await flush();
+  await flush();
+  return { continuePaymentCreation, abortPaymentCreation };
+}
+
+test('a postal code the payment requires but the markup has no field for is reported to the integrator once', async () => {
+  const onError = jest.fn();
+  const { checkout, primerCheckout } = await openCheckoutRequiring(
+    { show_postal_code_field: true, detected_country_code: 'US' },
+    { onError }
+  );
+
+  const start = await payWithPrimer(primerCheckout);
+
+  expect(start.abortPaymentCreation).toHaveBeenCalled();
+  expect(start.continuePaymentCreation).not.toHaveBeenCalled();
+  const errors = onError.mock.calls.map(([error]) => error).filter(Boolean);
+  expect(errors).toHaveLength(1);
+  expect(errors[0].name).toBe('ConfigurationError');
+  expect(errors[0].message).toBe(
+    'This payment requires postalCode, but cardSelectors has no field for it'
+  );
+
+  await checkout.destroy();
+});
+
+test('a required cardholder name without a field in the markup is reported to the integrator', async () => {
+  const onError = jest.fn();
+  const { checkout, primerCheckout } = await openCheckoutRequiring(
+    {},
+    { onError },
+    { cardholderName: { required: true } }
+  );
+
+  const start = await payWithPrimer(primerCheckout);
+
+  expect(start.abortPaymentCreation).toHaveBeenCalled();
+  const errors = onError.mock.calls.map(([error]) => error).filter(Boolean);
+  expect(errors.map(error => error.message)).toEqual([
+    'This payment requires cardholderName, but cardSelectors has no field for it',
+  ]);
+
+  await checkout.destroy();
+});

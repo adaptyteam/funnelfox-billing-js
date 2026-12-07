@@ -9,6 +9,7 @@ import type {
   CardInputSelectors,
   CheckoutRenderOptions,
 } from './types';
+import { ConfigurationError } from './errors';
 import { isValidEmail } from './utils/validation';
 
 const TOKENS_STYLE_ID = 'ff-primer-card-tokens';
@@ -88,8 +89,11 @@ export function ensureTokens() {
 
 export interface PrimerCardForm {
   submit(): Promise<void>;
-  /** Validates the skin's own fields, showing their errors. */
-  ownFieldsValid(): boolean;
+  /**
+   * Validates the skin's own fields, showing their errors. A `ConfigurationError` means the markup has no field for
+   * something this payment requires, so the customer cannot fix it.
+   */
+  ownFieldsValid(): boolean | ConfigurationError;
   setDisabled(disabled: boolean): void;
   destroy(): void;
 }
@@ -249,6 +253,19 @@ export function renderPrimerCardForm(
     dispatchError('postalCode', getPostalCodeError());
   };
 
+  const getMissingFieldsError = () => {
+    const missing = [
+      options.isCardholderNameRequired?.() &&
+        !elements.cardholderName &&
+        'cardholderName',
+      options.isPostalCodeRequired?.() && !elements.postalCode && 'postalCode',
+    ].filter(Boolean);
+    return missing.length
+      ? new ConfigurationError(
+          `This payment requires ${missing.join(' and ')}, but cardSelectors has no field for it`
+        )
+      : null;
+  };
   const validateOwnFields = () => {
     const cardholderError = getCardholderError();
     const emailError = getEmailError();
@@ -297,7 +314,7 @@ export function renderPrimerCardForm(
 
   return {
     submit,
-    ownFieldsValid: validateOwnFields,
+    ownFieldsValid: () => getMissingFieldsError() ?? validateOwnFields(),
     setDisabled: (disabled: boolean) => {
       form.toggleAttribute('disabled', disabled);
       for (const field of ownFields) {

@@ -31,7 +31,7 @@ import {
   PENDING_ORDER_POLL_ATTEMPTS,
   PENDING_ORDER_POLL_INTERVAL_MS,
 } from './constants';
-import { CheckoutError } from './errors';
+import { CheckoutError, ConfigurationError } from './errors';
 import {
   type CheckoutConfigWithCallbacks,
   type PaymentResult,
@@ -416,6 +416,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           }
         }
         this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(failure));
+        // The integration has to change its markup, so it hears about this like any other setup error.
+        if (failure instanceof ConfigurationError) {
+          this.emit(EVENTS.ERROR, failure);
+        }
         finish();
       },
       onCancel: () => {
