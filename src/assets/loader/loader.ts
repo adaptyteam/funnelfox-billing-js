@@ -18,7 +18,7 @@ export const renderLoader = (
     return;
   }
   if (keepContent) {
-    loaderContainer.insertAdjacentHTML('afterbegin', loaderConfig.html);
+    loaderContainer.insertAdjacentHTML('afterbegin', loaderConfig.html.trim());
   } else {
     loaderContainer.innerHTML = loaderConfig.html;
   }

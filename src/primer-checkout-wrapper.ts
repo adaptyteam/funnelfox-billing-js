@@ -73,7 +73,12 @@ class SharedCheckout {
     PaymentMethod,
     PrimerCheckoutHooks
   >();
-  private readonly gatesByMethod = new Map<PaymentMethod, () => boolean>();
+  private readonly gatesByMethod = new Map<
+    PaymentMethod,
+    () => boolean | Error
+  >();
+  /** A payment stopped with an error already reported: Primer's failure event that follows says nothing new. */
+  private reportedAbort?: PaymentMethod;
   private attempt?: PaymentAttempt;
 
   constructor(
@@ -137,7 +142,7 @@ class SharedCheckout {
   register(
     method: PaymentMethod,
     hooks: PrimerCheckoutHooks,
-    canStart?: () => boolean
+    canStart?: () => boolean | Error
   ) {
     this.hooksByMethod.set(method, hooks);
     if (canStart) {
@@ -192,6 +197,10 @@ class SharedCheckout {
       this.endAttempt();
       return attempt;
     }
+    if (type && type === this.reportedAbort) {
+      this.reportedAbort = undefined;
+      return undefined;
+    }
     const hooks = type ? this.hooksByMethod.get(type) : undefined;
     return hooks ? { hooks } : undefined;
   }
@@ -207,11 +216,15 @@ class SharedCheckout {
       detail.abortPaymentCreation();
       return;
     }
-    if (
-      this.gatesByMethod.get(detail.paymentMethodType as PaymentMethod)?.() ===
-      false
-    ) {
+    const gate =
+      this.gatesByMethod.get(detail.paymentMethodType as PaymentMethod)?.() ??
+      true;
+    if (gate !== true) {
       detail.abortPaymentCreation();
+      if (gate instanceof Error) {
+        this.reportedAbort = detail.paymentMethodType as PaymentMethod;
+        void hooks.onFailure(gate);
+      }
       return;
     }
     const attempt: PaymentAttempt = {
