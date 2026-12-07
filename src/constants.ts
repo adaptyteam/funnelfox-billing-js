@@ -67,6 +67,8 @@ export const API_ENDPOINTS = {
 
 export const ORDER_STATUS_POLL_INTERVAL_MS = 2000;
 export const ORDER_STATUS_POLL_ATTEMPTS = 15;
+export const PENDING_ORDER_POLL_INTERVAL_MS = 10000;
+export const PENDING_ORDER_POLL_ATTEMPTS = 90;
 
 // Primer Checkout ships as an ESM package only. Loaded at runtime, so its ~200 KB gzip never lands in our bundle
 // and the legacy flow does not pay for it.
