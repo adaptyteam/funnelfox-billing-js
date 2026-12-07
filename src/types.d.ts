@@ -214,7 +214,8 @@ export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
   /**
    * The payment went through on Primer but Billing has not confirmed the order yet. It can still succeed or fail:
    * `onSuccess` or `onPaymentFail` follows once it settles. Until then the checkout keeps its loader and takes no
-   * new payment.
+   * new payment. The SDK watches the order for 15 minutes; after that it stays pending until `checkOrderStatus`
+   * finds it settled.
    */
   onPending?: (info: PaymentPendingInfo) => void;
   onError?: (error: Error) => void;
@@ -226,6 +227,8 @@ export interface CreateCheckoutOptions extends CheckoutConfigWithCallbacks {
   orgId: string;
   apiConfig?: APIConfig;
 }
+
+export type OrderCheckResult = 'succeeded' | 'failed' | 'processing';
 
 export interface PaymentPendingInfo {
   orderId: string;
@@ -296,6 +299,11 @@ export interface CheckoutInstance {
   isInState(state: CheckoutState): boolean;
   isReady(): boolean;
   isProcessing(): boolean;
+  /**
+   * Asks Billing once more about a payment reported through `onPending`. A settled order goes to `onSuccess` or
+   * the failure callback as usual; `'processing'` means it is still pending. Throws when no payment is pending.
+   */
+  checkOrderStatus(): Promise<OrderCheckResult>;
 
   on(eventName: 'success', handler: (result: PaymentResult) => void): this;
   on(eventName: 'error', handler: (error: Error) => void): this;
@@ -959,6 +967,8 @@ export interface InitializedPaymentMethod extends PaymentMethodInterface {
     clientMetadata?: MetadataType,
     displayLocale?: DisplayLocaleOptions
   ) => Promise<void>;
+  /** See `checkOrderStatus` on `CheckoutInstance`. */
+  checkOrderStatus: () => Promise<OrderCheckResult>;
 }
 
 export interface PrimerWrapperInterface {
