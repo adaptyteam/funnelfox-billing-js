@@ -34,6 +34,7 @@ import {
 import { CheckoutError } from './errors';
 import {
   type CheckoutConfigWithCallbacks,
+  type PaymentPendingInfo,
   type PaymentResult,
   type CheckoutState,
   type BillingCardOptions,
@@ -87,6 +88,7 @@ interface CheckoutEventMap {
   [EVENTS.PURCHASE_FAILURE]: Error | unknown | undefined;
   [EVENTS.PURCHASE_COMPLETED]: void;
   [EVENTS.PURCHASE_CANCELLED]: void;
+  [EVENTS.PURCHASE_PENDING]: PaymentPendingInfo;
   [EVENTS.METHODS_AVAILABLE]: [PaymentMethod[]];
   [EVENTS.TAX_CHANGE]: TaxInfo;
   [EVENTS.TAX_PENDING]: void;
@@ -116,6 +118,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   checkoutConfig: CheckoutConfigWithCallbacks;
   callbacks: {
     onSuccess?: (result: PaymentResult) => void;
+    onPending?: (info: PaymentPendingInfo) => void;
     onError?: (error: Error) => void;
     onStatusChange?: (
       newState: CheckoutState,
@@ -168,12 +171,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
     this.callbacks = {
       onSuccess: this.checkoutConfig.onSuccess,
+      onPending: this.checkoutConfig.onPending,
       onError: this.checkoutConfig.onError,
       onStatusChange: this.checkoutConfig.onStatusChange,
       onDestroy: this.checkoutConfig.onDestroy,
     };
 
     delete this.checkoutConfig?.onSuccess;
+    delete this.checkoutConfig?.onPending;
     delete this.checkoutConfig?.onError;
     delete this.checkoutConfig?.onStatusChange;
     delete this.checkoutConfig?.onDestroy;
@@ -199,6 +204,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   _setupCallbackBridges() {
     if (this.callbacks.onSuccess) {
       this.on(EVENTS.SUCCESS, this.callbacks.onSuccess);
+    }
+    if (this.callbacks.onPending) {
+      this.on(EVENTS.PURCHASE_PENDING, this.callbacks.onPending);
     }
     if (this.callbacks.onError) {
       this.on(EVENTS.ERROR, this.callbacks.onError);
@@ -396,9 +404,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   /**
    * Primer reports success once the processor accepts the payment, but the purchase is ours only when Billing
-   * confirms it. An order Billing has not settled in time is reported as `processing`: it can still go through, so
-   * the host must not take a second payment for it. The checkout stays locked and keeps watching the order, then
-   * reports how it settled.
+   * confirms it. An order Billing has not settled in time is reported as pending, never as success: it can still go
+   * through, so the checkout stays locked behind the loader and keeps watching the order until it settles.
    */
   private async settleOrder(finish: () => void): Promise<void> {
     let status: OrderSettlement;
@@ -414,16 +421,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (this.isDestroyed) {
       return;
     }
-    this.onLoaderChangeWithRace(false);
     if (status === 'succeeded') {
+      this.onLoaderChangeWithRace(false);
       this.completeOrder();
       return;
     }
     this.isOrderPending = true;
-    this.emit(EVENTS.SUCCESS, {
-      orderId: this.orderId as string,
-      status: 'processing',
-    });
+    this.emit(EVENTS.PURCHASE_PENDING, { orderId: this.orderId as string });
     try {
       status = await this.waitForOrder(
         PENDING_ORDER_POLL_ATTEMPTS,
@@ -433,9 +437,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.reportOrderFailure(error, finish);
       return;
     }
-    if (!this.isDestroyed && status === 'succeeded') {
-      this.completeOrder();
+    if (this.isDestroyed) {
+      return;
     }
+    this.onLoaderChangeWithRace(false);
+    if (status === 'succeeded') {
+      this.completeOrder();
+      return;
+    }
+    // The order can still settle, so the checkout stays locked against a second payment.
+    this.emit(
+      EVENTS.PURCHASE_FAILURE,
+      new CheckoutError('Payment is still processing. Please check back later.')
+    );
   }
 
   private completeOrder() {
@@ -1390,6 +1404,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     }
     if (callbacks.onPaymentSuccess) {
       this.on(EVENTS.SUCCESS, callbacks.onPaymentSuccess);
+    }
+    if (callbacks.onPaymentPending) {
+      this.on(EVENTS.PURCHASE_PENDING, callbacks.onPaymentPending);
     }
     if (callbacks.onPaymentFail) {
       this.on(EVENTS.PURCHASE_FAILURE, callbacks.onPaymentFail);
