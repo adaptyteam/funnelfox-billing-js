@@ -647,6 +647,30 @@ test('a method destroyed mid-payment before its replacement mounts still finishe
   expect(onSecondSuccess).not.toHaveBeenCalled();
 });
 
+test('a payment that fails after its method was destroyed does not look up an order the instance no longer has', async () => {
+  const { method, checkout: paying } = await renderCard();
+  await pay(paying);
+  await method.destroy?.();
+  rendered.splice(rendered.indexOf(method), 1);
+  const lookupsBefore = requests.filter(
+    r => r.endpoint === '/v1/checkout/order_status'
+  ).length;
+
+  dispatch(
+    'primer:payment-failure',
+    { paymentMethodType: 'PAYMENT_CARD' },
+    false,
+    paying
+  );
+  await flush();
+  await flush();
+
+  expect(
+    requests.filter(r => r.endpoint === '/v1/checkout/order_status')
+  ).toHaveLength(lookupsBefore);
+  expect(paying.isConnected).toBe(false);
+});
+
 test('a method re-rendered after approval still reports the outcome to the instance that paid', async () => {
   const onFirstSuccess = jest.fn();
   await renderCard({
