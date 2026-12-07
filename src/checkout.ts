@@ -406,6 +406,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         );
       },
       onFailure: async approvalError => {
+        if (this.isDestroyed) {
+          return;
+        }
         let failure = approvalError;
         if (!failure) {
           try {
