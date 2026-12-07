@@ -182,7 +182,7 @@ When using the default skin, the container element must have the following CSS p
 - `options.theme` (object, optional) - `{ accentColor, mode: 'light' | 'dark', borderRadius, showAmount }` for the non-classic templates. Ignored by `'classic'`
 - `options.onInitialized` (function, optional) - Initialized callback
 - `options.onSuccess` (function, optional) - Success callback
-- `options.onPending` (function, optional) - Called with `{ orderId }` when the payment went through on Primer Checkout but Billing has not confirmed the order yet; `onSuccess` or a failure follows once it settles
+- `options.onPending` (function, optional) - Called with `{ orderId }` when the payment went through on Primer Checkout but Billing has not confirmed the order yet; `onSuccess` or a failure follows once it settles. If it is still not settled after 15 minutes it stays pending: `checkout.checkOrderStatus()` (also on the object `initMethod` returns) asks Billing again and resolves to `'succeeded'`, `'failed'` or `'processing'`
 - `options.onError` (function, optional) - Error callback
 - `options.onStatusChange` (function, optional) - State change callback
 
