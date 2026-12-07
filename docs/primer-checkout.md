@@ -39,8 +39,16 @@ Under the hood, on a `checkout` session:
   hidden `<primer-checkout>` to `document.body` per client session, and every payment method renders inside a
   `<primer-provider>` in the container you passed. Several `initMethod` calls for the same session share it.
 - **Payment.** The SDK sends Primer's approval request to `/v1/checkout/approve_payment`; Primer then creates the
-  payment and runs 3DS itself. On success the SDK syncs the order through `/v1/checkout/order_status` before it
-  reports success, so the purchase already exists when your callback runs.
+  payment and runs 3DS itself. On success the SDK syncs the order through `/v1/checkout/order_status` and reports
+  success only once Billing confirms the order as succeeded, so the purchase already exists when your callback runs.
+  While Billing still reports the order as processing, the SDK asks again for up to 30 seconds. If the order is
+  still not settled, the SDK does not call `onPaymentSuccess`: it calls `onPaymentPending` (`onPending` in
+  `createCheckout`) with `{ orderId }`, keeps the loader on and refuses a new payment attempt, because the payment
+  can still go through. It keeps checking the order every 10 seconds for up to 15 minutes; when the order settles,
+  `onPaymentSuccess` gets `status: 'succeeded'` or `onPaymentFail` gets the decline, exactly once. A host that does
+  not listen to the pending callback just sees a longer loader. If the order is still not settled after 15 minutes,
+  `onPaymentFail` gets "Payment is still processing" and the checkout stays locked. The legacy flow is unchanged and
+  still reports a failure after 30 seconds.
 - **Failures.** Primer Checkout gives the browser only a generic failure. The SDK reads the decline from
   `/v1/checkout/order_status`, so `onPaymentFail` errors keep `declineCode` and `declineCodeSource`.
 - **Cancel.** A closed wallet sheet is reported as a cancel (`onPaymentCancel`, `purchase-cancelled`), as before.

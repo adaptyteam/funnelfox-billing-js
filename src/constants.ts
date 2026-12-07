@@ -47,6 +47,7 @@ export const EVENTS = {
   PURCHASE_FAILURE: 'purchase-failure',
   PURCHASE_COMPLETED: 'purchase-completed',
   PURCHASE_CANCELLED: 'purchase-cancelled',
+  PURCHASE_PENDING: 'purchase-pending',
   METHODS_AVAILABLE: 'methods-available',
   TAX_CHANGE: 'tax-change',
   TAX_PENDING: 'tax-pending',
@@ -64,6 +65,11 @@ export const API_ENDPOINTS = {
   APPROVE_PAYMENT: '/v1/checkout/approve_payment',
   ORDER_STATUS: '/v1/checkout/order_status',
 } as const;
+
+export const ORDER_STATUS_POLL_INTERVAL_MS = 2000;
+export const ORDER_STATUS_POLL_ATTEMPTS = 15;
+export const PENDING_ORDER_POLL_INTERVAL_MS = 10000;
+export const PENDING_ORDER_POLL_ATTEMPTS = 90;
 
 export const APPROVE_PAYMENT_TIMEOUT_MS = 60000;
 

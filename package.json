@@ -41,7 +41,8 @@
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "validate": "npm run lint && npm run format:check && npm run typecheck && npm run test",
-    "prepublishOnly": "npm run validate && npm run build"
+    "check:umd": "node scripts/check-umd-assets.js",
+    "prepublishOnly": "npm run validate && npm run build && npm run check:umd"
   },
   "keywords": [
     "payments",

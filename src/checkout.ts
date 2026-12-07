@@ -7,7 +7,6 @@ import PrimerWrapper from './primer-wrapper';
 import PrimerCheckoutWrapper, {
   type PrimerCheckoutHooks,
 } from './primer-checkout-wrapper';
-import { CheckoutError } from './errors';
 import { isValidEmail, requireString } from './utils/validation';
 import {
   generateId,
@@ -27,9 +26,15 @@ import {
   DEFAULT_PAYMENT_METHOD_ORDER,
   DEFAULTS,
   EVENTS,
+  ORDER_STATUS_POLL_ATTEMPTS,
+  ORDER_STATUS_POLL_INTERVAL_MS,
+  PENDING_ORDER_POLL_ATTEMPTS,
+  PENDING_ORDER_POLL_INTERVAL_MS,
 } from './constants';
+import { CheckoutError } from './errors';
 import {
   type CheckoutConfigWithCallbacks,
+  type PaymentPendingInfo,
   type PaymentResult,
   type CheckoutState,
   type BillingCardOptions,
@@ -83,6 +88,7 @@ interface CheckoutEventMap {
   [EVENTS.PURCHASE_FAILURE]: Error | unknown | undefined;
   [EVENTS.PURCHASE_COMPLETED]: void;
   [EVENTS.PURCHASE_CANCELLED]: void;
+  [EVENTS.PURCHASE_PENDING]: PaymentPendingInfo;
   [EVENTS.METHODS_AVAILABLE]: [PaymentMethod[]];
   [EVENTS.TAX_CHANGE]: TaxInfo;
   [EVENTS.TAX_PENDING]: void;
@@ -102,6 +108,8 @@ export interface CheckoutGroup {
   release(checkout: CheckoutInstance): void;
 }
 
+type OrderSettlement = 'succeeded' | 'processing';
+
 class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   id: string;
   orgId: string;
@@ -110,6 +118,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   checkoutConfig: CheckoutConfigWithCallbacks;
   callbacks: {
     onSuccess?: (result: PaymentResult) => void;
+    onPending?: (info: PaymentPendingInfo) => void;
     onError?: (error: Error) => void;
     onStatusChange?: (
       newState: CheckoutState,
@@ -122,6 +131,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   clientToken: string | null;
   primerWrapper: PrimerWrapper | PrimerCheckoutWrapper;
   isDestroyed: boolean;
+  private isOrderPending = false;
   apiClient: APIClient;
   private counter: number = 0;
   private cachedSessionResponse: CachedClientSessionResponse | null = null;
@@ -130,6 +140,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   cardCountryCode?: string;
   cardPostalCode?: string;
   private taxRecalcDebounce?: ReturnType<typeof setTimeout>;
+  // A wallet sheet shows the amount from the moment it opens, while the checkout is in processing only once the
+  // shopper approves it.
+  private isPaymentAttemptOpen = false;
   private taxRecalcSeq = 0;
   private lastTaxInfo?: TaxInfo;
   private activePaymentMethodType?: PaymentMethod;
@@ -161,12 +174,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
     this.callbacks = {
       onSuccess: this.checkoutConfig.onSuccess,
+      onPending: this.checkoutConfig.onPending,
       onError: this.checkoutConfig.onError,
       onStatusChange: this.checkoutConfig.onStatusChange,
       onDestroy: this.checkoutConfig.onDestroy,
     };
 
     delete this.checkoutConfig?.onSuccess;
+    delete this.checkoutConfig?.onPending;
     delete this.checkoutConfig?.onError;
     delete this.checkoutConfig?.onStatusChange;
     delete this.checkoutConfig?.onDestroy;
@@ -192,6 +207,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   _setupCallbackBridges() {
     if (this.callbacks.onSuccess) {
       this.on(EVENTS.SUCCESS, this.callbacks.onSuccess);
+    }
+    if (this.callbacks.onPending) {
+      this.on(EVENTS.PURCHASE_PENDING, this.callbacks.onPending);
     }
     if (this.callbacks.onError) {
       this.on(EVENTS.ERROR, this.callbacks.onError);
@@ -327,11 +345,27 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
     };
     const finish = () => {
+      this.isPaymentAttemptOpen = false;
+      if (this.isDestroyed) {
+        return;
+      }
       releaseLoader();
       this._setState('ready');
     };
+    // Destroying this instance clears its order, while Primer still asks it to approve the payment it started.
+    let attemptOrder: { orderId: string; clientToken: string } | undefined;
     return {
       beforePayment: async method => {
+        if (this.isOrderPending) {
+          throw new CheckoutError(
+            'The previous payment is still processing. Please check back later.'
+          );
+        }
+        attemptOrder = {
+          orderId: this.orderId as string,
+          clientToken: this.clientToken as string,
+        };
+        this.isPaymentAttemptOpen = true;
         this.activePaymentMethodType = method;
         this.emit(EVENTS.ERROR, undefined);
         this.emit(EVENTS.START_PURCHASE, method, { orderId: this.orderId });
@@ -349,9 +383,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           this.cachedSessionResponse?.airwallexDeviceId,
         ]);
         const response = await this.apiClient.approvePayment({
-          orderId: this.orderId as string,
+          orderId: attemptOrder?.orderId ?? (this.orderId as string),
           paymentAttemptId,
-          clientToken: this.clientToken as string,
+          clientToken:
+            attemptOrder?.clientToken ?? (this.clientToken as string),
           email: this.getPaymentEmailAddress(),
           countryCode: this.getPaymentCountryCode(),
           postalCode: this.getPaymentPostalCode(),
@@ -364,19 +399,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.apiClient.processPaymentResponse(response);
       },
       onSuccess: () => {
-        // The payment succeeded at Primer either way; a failed sync only leaves the order to the webhook.
-        void this.syncOrderStatus()
-          .catch(() => undefined)
-          .then(() => {
-            this._setState('completed');
-            this.emit(EVENTS.SUCCESS, {
-              orderId: this.orderId as string,
-              status: 'succeeded',
-            });
-            releaseLoader();
-          });
+        void this.settleOrder(finish, releaseLoader);
       },
       onFailure: async approvalError => {
+        if (this.isDestroyed) {
+          return;
+        }
+        // A payment refused while an order is pending must not unlock the checkout for another attempt.
+        if (this.isOrderPending) {
+          if (approvalError) {
+            this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(approvalError));
+          }
+          return;
+        }
         let failure = approvalError;
         if (!failure) {
           try {
@@ -399,6 +434,108 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   /** Syncs the order from Primer, so the purchase exists before the host reacts and does not wait for the webhook. */
   private syncOrderStatus() {
     return this.apiClient.orderStatus({ orderId: this.orderId as string });
+  }
+
+  /**
+   * Primer reports success once the processor accepts the payment, but the purchase is ours only when Billing
+   * confirms it. An order Billing has not settled in time is reported as pending, never as success: it can still go
+   * through, so the checkout stays locked behind the loader and keeps watching the order until it settles.
+   */
+  private async settleOrder(
+    finish: () => void,
+    releaseLoader: () => void
+  ): Promise<void> {
+    let status: OrderSettlement;
+    try {
+      status = await this.waitForOrder(
+        ORDER_STATUS_POLL_ATTEMPTS,
+        ORDER_STATUS_POLL_INTERVAL_MS
+      );
+    } catch (error) {
+      this.reportOrderFailure(error, finish);
+      return;
+    }
+    if (this.isDestroyed) {
+      this.isPaymentAttemptOpen = false;
+      return;
+    }
+    if (status === 'succeeded') {
+      this.completeOrder();
+      releaseLoader();
+      return;
+    }
+    this.isOrderPending = true;
+    this.emit(EVENTS.PURCHASE_PENDING, { orderId: this.orderId as string });
+    try {
+      status = await this.waitForOrder(
+        PENDING_ORDER_POLL_ATTEMPTS,
+        PENDING_ORDER_POLL_INTERVAL_MS
+      );
+    } catch (error) {
+      this.reportOrderFailure(error, finish);
+      return;
+    }
+    if (this.isDestroyed) {
+      return;
+    }
+    if (status === 'succeeded') {
+      this.completeOrder();
+      releaseLoader();
+      return;
+    }
+    releaseLoader();
+    // The order can still settle, so the checkout stays locked against a second payment.
+    this.emit(
+      EVENTS.PURCHASE_FAILURE,
+      new CheckoutError('Payment is still processing. Please check back later.')
+    );
+  }
+
+  private completeOrder() {
+    this.isOrderPending = false;
+    this.isPaymentAttemptOpen = false;
+    this._setState('completed');
+    this.emit(EVENTS.SUCCESS, {
+      orderId: this.orderId as string,
+      status: 'succeeded',
+    });
+  }
+
+  private reportOrderFailure(error: unknown, finish: () => void) {
+    this.isOrderPending = false;
+    if (this.isDestroyed) {
+      return;
+    }
+    this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
+    finish();
+  }
+
+  /** Polls the order; a failed or cancelled order throws its decline. */
+  private async waitForOrder(
+    attempts: number,
+    intervalMs: number
+  ): Promise<OrderSettlement> {
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      if (attempt > 1) {
+        await new Promise(resolve => setTimeout(resolve, intervalMs));
+      }
+      if (this.isDestroyed) {
+        return 'processing';
+      }
+      let response;
+      try {
+        response = await this.syncOrderStatus();
+      } catch {
+        continue;
+      }
+      if (
+        response.status === 'success' &&
+        this.apiClient.processPaymentResponse(response).type === 'success'
+      ) {
+        return 'succeeded';
+      }
+    }
+    return 'processing';
   }
 
   private applySessionCardFieldConfig(
@@ -1059,7 +1196,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   ) {
     this._ensureNotDestroyed();
     requireString(newPriceId, 'priceId');
-    if (this.state === 'processing') {
+    if (this.isPriceLocked()) {
       throw new CheckoutError(
         'Cannot update price while payment is processing'
       );
@@ -1158,6 +1295,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   isReady(): boolean {
     return this.state === 'ready' && !this.isDestroyed;
+  }
+
+  /** The amount is fixed from the payment start until its outcome. */
+  isPriceLocked(): boolean {
+    return this.state === 'processing' || this.isPaymentAttemptOpen;
   }
 
   isProcessing(): boolean {
@@ -1312,6 +1454,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     }
     if (callbacks.onPaymentSuccess) {
       this.on(EVENTS.SUCCESS, callbacks.onPaymentSuccess);
+    }
+    if (callbacks.onPaymentPending) {
+      this.on(EVENTS.PURCHASE_PENDING, callbacks.onPaymentPending);
     }
     if (callbacks.onPaymentFail) {
       this.on(EVENTS.PURCHASE_FAILURE, callbacks.onPaymentFail);
