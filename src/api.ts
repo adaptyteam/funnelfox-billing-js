@@ -718,6 +718,7 @@ export async function initMethod(
       onRenderError: options.onRenderError,
       onLoaderChange: options.onLoaderChange,
       onPaymentSuccess: options.onPaymentSuccess,
+      onPaymentPending: options.onPaymentPending,
       onPaymentFail: options.onPaymentFail,
       onPaymentCancel: options.onPaymentCancel,
       onErrorMessageChange: options.onErrorMessageChange,
