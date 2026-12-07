@@ -122,6 +122,27 @@ export interface PrimerCheckoutConfig extends Pick<
   cardSelectors?: CardInputSelectors;
   paymentButtonSelectors?: PaymentButtonSelectors;
 }
+/**
+ * Layout of the built-in checkout UI (used when no cardSelectors/paymentButtonSelectors are given).
+ * - 'classic' (default): the original accordion of radio cards, unchanged.
+ * - 'express': wallet buttons on top, "or pay with card", card form always open.
+ * - 'wallet-first': like 'express', but the card form is collapsed behind a "Pay with card" toggle.
+ * - 'tiles': payment methods as a row of tiles; the selected method's form or button shows below.
+ */
+export type CheckoutTemplate = 'classic' | 'express' | 'wallet-first' | 'tiles';
+
+/** Visual tokens for the 'express', 'wallet-first' and 'tiles' templates. Ignored by 'classic'. */
+export interface CheckoutTheme {
+  /** Primary color: pay button, selected tile, focus ring. Hex (#rgb or #rrggbb); anything else falls back to the default accent with a warning. */
+  accentColor?: string;
+  /** Light or dark surfaces. Default 'light'. */
+  mode?: 'light' | 'dark';
+  /** Corner radius in px for fields, tiles and buttons. Default 12. */
+  borderRadius?: number;
+  /** Show the amount due today on the pay button ("Pay $9.99") instead of "Continue". Default false. */
+  showAmount?: boolean;
+}
+
 export interface CheckoutConfig
   extends PrimerCheckoutConfig, DisplayLocaleOptions {
   customer: Customer;
@@ -130,6 +151,10 @@ export interface CheckoutConfig
   clientMetadata?: MetadataType;
   sessionScope?: string;
   paymentMethodOrder?: PaymentMethod[];
+  /** Built-in checkout layout. Omit (or 'classic') to keep the original default skin. */
+  template?: CheckoutTemplate;
+  /** Theme tokens for non-classic templates. */
+  theme?: CheckoutTheme;
   // When true, recalculates tax live as the buyer edits the country/postal code in the card form,
   // updating the provider client session amount and reporting the new total via onTaxChange.
   enableTax?: boolean;
@@ -210,6 +235,8 @@ export interface CheckoutRenderOptions {
   onMethodRender?: (method: PaymentMethod) => void;
   onMethodRenderError?: (method: PaymentMethod) => void;
   onMethodsAvailable?: (methods: PaymentMethod[]) => void;
+  /** Style for Primer hosted card inputs. Defaults to the classic input style. */
+  cardInputStyle?: CheckoutStyle;
 }
 
 export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
@@ -863,6 +890,8 @@ export interface CreateClientSessionResponse {
     tax_inclusive_amount?: number;
     tax_behavior?: TaxBehavior;
     tax_breakdown?: TaxBreakdownEntryResponse[];
+    /** Minor units; price charged today before any tax recalculation. */
+    amount?: number;
     amount_total?: number;
     currency?: string;
     tax_calculation_id?: string;

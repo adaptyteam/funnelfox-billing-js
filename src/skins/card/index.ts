@@ -31,6 +31,12 @@ class CardSkin implements Skin {
     this.containerEl.style.display = 'none';
   }
 
+  // A template checkout renames ids to keep them unique on the page and keeps the original in
+  // data-ff-id (skins/templates/scope-ids.ts); the classic skin keeps its ids as they are.
+  private field<T extends HTMLElement = HTMLElement>(id: string): T | null {
+    return this.containerEl.querySelector<T>(`#${id}, [data-ff-id="${id}"]`);
+  }
+
   private normalizeCountryCode(
     countryCode?: string | null
   ): string | undefined {
@@ -39,9 +45,7 @@ class CardSkin implements Skin {
   }
 
   private getSelectedCountryCode(): string | undefined {
-    const selector = this.containerEl.querySelector<HTMLSelectElement>(
-      '#countrySelectorInput'
-    );
+    const selector = this.field<HTMLSelectElement>('countrySelectorInput');
 
     return (
       this.normalizeCountryCode(selector?.value) ||
@@ -82,16 +86,14 @@ class CardSkin implements Skin {
   }
 
   private setFieldVisibility(inputId: string, isVisible: boolean) {
-    const field = this.containerEl.querySelector<HTMLElement>(`#${inputId}`);
+    const field = this.field(inputId);
     if (field?.parentElement) {
       field.parentElement.style.display = isVisible ? '' : 'none';
     }
   }
 
   private setContainerVisibility(containerId: string, isVisible: boolean) {
-    const container = this.containerEl.querySelector<HTMLElement>(
-      `#${containerId}`
-    );
+    const container = this.field(containerId);
     if (container) {
       container.style.display = isVisible ? '' : 'none';
     }
@@ -141,39 +143,33 @@ class CardSkin implements Skin {
       this.isPostalCodeVisible(countryCode)
     );
 
-    const postalCodeInput =
-      this.containerEl.querySelector<HTMLInputElement>('#postalCodeInput');
+    const postalCodeInput = this.field<HTMLInputElement>('postalCodeInput');
     if (!this.isPostalCodeVisible(countryCode) && postalCodeInput) {
       postalCodeInput.value = '';
     }
   }
 
   wireCardInputs() {
-    const cardNumber =
-      this.containerEl.querySelector<HTMLElement>('#cardNumberInput');
-    const expiryDate =
-      this.containerEl.querySelector<HTMLElement>('#expiryInput');
-    const cvv = this.containerEl.querySelector<HTMLElement>('#cvvInput');
-    const cardholderName =
-      this.containerEl.querySelector<HTMLInputElement>('#cardHolderInput');
+    const cardNumber = this.field<HTMLElement>('cardNumberInput');
+    const expiryDate = this.field<HTMLElement>('expiryInput');
+    const cvv = this.field<HTMLElement>('cvvInput');
+    const cardholderName = this.field<HTMLInputElement>('cardHolderInput');
     const hasEmailInput = !!this.checkoutConfig?.card?.emailAddress?.visible;
     let emailAddress: HTMLInputElement | undefined = undefined;
     if (hasEmailInput) {
-      emailAddress =
-        this.containerEl.querySelector<HTMLInputElement>('#emailAddressInput');
+      emailAddress = this.field<HTMLInputElement>('emailAddressInput');
       if (emailAddress) {
         emailAddress.value = this.checkoutConfig.customer.email || '';
       }
     } else {
-      this.containerEl.querySelector<HTMLInputElement>(
-        '#emailAddressInput'
+      this.field<HTMLInputElement>(
+        'emailAddressInput'
       ).parentElement.style.display = 'none';
     }
-    const countrySelector = this.containerEl.querySelector<HTMLSelectElement>(
-      '#countrySelectorInput'
+    const countrySelector = this.field<HTMLSelectElement>(
+      'countrySelectorInput'
     );
-    const postalCode =
-      this.containerEl.querySelector<HTMLInputElement>('#postalCodeInput');
+    const postalCode = this.field<HTMLInputElement>('postalCodeInput');
 
     if (countrySelector) {
       this.populateCountrySelector(countrySelector);
