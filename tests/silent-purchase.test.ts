@@ -16,7 +16,7 @@ jest.mock('../src/one-click-3ds', () => {
   };
 });
 
-import { createIdempotencyKey, silentPurchase } from '../src/api';
+import { createIdempotencyKey, postOneClick, silentPurchase } from '../src/api';
 import Billing, * as entry from '../src';
 import {
   APIError,
@@ -1289,6 +1289,11 @@ describe('one_click idempotency key and retry (FFB-758)', () => {
       '400 idempotency_key_in_progress',
       jsonResponse(400, errorBody('idempotency_key_in_progress')),
     ],
+    [
+      '409 idempotency_key_in_progress',
+      jsonResponse(409, errorBody('idempotency_key_in_progress')),
+    ],
+    ['409 lock_busy', jsonResponse(409, errorBody('lock_busy'))],
   ])('%s is retried with the same key', async (_name, failure) => {
     routeFetch({
       [ENDPOINT.ONE_CLICK]: [failure, jsonResponse(200, paymentBody({}))],
@@ -1344,6 +1349,11 @@ describe('one_click idempotency key and retry (FFB-758)', () => {
       '400 idempotency_key_in_progress',
       () => jsonResponse(400, errorBody('idempotency_key_in_progress')),
     ],
+    [
+      '409 idempotency_key_in_progress',
+      () => jsonResponse(409, errorBody('idempotency_key_in_progress')),
+    ],
+    ['409 lock_busy', () => jsonResponse(409, errorBody('lock_busy'))],
   ])('%s on every attempt ends as processing', async (_name, failure) => {
     routeFetch({
       [ENDPOINT.ONE_CLICK]: [failure(), failure(), failure(), failure()],
@@ -1355,6 +1365,38 @@ describe('one_click idempotency key and retry (FFB-758)', () => {
     expect(result.orderId).toBeNull();
     expect(result.failedRequest).toBe('one_click');
     expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(4);
+  });
+
+  test('a 409 lock_busy waits Retry-After instead of the fixed delay', async () => {
+    routeFetch({
+      [ENDPOINT.ONE_CLICK]: [
+        jsonResponse(409, errorBody('lock_busy'), { 'Retry-After': '3' }),
+        jsonResponse(200, paymentBody({})),
+      ],
+    });
+    jest.useFakeTimers();
+    const promise = silentPurchase({ ...base, handle3DS: true });
+    await jest.advanceTimersByTimeAsync(2999);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(2);
+    await expect(promise).resolves.toMatchObject({ outcome: 'succeeded' });
+    expect(new Set(keysSent()).size).toBe(1);
+  });
+
+  test('postOneClick without a key sends once and does not retry a 409 lock_busy', async () => {
+    const error = new APIError('busy', 409, {
+      response: errorBody('lock_busy'),
+      retryAfterMs: 1000,
+    });
+    error.errorCode = 'lock_busy';
+    const oneClickOnce = jest.fn().mockRejectedValue(error);
+    await expect(
+      postOneClick({ oneClickOnce } as never, {
+        pp_ident: 'pp',
+      } as never)
+    ).rejects.toBe(error);
+    expect(oneClickOnce).toHaveBeenCalledTimes(1);
   });
 
   test('a hung one_click is given up after 25 s and retried with the same key', async () => {
@@ -1435,6 +1477,7 @@ describe('one_click idempotency key and retry (FFB-758)', () => {
       }),
     ],
     ['429 one-click limit', jsonResponse(429, errorBody('rate_limit'))],
+    ['409 other code', jsonResponse(409, errorBody('something_else'))],
   ])('%s is not retried', async (_name, response) => {
     routeFetch({ [ENDPOINT.ONE_CLICK]: [response] });
     const result = await withRetryTimers(

@@ -229,6 +229,7 @@ async function silentPurchaseLegacy(options: SilentPurchaseOptions) {
 const ONE_CLICK_IN_PROGRESS = 'one_click_in_progress';
 export const DOUBLE_PURCHASE = 'double_purchase';
 const IDEMPOTENCY_KEY_IN_PROGRESS = 'idempotency_key_in_progress';
+const LOCK_BUSY = 'lock_busy';
 const ONE_CLICK_RETRY_DELAYS_MS = [1000, 2000, 4000];
 /** Longer than the backend's wait for the user's lock (~12.6 s). */
 const ONE_CLICK_TIMEOUT_MS = 25000;
@@ -279,8 +280,14 @@ export function isRetryableOneClickError(error: unknown): boolean {
   if (error.statusCode >= 200 && error.statusCode < 300) {
     return true;
   }
+  if (error.statusCode === 400) {
+    // Older backends answer a request that is still running with 400.
+    return error.errorCode === IDEMPOTENCY_KEY_IN_PROGRESS;
+  }
   return (
-    error.statusCode === 400 && error.errorCode === IDEMPOTENCY_KEY_IN_PROGRESS
+    error.statusCode === 409 &&
+    (error.errorCode === IDEMPOTENCY_KEY_IN_PROGRESS ||
+      error.errorCode === LOCK_BUSY)
   );
 }
 
@@ -297,6 +304,7 @@ export async function postOneClick(
     return apiClient.oneClickOnce(payload);
   }
   for (const delay of ONE_CLICK_RETRY_DELAYS_MS) {
+    let waitMs = delay;
     try {
       const response = await apiClient.oneClickOnce(
         payload,
@@ -309,8 +317,12 @@ export async function postOneClick(
       if (!isRetryableOneClickError(error)) {
         throw error;
       }
+      // The backend says when the busy lock is likely free (409 Retry-After).
+      if (error instanceof APIError && error.retryAfterMs) {
+        waitMs = error.retryAfterMs;
+      }
     }
-    await sleep(delay);
+    await sleep(waitMs);
   }
   const response = await apiClient.oneClickOnce(payload, ONE_CLICK_TIMEOUT_MS);
   if (isEmptyResponse(response)) {

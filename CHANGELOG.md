@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `one_click` with an idempotency key is also retried (same key) on `409` with the error code `idempotency_key_in_progress` or `lock_busy`, which the backend now returns instead of `400`/`500` when a request is already being processed. The `400 idempotency_key_in_progress` retry stays for older backends. [FFB-1169]
+- `Retry-After` is honoured on `409` as well as `429` (same 10 s cap), including between `one_click` retries.
+
 ## [0.1.0] - 2024-09-29
 
 ### Added
