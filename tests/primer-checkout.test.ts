@@ -25,6 +25,8 @@ jest.mock('../src/constants', () => {
     DEFAULTS: { ...actual.DEFAULTS, RETRY_BASE_DELAY: 1 },
     ORDER_STATUS_POLL_INTERVAL_MS: 1,
     ORDER_STATUS_POLL_ATTEMPTS: 3,
+    PENDING_ORDER_POLL_INTERVAL_MS: 1,
+    PENDING_ORDER_POLL_ATTEMPTS: 5,
   };
 });
 
@@ -319,7 +321,37 @@ test('a Primer success waits while Billing still reports the order as processing
   });
 });
 
-test('an order that Billing never confirms is reported as still processing, not as a success', async () => {
+function orderStatusSequence(...statuses: string[]) {
+  const respond = (global.fetch as jest.Mock).getMockImplementation()!;
+  let calls = 0;
+  (global.fetch as jest.Mock).mockImplementation(
+    async (url: string, options: RequestInit) => {
+      if (url.includes('/v1/checkout/order_status')) {
+        const status = statuses[Math.min(calls, statuses.length - 1)];
+        calls += 1;
+        reply(
+          '/v1/checkout/order_status',
+          paymentData({
+            checkout_status: status,
+            ...(status === 'failed'
+              ? {
+                  failed_message_for_user: 'Insufficient funds',
+                  decline_code: 'insufficient_funds',
+                }
+              : {}),
+          })
+        );
+      }
+      return respond(url, options);
+    }
+  );
+}
+
+function orderStatusRequests() {
+  return requests.filter(r => r.endpoint === '/v1/checkout/order_status');
+}
+
+test('an order Billing has not confirmed in time is reported as processing, never as a failure', async () => {
   reply(
     '/v1/checkout/order_status',
     paymentData({ checkout_status: 'processing' })
@@ -332,15 +364,106 @@ test('an order that Billing never confirms is reported as still processing, not 
   dispatch('primer:payment-success', {
     payment: { id: 'pay-1', orderId: 'order-1' },
   });
+  await until(() => orderStatusRequests().length >= 8);
+  await flush();
+  await flush();
+
+  expect(onPaymentSuccess.mock.calls).toEqual([
+    [{ orderId: 'order-1', status: 'processing' }],
+  ]);
+  expect(onPaymentFail).not.toHaveBeenCalled();
+});
+
+test('a pending order that Billing confirms later is reported as succeeded', async () => {
+  orderStatusSequence(
+    'processing',
+    'processing',
+    'processing',
+    'processing',
+    'succeeded'
+  );
+  const onPaymentSuccess = jest.fn();
+  const onPaymentFail = jest.fn();
+  await renderCard({ onPaymentSuccess, onPaymentFail });
+
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(() => onPaymentSuccess.mock.calls.length > 1);
+
+  expect(onPaymentSuccess.mock.calls).toEqual([
+    [{ orderId: 'order-1', status: 'processing' }],
+    [{ orderId: 'order-1', status: 'succeeded' }],
+  ]);
+  expect(onPaymentFail).not.toHaveBeenCalled();
+});
+
+test('a pending order that Billing declines later is reported as a failure with its reason', async () => {
+  orderStatusSequence(
+    'processing',
+    'processing',
+    'processing',
+    'processing',
+    'failed'
+  );
+  const onPaymentSuccess = jest.fn();
+  const onPaymentFail = jest.fn();
+  await renderCard({ onPaymentSuccess, onPaymentFail });
+
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
   await until(() => onPaymentFail.mock.calls.length > 0);
 
-  expect(onPaymentSuccess).not.toHaveBeenCalled();
+  expect(onPaymentSuccess.mock.calls).toEqual([
+    [{ orderId: 'order-1', status: 'processing' }],
+  ]);
+  expect(onPaymentFail.mock.calls[0][0]).toMatchObject({
+    message: 'Insufficient funds',
+    declineCode: 'insufficient_funds',
+  });
+});
+
+test('no second payment starts while an order is pending', async () => {
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'processing' })
+  );
+  const onPaymentSuccess = jest.fn();
+  const onPaymentFail = jest.fn();
+  await renderCard({ onPaymentSuccess, onPaymentFail });
+
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(() => onPaymentSuccess.mock.calls.length > 0);
+
+  const continuePaymentCreation = jest.fn();
+  const abortPaymentCreation = jest.fn();
+  dispatch(
+    'primer:payment-start',
+    {
+      paymentMethodType: 'PAYMENT_CARD',
+      continuePaymentCreation,
+      abortPaymentCreation,
+    },
+    true
+  );
+  await until(() => abortPaymentCreation.mock.calls.length > 0);
+  dispatch('primer:payment-failure', { paymentMethodType: 'PAYMENT_CARD' });
+  await flush();
+
+  expect(continuePaymentCreation).not.toHaveBeenCalled();
+  expect(onPaymentFail).toHaveBeenCalledTimes(1);
   expect(onPaymentFail.mock.calls[0][0].message).toBe(
-    'Payment is still processing. Please check back later.'
+    'The previous payment is still processing. Please check back later.'
   );
   expect(
-    requests.filter(r => r.endpoint === '/v1/checkout/order_status')
-  ).toHaveLength(3);
+    requests.filter(r => r.endpoint === '/v1/checkout/approve_payment')
+  ).toHaveLength(1);
 });
 
 test('a declined payment reports the decline reason from our order', async () => {
@@ -852,4 +975,29 @@ test('the price is locked from the moment a wallet sheet opens until the payment
   await until(() => onPaymentSuccess.mock.calls.length > 0);
   await updatePrice('price-3');
   expect(priceUpdates()).toBe(2);
+});
+
+test('the price stays locked while an order is pending', async () => {
+  reply('/v1/checkout/update_client_session', { status: 'success', data: {} });
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({ checkout_status: 'processing' })
+  );
+  const onPaymentSuccess = jest.fn();
+  const { method } = await renderMethod({ onPaymentSuccess });
+  const updatePrice = (method as InitializedPaymentMethod).updatePrice;
+
+  await pay();
+  dispatch('primer:payment-success', { paymentMethodType: 'PAYMENT_CARD' });
+  await until(() => onPaymentSuccess.mock.calls.length > 0);
+
+  expect(onPaymentSuccess.mock.calls[0][0]).toMatchObject({
+    status: 'processing',
+  });
+  await expect(updatePrice('price-2')).rejects.toThrow(
+    'Cannot update price while payment is processing'
+  );
+  expect(
+    requests.filter(r => r.endpoint === '/v1/checkout/update_client_session')
+  ).toHaveLength(0);
 });
