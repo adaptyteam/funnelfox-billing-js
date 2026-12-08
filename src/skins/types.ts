@@ -38,6 +38,8 @@ export interface Skin {
     googlePay?: CheckoutOptions['googlePay'];
     /** Style for Primer hosted card inputs; omitted by the classic skin. */
     cardInputStyle?: CheckoutStyle;
+    /** Primer Checkout CSS tokens for the secure card inputs; omitted by the classic skin. */
+    primerCheckoutTokens?: Record<string, string>;
   };
 
   /**

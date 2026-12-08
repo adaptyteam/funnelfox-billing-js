@@ -714,6 +714,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let paymentButtonElements: PaymentButtonElements;
     let checkoutOptions: CheckoutOptions;
     let cardInputStyle: CheckoutRenderOptions['cardInputStyle'];
+    let primerCheckoutTokens: CheckoutRenderOptions['primerCheckoutTokens'];
 
     if (
       !this.checkoutConfig.cardSelectors ||
@@ -735,9 +736,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         defaultSkinCheckoutOptions.cardElements as CardInputElementsWithButton;
       paymentButtonElements = defaultSkinCheckoutOptions.paymentButtonElements;
       // Only non-classic templates return a card input style; the classic skin keeps the built-in one.
-      const { cardInputStyle: skinCardInputStyle, ...skinCheckoutOptions } =
-        defaultSkinCheckoutOptions;
+      const {
+        cardInputStyle: skinCardInputStyle,
+        primerCheckoutTokens: skinPrimerCheckoutTokens,
+        ...skinCheckoutOptions
+      } = defaultSkinCheckoutOptions;
       cardInputStyle = skinCardInputStyle;
+      primerCheckoutTokens = skinPrimerCheckoutTokens;
       checkoutOptions = this.getCheckoutOptions(skinCheckoutOptions);
     } else {
       if (this.checkoutConfig.paymentMethodOrder) {
@@ -778,6 +783,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         onMethodsAvailable: this.handleMethodsAvailable,
         onMethodRenderError: this.handleMethodRenderError,
         cardInputStyle,
+        primerCheckoutTokens,
         texts: resolveTexts(this.checkoutConfig.texts),
       }
     );

@@ -386,3 +386,27 @@
   background: #ffc439;
   color: #003087;
 }
+
+/* Primer Checkout's secure card inputs, sized and coloured like the template's own fields (48 px: 20 px line +
+   2 x 13 px inset + 2 x 1 px border). Their text colours come from the checkout element, see themePrimerCheckoutTokens. */
+.ff-tpl .ff-primer-card primer-card-form {
+  --primer-typography-body-large-size: 16px;
+  --primer-typography-body-large-line-height: 20px;
+  --primer-space-medium: 13px;
+  --primer-radius-small: var(--ff-field-radius);
+  --primer-color-border-outlined-default: var(--ff-line);
+  --primer-color-border-outlined-hover: var(--ff-line);
+  --primer-color-border-outlined-active: var(--ff-accent);
+  --primer-color-border-outlined-focus: var(--ff-accent);
+  --primer-color-border-outlined-error: var(--ff-error);
+  --primer-color-background-outlined-default: var(--ff-field-bg);
+  --primer-color-background-outlined-hover: var(--ff-field-bg);
+  --primer-color-background-outlined-active: var(--ff-field-bg);
+  --primer-color-background-outlined-focus: var(--ff-field-bg);
+  --primer-color-background-outlined-error: var(--ff-field-bg);
+  --primer-color-text-outlined-default: var(--ff-fg);
+  --primer-color-text-placeholder: var(--ff-muted);
+  --primer-color-text-negative: var(--ff-error);
+  --primer-typography-error-size: 13px;
+  --primer-typography-error-line-height: 18px;
+}

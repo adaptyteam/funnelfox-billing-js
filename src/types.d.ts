@@ -276,6 +276,11 @@ export interface CheckoutRenderOptions {
   cardInputStyle?: CheckoutStyle;
   /** Card form texts (placeholders, aria labels, validation messages); English when omitted. */
   texts?: CheckoutTexts;
+  /**
+   * Primer Checkout CSS tokens a template sets on the session's checkout element: the secure card inputs read the
+   * text colours from there, not from the card form around them.
+   */
+  primerCheckoutTokens?: Record<string, string>;
 }
 
 export interface CheckoutConfigWithCallbacks extends CheckoutConfig {

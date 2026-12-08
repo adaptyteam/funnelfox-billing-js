@@ -23,6 +23,7 @@ import {
   resolveTheme,
   themeCardInputStyle,
   themeCssVariables,
+  themePrimerCheckoutTokens,
   themeWalletOptions,
   type ResolvedTheme,
 } from './theme';
@@ -306,6 +307,7 @@ export class TemplateSkin implements Skin {
         this.checkoutConfig.googlePay || {}
       ),
       cardInputStyle: themeCardInputStyle(this.theme),
+      primerCheckoutTokens: themePrimerCheckoutTokens(this.theme),
     };
   }
 

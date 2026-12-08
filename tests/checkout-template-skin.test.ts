@@ -476,6 +476,18 @@ describe('amount on the pay button', () => {
   });
 });
 
+test('a template gives Primer Checkout the text colours of its theme', async () => {
+  const { skin } = await mount('express', { theme: { mode: 'dark' } });
+  const tokens = skin.getCheckoutOptions().primerCheckoutTokens;
+  const dark = resolveTheme({ mode: 'dark' });
+  expect(tokens).toMatchObject({
+    '--primer-color-text-outlined-default': dark.fg,
+    '--primer-color-text-placeholder': dark.muted,
+    '--primer-color-text-negative': dark.error,
+  });
+  document.body.innerHTML = '';
+});
+
 describe('texts and locale', () => {
   afterEach(() => {
     document.body.innerHTML = '';
