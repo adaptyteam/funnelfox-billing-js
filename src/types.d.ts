@@ -131,6 +131,39 @@ export interface PrimerCheckoutConfig extends Pick<
  */
 export type CheckoutTemplate = 'classic' | 'express' | 'wallet-first' | 'tiles';
 
+/** Texts of the built-in checkout and the card form. `{amount}` and `{country}` are filled in by the SDK. */
+export interface CheckoutTexts {
+  submit: string;
+  payAmount: string;
+  orPayWithCard: string;
+  or: string;
+  payWithCard: string;
+  secure: string;
+  paymentMethod: string;
+  methodCard: string;
+  success: string;
+  cardNumber: string;
+  cardNumberPlaceholder: string;
+  expiry: string;
+  expiryPlaceholder: string;
+  expiryAria: string;
+  cvv: string;
+  cvvPlaceholder: string;
+  cvvAria: string;
+  cardholderName: string;
+  cardholderNamePlaceholder: string;
+  email: string;
+  emailPlaceholder: string;
+  country: string;
+  selectCountry: string;
+  detectedCountry: string;
+  countryUnavailable: string;
+  postalCode: string;
+  postalCodePlaceholder: string;
+  emailInvalid: string;
+  postalCodeRequired: string;
+}
+
 /** Visual tokens for the 'express', 'wallet-first' and 'tiles' templates. Ignored by 'classic'. */
 export interface CheckoutTheme {
   /** Primary color: pay button, selected tile, focus ring. Hex (#rgb or #rrggbb); anything else falls back to the default accent with a warning. */
@@ -155,6 +188,10 @@ export interface CheckoutConfig
   template?: CheckoutTemplate;
   /** Theme tokens for non-classic templates. */
   theme?: CheckoutTheme;
+  /** Texts shown by the built-in checkout and the card form; each one left out keeps its English default. */
+  texts?: Partial<CheckoutTexts>;
+  /** BCP 47 language (e.g. 'de', 'pt-BR') for amounts, country names and Primer's own texts. */
+  locale?: string;
   // When true, recalculates tax live as the buyer edits the country/postal code in the card form,
   // updating the provider client session amount and reporting the new total via onTaxChange.
   enableTax?: boolean;
@@ -502,6 +539,10 @@ export interface InitMethodOptions
   email?: string;
   meta?: MetadataType;
   sessionScope?: string;
+  /** See `texts` in `CheckoutConfig`; the card form uses its labels, placeholders and errors. */
+  texts?: Partial<CheckoutTexts>;
+  /** See `locale` in `CheckoutConfig`. */
+  locale?: string;
 }
 
 export type DeclineCodeSource = ('primer' | 'stripe' | 'adyen') | (string & {});
