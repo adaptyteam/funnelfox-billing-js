@@ -311,3 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - New entry `@funnelfox/billing/cdn` with the same exports and types as `@funnelfox/billing`: it loads the SDK from `https://cdn.fnlfx.com/funnelfox-billing/<major>/index.js`, so minor and patch releases reach apps that use it without a package bump once the **Switch CDN version** workflow points `<major>/` to them. Under Node (SSR) it resolves to the bundled SDK. The root entry is unchanged. Every release is also uploaded to `funnelfox-billing/<version>/` on the CDN. (PAY-582)
 - `TaxInfo` now carries `recurringAmountTotal` and `recurringTaxAmount` from Billing's `recurring_amount_total` and `recurring_tax_amount`, in every `onTaxChange` (Primer, Stripe card form, wallet, method group): the regular charge after any trial or intro with tax on top, and that tax. Billing reports them for trial plans too, where `amountTotal` is the first payment (0 for a free trial), so the host can show a trial plan's regular price with tax. Omitted when Billing does not send them. (PAY-465)
+
+## [Unreleased]
+
+- Checkout templates: `createCheckout({ template: 'express' | 'wallet-first' | 'tiles', theme })` with theme tokens (accent colour, light/dark, radius, amount on the pay button). Classic stays as it is. (FFB-1101)
+- `texts` and `locale` options: every text of the built-in checkout and the card form can be replaced (English by default), and `locale` formats the amount on the pay button, names countries in the country list and is passed to Primer. `initMethod` and `createMethodGroup` take both for the card form. Without them nothing changes. (FFB-1101)
+- `createCheckout` takes the `initMethod` payment callbacks (`onPaymentStarted`, `onPaymentFail`, `onPaymentCancel`, `onLoaderChange`, `onMethodsAvailable`, `onRenderError`), and their events are in the `on()` types. (FFB-1101)
+- `renderCheckoutTemplatePreview` draws a template without a session or Primer, for builders. (FFB-1101)

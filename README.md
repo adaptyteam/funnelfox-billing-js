@@ -171,6 +171,9 @@ When using the default skin, the container element must have the following CSS p
 - `options.paymentMethodOrder` (array, optional) - Custom order for payment methods. Available values: `'PAYMENT_CARD'`, `'PAYPAL'`, `'GOOGLE_PAY'`, `'APPLE_PAY'`. Defaults to `['PAYMENT_CARD', 'PAYPAL', 'GOOGLE_PAY', 'APPLE_PAY']`
 - `options.template` (string, optional) - Layout of the built-in checkout: `'classic'` (default, unchanged), `'express'`, `'wallet-first'` or `'tiles'`. See [Checkout Templates](#checkout-templates)
 - `options.theme` (object, optional) - `{ accentColor, mode: 'light' | 'dark', borderRadius, showAmount }` for the non-classic templates. Ignored by `'classic'`
+- `options.texts` (object, optional) - Texts of the built-in checkout and the card form, each one optional (English by default). See [Texts and language](#texts-and-language)
+- `options.locale` (string, optional) - BCP 47 language such as `'de'` or `'pt-BR'`: formats the amount on the pay button, names countries in the country list and is passed to Primer for its own texts
+- `options.onPaymentStarted`, `options.onPaymentFail`, `options.onPaymentCancel`, `options.onLoaderChange`, `options.onMethodsAvailable`, `options.onRenderError` (functions, optional) - Same as in `initMethod`; also available as the events below
 - `options.onInitialized` (function, optional) - Initialized callback
 - `options.onSuccess` (function, optional) - Success callback
 - `options.onError` (function, optional) - Error callback
@@ -257,6 +260,10 @@ checkout.on('destroy', () => {
   console.log('Checkout cleaned up');
 });
 ```
+
+##### Payment events
+
+`'start-purchase'` `(method, { orderId })`, `'purchase-failure'` `(error)`, `'purchase-cancelled'` `()`, `'loader-change'` `(isLoading)`, `'methods-available'` `(methods)` and `'method-render-error'` `(method)`: the same moments as the `onPaymentStarted`, `onPaymentFail`, `onPaymentCancel`, `onLoaderChange`, `onMethodsAvailable` and `onRenderError` callbacks.
 
 #### Methods
 
@@ -626,6 +633,52 @@ const checkout = await createCheckout({
 Use `mode: 'dark'` on a dark page: the template keeps the page background and switches text, fields and buttons to light-on-dark. Give `accentColor` as hex (`#rgb` or `#rrggbb`): the button text picks black or white for contrast from it, and any other value falls back to the default accent with a console warning. `theme` is ignored when `template` is `'classic'` or omitted. Your `paypal` / `googlePay` / `applePay` options still win over the template's button defaults.
 
 Templates apply to `createCheckout` only; `initMethod` and `createMethodGroup` render single methods and are not affected. With `showAmount`, the button shows the amount only while the client session knows it (an amount and a currency in the session, the `updatePrice` response, or the latest tax recalculation); otherwise, and while a price update is in flight, it reads "Continue".
+
+### Texts and language
+
+Every text the built-in checkout and the card form show can be replaced with `texts`; leave a key out to keep its English default. `{amount}` and `{country}` are filled in by the SDK. `initMethod` and `createMethodGroup` take the same `texts` and `locale` for the card form.
+
+```javascript
+const checkout = await createCheckout({
+  // ...
+  template: 'express',
+  theme: { showAmount: true },
+  locale: 'de',
+  texts: {
+    submit: 'Weiter',
+    payAmount: '{amount} bezahlen',
+    orPayWithCard: 'oder mit Karte bezahlen',
+    cardNumber: 'Kartennummer',
+    postalCodeRequired: 'Bitte Postleitzahl eingeben',
+  },
+});
+```
+
+| Key                                           | Default                                                        |
+| --------------------------------------------- | -------------------------------------------------------------- |
+| `submit`                                      | Continue                                                       |
+| `payAmount`                                   | Pay {amount}                                                   |
+| `orPayWithCard` / `or`                        | or pay with card / or (wallet-first)                           |
+| `payWithCard`                                 | Pay with card                                                  |
+| `secure`                                      | Secure, encrypted payment                                      |
+| `paymentMethod`                               | Payment method (tiles, for screen readers)                     |
+| `methodCard`                                  | Card (tiles)                                                   |
+| `success`                                     | Payment completed successfully                                 |
+| `cardNumber`, `cardNumberPlaceholder`         | Card number, 1234 1234 1234 1234                               |
+| `expiry`, `expiryPlaceholder`, `expiryAria`   | Expiration date, MM/YY, Expiry date                            |
+| `cvv`, `cvvPlaceholder`, `cvvAria`            | Security code, 123, CVV                                        |
+| `cardholderName`, `cardholderNamePlaceholder` | Cardholder name, Full name on card                             |
+| `email`, `emailPlaceholder`                   | Email, Email                                                   |
+| `country`, `selectCountry`                    | Country, Select country                                        |
+| `detectedCountry`, `countryUnavailable`       | Detected country: {country}, Country unavailable               |
+| `postalCode`, `postalCodePlaceholder`         | Zip code, 12345                                                |
+| `emailInvalid`, `postalCodeRequired`          | Please enter a valid email address, Please enter a postal code |
+
+Texts are shown as plain text, never as HTML. Errors that come from Primer or the payment processor (a declined card, an invalid card number) are Primer's own; `locale` sets their language where Primer has it.
+
+### Template preview
+
+`renderCheckoutTemplatePreview(container, { template, methods, theme, texts, locale, card })` draws a template the way the checkout shows it, without a client session, Primer or any request. Card fields and wallet buttons are drawn stand-ins and nothing can be clicked. It resolves to a function that removes the preview. Meant for builders that let someone pick a template.
 
 ### Using `initMethod` for Single Payment Methods
 
