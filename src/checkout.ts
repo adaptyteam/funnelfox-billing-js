@@ -408,7 +408,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       onSuccess: () => {
         void this.settleOrder(finish, releaseLoader);
       },
-      onFailure: async approvalError => {
+      onFailure: async (approvalError, paymentCreated) => {
         if (this.isDestroyed) {
           return;
         }
@@ -419,10 +419,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           }
           return;
         }
+        // Primer tells the browser only a generic failure. A payment it created is settled by Billing, which may
+        // still report it as processing, so its outcome comes from our order, as after a success. Without a payment
+        // nothing can settle, and our order only adds the decline reason when it has one.
+        if (!approvalError && paymentCreated) {
+          await this.settleOrder(finish, releaseLoader);
+          return;
+        }
         let failure = approvalError;
         if (!failure) {
           try {
-            // Primer tells the browser only a generic failure; the decline reason is on our order.
             this.apiClient.processPaymentResponse(await this.syncOrderStatus());
           } catch (error) {
             failure = error;
