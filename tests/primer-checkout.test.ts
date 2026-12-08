@@ -652,6 +652,86 @@ test('a declined payment reports the decline reason from our order', async () =>
   expect(failure.declineCodeSource).toBe('primer');
 });
 
+test('a Primer failure for a payment it created reports the decline reason from our order', async () => {
+  reply(
+    '/v1/checkout/order_status',
+    paymentData({
+      checkout_status: 'failed',
+      failed_message_for_user: 'Your card was declined.',
+      decline_code: 'REFER_TO_CARD_ISSUER',
+      decline_code_source: 'primer',
+    })
+  );
+  const onPaymentFail = jest.fn();
+  await renderCard({ onPaymentFail });
+
+  await pay();
+  dispatch('primer:payment-failure', {
+    error: { code: 'PAYMENT_FAILED' },
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(() => onPaymentFail.mock.calls.length > 0);
+  await flush();
+
+  expect(onPaymentFail).toHaveBeenCalledTimes(1);
+  expect(onPaymentFail.mock.calls[0][0]).toMatchObject({
+    message: 'Your card was declined.',
+    declineCode: 'REFER_TO_CARD_ISSUER',
+  });
+});
+
+test('a Primer failure for a payment Billing still processes is pending, not a failure, and settles once', async () => {
+  orderStatusSequence(
+    'processing',
+    'processing',
+    'processing',
+    'processing',
+    'succeeded'
+  );
+  const onPaymentSuccess = jest.fn();
+  const onPaymentPending = jest.fn();
+  const onPaymentFail = jest.fn();
+  await renderCard({ onPaymentSuccess, onPaymentPending, onPaymentFail });
+
+  await pay();
+  dispatch('primer:payment-failure', {
+    error: { code: 'PAYMENT_FAILED' },
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(() => onPaymentSuccess.mock.calls.length > 0);
+  await flush();
+
+  expect(onPaymentPending.mock.calls).toEqual([[{ orderId: 'order-1' }]]);
+  expect(onPaymentFail).not.toHaveBeenCalled();
+  expect(onPaymentSuccess.mock.calls).toEqual([
+    [{ orderId: 'order-1', status: 'succeeded' }],
+  ]);
+});
+
+test('a Primer failure for a created payment whose status lookups fail does not end in a failure', async () => {
+  reply('/v1/checkout/order_status', { status: 'error', error: [] }, 500);
+  const onPaymentSuccess = jest.fn();
+  const onPaymentPending = jest.fn();
+  const onPaymentFail = jest.fn();
+  await renderCard({ onPaymentSuccess, onPaymentPending, onPaymentFail });
+
+  await pay();
+  dispatch('primer:payment-failure', {
+    error: { code: 'PAYMENT_FAILED' },
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(() => onPaymentPending.mock.calls.length > 0);
+  // Let the pending watch run out, so its requests do not leak into the next test.
+  let seen = -1;
+  while (seen !== requests.length) {
+    seen = requests.length;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+
+  expect(onPaymentFail).not.toHaveBeenCalled();
+  expect(onPaymentSuccess).not.toHaveBeenCalled();
+});
+
 test('when our backend refuses the attempt, Primer is resumed and the refusal is what the host sees', async () => {
   reply(
     '/v1/checkout/approve_payment',
