@@ -102,12 +102,24 @@ export interface CheckoutGroup {
   release(checkout: CheckoutInstance): void;
 }
 
+const PAYMENT_CALLBACK_EVENTS = {
+  onPaymentStarted: EVENTS.START_PURCHASE,
+  onPaymentFail: EVENTS.PURCHASE_FAILURE,
+  onPaymentCancel: EVENTS.PURCHASE_CANCELLED,
+  onLoaderChange: EVENTS.LOADER_CHANGE,
+  onMethodsAvailable: EVENTS.METHODS_AVAILABLE,
+  onRenderError: EVENTS.METHOD_RENDER_ERROR,
+} as const;
+
+type PaymentCallback = keyof typeof PAYMENT_CALLBACK_EVENTS;
+
 class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   id: string;
   orgId: string;
   baseUrl?: string;
   region?: string;
   checkoutConfig: CheckoutConfigWithCallbacks;
+  private paymentCallbacks: Pick<CheckoutConfigWithCallbacks, PaymentCallback>;
   callbacks: {
     onSuccess?: (result: PaymentResult) => void;
     onError?: (error: Error) => void;
@@ -174,6 +186,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     delete this.checkoutConfig?.onError;
     delete this.checkoutConfig?.onStatusChange;
     delete this.checkoutConfig?.onDestroy;
+    this.paymentCallbacks = {};
+    for (const key of Object.keys(
+      PAYMENT_CALLBACK_EVENTS
+    ) as PaymentCallback[]) {
+      if (this.checkoutConfig[key]) {
+        (this.paymentCallbacks as Record<string, unknown>)[key] =
+          this.checkoutConfig[key];
+      }
+      delete this.checkoutConfig[key];
+    }
 
     this.state = 'initializing';
     this.orderId = null;
@@ -205,6 +227,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     }
     if (this.callbacks.onDestroy) {
       this.on(EVENTS.DESTROY, this.callbacks.onDestroy);
+    }
+    for (const [key, handler] of Object.entries(this.paymentCallbacks)) {
+      this.on(
+        PAYMENT_CALLBACK_EVENTS[key as PaymentCallback],
+        handler as (...args: unknown[]) => void
+      );
     }
   }
 

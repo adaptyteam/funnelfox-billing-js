@@ -284,6 +284,18 @@ export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
   onError?: (error: Error) => void;
   onStatusChange?: (newState: CheckoutState, oldState?: CheckoutState) => void;
   onDestroy?: () => void;
+  /** Same as in `initMethod`: the shopper started a payment with this method. */
+  onPaymentStarted?: (method: PaymentMethod, info: PaymentStartedInfo) => void;
+  /** A payment failed or was declined. */
+  onPaymentFail?: (error: PaymentFailure) => void;
+  /** The shopper closed a wallet sheet without paying. */
+  onPaymentCancel?: () => void;
+  /** The checkout started or finished work the shopper waits for. */
+  onLoaderChange?: (isLoading: boolean) => void;
+  /** The payment methods Primer offers for this session. */
+  onMethodsAvailable?: (methods: PaymentMethod[]) => void;
+  /** A payment method failed to render. */
+  onRenderError?: (method: PaymentMethod) => void;
 }
 
 export interface CreateCheckoutOptions extends CheckoutConfigWithCallbacks {
@@ -313,7 +325,13 @@ export type CheckoutEventName =
   | 'success'
   | 'error'
   | 'status-change'
-  | 'destroy';
+  | 'destroy'
+  | 'start-purchase'
+  | 'purchase-failure'
+  | 'purchase-cancelled'
+  | 'loader-change'
+  | 'methods-available'
+  | 'method-render-error';
 
 export interface CheckoutStatus {
   id: string;
@@ -364,6 +382,24 @@ export interface CheckoutInstance {
     handler: (newState: CheckoutState, oldState?: CheckoutState) => void
   ): this;
   on(eventName: 'destroy', handler: () => void): this;
+  on(
+    eventName: 'start-purchase',
+    handler: (method: PaymentMethod, info: PaymentStartedInfo) => void
+  ): this;
+  on(
+    eventName: 'purchase-failure',
+    handler: (error: PaymentFailure) => void
+  ): this;
+  on(eventName: 'purchase-cancelled', handler: () => void): this;
+  on(eventName: 'loader-change', handler: (isLoading: boolean) => void): this;
+  on(
+    eventName: 'methods-available',
+    handler: (methods: PaymentMethod[]) => void
+  ): this;
+  on(
+    eventName: 'method-render-error',
+    handler: (method: PaymentMethod) => void
+  ): this;
   on(eventName: CheckoutEventName, handler: (...args: unknown[]) => void): this;
 
   off(eventName: CheckoutEventName, handler?: Function): this;
