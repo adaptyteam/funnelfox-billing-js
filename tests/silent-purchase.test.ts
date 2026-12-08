@@ -1523,6 +1523,7 @@ describe('isolation', () => {
         'silentPurchase',
         'mountWalletUpsell',
         'getAvailablePaymentMethods',
+        'renderCheckoutTemplatePreview',
         'stripe',
       ].sort()
     );
@@ -1556,6 +1557,7 @@ describe('isolation', () => {
         'default',
         'getAvailablePaymentMethods',
         'mountWalletUpsell',
+        'renderCheckoutTemplatePreview',
       ].sort()
     );
   });

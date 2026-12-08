@@ -361,3 +361,28 @@
   width: 48px;
   height: 48px;
 }
+
+.ff-tpl .ff-tpl-preview-input {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  box-sizing: border-box;
+  color: var(--ff-muted);
+}
+.ff-tpl [data-ff-id='cvvInput'] > .ff-tpl-preview-input + svg {
+  pointer-events: none;
+}
+.ff-tpl .ff-tpl-preview-wallet {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  border-radius: var(--ff-radius);
+  background: #000;
+  color: #fff;
+  font-weight: 600;
+}
+.ff-tpl .ff-tpl-preview-wallet--paypal {
+  background: #ffc439;
+  color: #003087;
+}

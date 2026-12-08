@@ -785,6 +785,26 @@ export type WalletUpsellResult = Omit<OneClickResult, 'outcome'> & {
   outcome: OneClickOutcome | 'cancelled';
 };
 
+export interface CheckoutTemplatePreviewOptions {
+  template: Exclude<CheckoutTemplate, 'classic'>;
+  /** The methods to show, in this order. */
+  methods: PaymentMethod[];
+  theme?: CheckoutTheme;
+  texts?: Partial<CheckoutTexts>;
+  locale?: string;
+  card?: BillingCardOptions;
+}
+
+/**
+ * Draws a template as the checkout shows it, without a session, Primer or any request, for builders that
+ * preview a layout. Card fields and wallet buttons are drawn stand-ins and nothing can be clicked.
+ * Resolves to a function that removes the preview.
+ */
+export declare function renderCheckoutTemplatePreview(
+  container: HTMLElement,
+  options: CheckoutTemplatePreviewOptions
+): Promise<() => void>;
+
 /**
  * One-click upsell confirmed in the Apple Pay / Google Pay sheet (wallet re-authentication):
  * call when the upsell screen loads, not on tap. Mounts Primer's native wallet button into
