@@ -50,7 +50,10 @@ Under the hood, on a `checkout` session:
   `onPaymentFail` gets "Payment is still processing" and the checkout stays locked. The legacy flow is unchanged and
   still reports a failure after 30 seconds.
 - **Failures.** Primer Checkout gives the browser only a generic failure. The SDK reads the decline from
-  `/v1/checkout/order_status`, so `onPaymentFail` errors keep `declineCode` and `declineCodeSource`.
+  `/v1/checkout/order_status`, so `onPaymentFail` errors keep `declineCode` and `declineCodeSource`. When Primer had
+  already created the payment, its failure is not final on its own: the SDK waits for Billing to settle the order as
+  after a success, so `onPaymentFail` comes only for a decline Billing confirms, and an order Billing still processes
+  goes the pending way above.
 - **Cancel.** A closed wallet sheet is reported as a cancel (`onPaymentCancel`, `purchase-cancelled`), as before.
 - **Custom `cardSelectors`.** The SDK validates the cardholder name and postal code itself, and only the fields
   you point it to. When the payment needs one of them (the name when `card.cardholderName.required`, the postal code
