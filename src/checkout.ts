@@ -61,6 +61,7 @@ import { loadStripe } from '@stripe/stripe-js/pure';
 import { renderError } from './assets/error/error';
 import { loadAirwallexDeviceFingerprint } from './utils/airwallex-loader';
 import { startUnhandledErrorTelemetry } from './utils/unhandled-error-telemetry';
+import { resolveTexts } from './texts';
 
 type CachedClientSessionResponse = CreateClientSessionResponse & {
   radarSessionId?: Promise<string>;
@@ -748,6 +749,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         onMethodsAvailable: this.handleMethodsAvailable,
         onMethodRenderError: this.handleMethodRenderError,
         cardInputStyle,
+        texts: resolveTexts(this.checkoutConfig.texts),
       }
     );
   }
@@ -898,6 +900,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     // UI-only settings for the built-in skins; Primer never needs them.
     delete checkoutConfig.template;
     delete checkoutConfig.theme;
+    delete checkoutConfig.texts;
     return {
       ...checkoutConfig,
       ...options,
@@ -1319,6 +1322,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         isPostalCodeRequired: () => this.isPostalCodeVisible(),
         onMethodRender: this.handleMethodRender,
         onMethodRenderError: this.handleMethodRenderError,
+        texts: resolveTexts(this.checkoutConfig.texts),
       };
     }
 

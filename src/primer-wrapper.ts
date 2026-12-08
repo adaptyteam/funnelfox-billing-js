@@ -2,6 +2,7 @@
  * @fileoverview Primer SDK integration wrapper
  */
 
+import { DEFAULT_TEXTS } from './texts';
 import type {
   Primer,
   HeadlessUniversalCheckoutOptions,
@@ -254,6 +255,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
             isCardholderNameRequired: options.isCardholderNameRequired,
             isPostalCodeRequired: options.isPostalCodeRequired,
             cardInputStyle: options.cardInputStyle,
+            texts: options.texts,
           }
         );
         this.paymentMethodsInterfaces.push(cardInterface);
@@ -286,6 +288,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
       onMethodRenderError,
       onMethodRender,
       cardInputStyle,
+      texts = DEFAULT_TEXTS,
     }: CheckoutRenderOptions
   ): Promise<PaymentMethodInterface> {
     try {
@@ -314,9 +317,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
         let emailError: string | null = null;
         if (hasEmail) {
           const emailAddress = elements.emailAddress?.value?.trim();
-          emailError = !isValidEmail(emailAddress)
-            ? 'Please enter a valid email address'
-            : null;
+          emailError = !isValidEmail(emailAddress) ? texts.emailInvalid : null;
           dispatchError('emailAddress', emailError);
         }
         const postalCodeError = getPostalCodeError();
@@ -332,7 +333,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
       const getPostalCodeError = () => {
         const postalCode = elements.postalCode?.value?.trim();
         return isPostalCodeRequired?.() && !postalCode
-          ? 'Please enter a postal code'
+          ? texts.postalCodeRequired
           : null;
       };
 
@@ -366,9 +367,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
           onCardInputValueChange?.('emailAddress', email);
           dispatchError(
             'emailAddress',
-            email && !isValidEmail(email)
-              ? 'Please enter a valid email address'
-              : null
+            email && !isValidEmail(email) ? texts.emailInvalid : null
           );
         };
         elements.emailAddress.addEventListener('input', emailAddressOnChange);
@@ -429,18 +428,18 @@ class PrimerWrapper implements PrimerWrapperInterface {
 
       await Promise.all([
         cardNumberInput.render(elements.cardNumber, {
-          placeholder: '1234 1234 1234 1234',
-          ariaLabel: 'Card number',
+          placeholder: texts.cardNumberPlaceholder,
+          ariaLabel: texts.cardNumber,
           style: cardInputStyle || inputStyle,
         }),
         expiryInput.render(elements.expiryDate, {
-          placeholder: 'MM/YY',
-          ariaLabel: 'Expiry date',
+          placeholder: texts.expiryPlaceholder,
+          ariaLabel: texts.expiryAria,
           style: cardInputStyle || inputStyle,
         }),
         cvvInput.render(elements.cvv, {
-          placeholder: '123',
-          ariaLabel: 'CVV',
+          placeholder: texts.cvvPlaceholder,
+          ariaLabel: texts.cvvAria,
           style: cardInputStyle || inputStyle,
         }),
       ]);
@@ -541,6 +540,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
       isCardholderNameRequired,
       isPostalCodeRequired,
       cardInputStyle,
+      texts,
     } = checkoutRenderOptions;
     await this.initializeHeadlessCheckout(clientToken, checkoutOptions);
     onMethodsAvailable?.(this.availableMethods);
@@ -558,6 +558,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
             isCardholderNameRequired,
             isPostalCodeRequired,
             cardInputStyle,
+            texts,
           });
         } else {
           const buttonElementsMap = {

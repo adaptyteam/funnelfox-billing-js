@@ -274,6 +274,8 @@ export interface CheckoutRenderOptions {
   onMethodsAvailable?: (methods: PaymentMethod[]) => void;
   /** Style for Primer hosted card inputs. Defaults to the classic input style. */
   cardInputStyle?: CheckoutStyle;
+  /** Card form texts (placeholders, aria labels, validation messages); English when omitted. */
+  texts?: CheckoutTexts;
 }
 
 export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
