@@ -25,8 +25,14 @@ export interface PrimerCheckoutHooks {
   beforePayment(method: PaymentMethod): Promise<void>;
   approve(paymentAttemptId: string): Promise<void>;
   onSuccess(): void;
-  /** `approvalError` is our backend's refusal, if the attempt failed because of it. */
-  onFailure(approvalError: unknown): Promise<void> | void;
+  /**
+   * `approvalError` is our backend's refusal, if the attempt failed because of it. `paymentCreated` tells whether
+   * Primer had created the payment, so it may still settle.
+   */
+  onFailure(
+    approvalError: unknown,
+    paymentCreated?: boolean
+  ): Promise<void> | void;
   onCancel(): void;
 }
 
@@ -39,6 +45,10 @@ interface PaymentStartDetail {
   paymentMethodType: string;
   abortPaymentCreation(): void;
   continuePaymentCreation(data?: { idempotencyKey?: string }): void;
+}
+
+interface PaymentFailureDetail {
+  payment?: { id?: string };
 }
 
 interface ApprovalDetail {
@@ -127,7 +137,9 @@ class SharedCheckout {
     });
     this.listen('primer:payment-failure', event => {
       const settled = this.settle(event);
-      void settled?.hooks.onFailure(settled.approvalError);
+      const payment = (event as CustomEvent<PaymentFailureDetail>).detail
+        ?.payment;
+      void settled?.hooks.onFailure(settled.approvalError, !!payment);
     });
     this.listen('primer:payment-cancel', event => {
       this.settle(event)?.hooks.onCancel();
