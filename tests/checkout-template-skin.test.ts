@@ -476,6 +476,89 @@ describe('amount on the pay button', () => {
   });
 });
 
+describe('texts and locale', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  test('express shows the given divider, button and secure note', async () => {
+    const { root } = await mount('express', {
+      texts: {
+        orPayWithCard: 'oder mit Karte',
+        submit: 'Weiter',
+        secure: 'Sichere Zahlung',
+      },
+    });
+    expect(root.querySelector('.ff-tpl-divider span').textContent).toBe(
+      'oder mit Karte'
+    );
+    expect(root.querySelector('.ff-tpl-submit span').textContent).toBe(
+      'Weiter'
+    );
+    expect(root.querySelector('.ff-tpl-secure span').textContent).toBe(
+      'Sichere Zahlung'
+    );
+  });
+
+  test('wallet-first uses the short divider and the card toggle text', async () => {
+    const { root } = await mount('wallet-first', {
+      texts: { or: 'oder', payWithCard: 'Mit Karte zahlen' },
+    });
+    expect(root.querySelector('.ff-tpl-divider span').textContent).toBe('oder');
+    expect(root.querySelector('.ff-tpl-card-toggle span').textContent).toBe(
+      'Mit Karte zahlen'
+    );
+  });
+
+  test('tiles name the card tile and the tab list from texts', async () => {
+    const { root } = await mount('tiles', {
+      texts: { methodCard: 'Karte', paymentMethod: 'Zahlungsart' },
+    });
+    expect(
+      root.querySelector('.ff-tpl-tile--payment-card span').textContent
+    ).toBe('Karte');
+    expect(root.querySelector('.ff-tpl-tiles').getAttribute('aria-label')).toBe(
+      'Zahlungsart'
+    );
+  });
+
+  test('texts are shown as text, never as markup', async () => {
+    const { root } = await mount('express', {
+      texts: { submit: '<img src=x onerror=alert(1)>' },
+    });
+    expect(root.querySelector('.ff-tpl-submit img')).toBeNull();
+    expect(root.querySelector('.ff-tpl-submit span').textContent).toBe(
+      '<img src=x onerror=alert(1)>'
+    );
+  });
+
+  test('the amount follows the locale and the payAmount text', async () => {
+    const { skin, root } = await mount('express', {
+      theme: { showAmount: true },
+      locale: 'de',
+      texts: { payAmount: 'Zahlen {amount}' },
+    });
+    skin.onAmountChange({ value: 999, currency: 'eur' });
+    expect(
+      root.querySelector('.ff-tpl-submit span').textContent.replace(/\s/g, ' ')
+    ).toBe('Zahlen 9,99 €');
+  });
+
+  test('a locale Intl rejects formats the amount in English', () => {
+    expect(
+      formatAmount({ value: 999, currency: 'usd' }, 'xx-invalid-locale!')
+    ).toBe('$9.99');
+  });
+
+  test('the success screen uses the success text', async () => {
+    const { skin, root } = await mount('express', {
+      texts: { success: 'Zahlung erfolgreich' },
+    });
+    skin.onSuccess();
+    expect(root.textContent).toContain('Zahlung erfolgreich');
+  });
+});
+
 test('rejects a non-template name', () => {
   const container = document.createElement('div');
   container.id = 'checkout';

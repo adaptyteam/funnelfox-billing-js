@@ -6,8 +6,10 @@ import type {
   CardInputSelectors,
   CheckoutConfig,
   CheckoutState,
+  CheckoutTexts,
   PaymentButtonElements,
 } from '../../types';
+import { fillText, resolveTexts } from '../../texts';
 import CardSkin from '../card';
 import {
   DEFAULT_BUTTONS_OPTIONS,
@@ -26,23 +28,38 @@ import {
 } from './theme';
 
 /** Minor units to a localized price, e.g. {999, 'usd'} -> "$9.99". Null when the currency is unknown. */
-export function formatAmount({
-  value,
-  currency,
-}: {
-  value: number;
-  currency: string;
-}): string | null {
+export function formatAmount(
+  {
+    value,
+    currency,
+  }: {
+    value: number;
+    currency: string;
+  },
+  locale?: string
+): string | null {
   try {
-    const format = new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: currency.toUpperCase(),
-    });
+    const format = currencyFormat(currency, locale);
     const digits = format.resolvedOptions().maximumFractionDigits;
     return format.format(value / Math.pow(10, digits));
   } catch {
     return null;
   }
+}
+
+function currencyFormat(currency: string, locale?: string) {
+  const options = {
+    style: 'currency' as const,
+    currency: currency.toUpperCase(),
+  };
+  if (locale) {
+    try {
+      return new Intl.NumberFormat(locale, options);
+    } catch {
+      return new Intl.NumberFormat('en-US', options);
+    }
+  }
+  return new Intl.NumberFormat('en-US', options);
 }
 
 const ALL_METHODS = [
@@ -77,6 +94,7 @@ export class TemplateSkin implements Skin {
   private readonly name: TemplateSkinName;
   private readonly theme: ResolvedTheme;
   private readonly showAmount: boolean;
+  private readonly texts: CheckoutTexts;
   private readonly order: PaymentMethod[];
   private excluded: Set<PaymentMethod>;
   private availableMethods: PaymentMethod[] = [];
@@ -105,6 +123,7 @@ export class TemplateSkin implements Skin {
     this.containerEl = containerEl;
     this.theme = resolveTheme(checkoutConfig.theme);
     this.showAmount = checkoutConfig.theme?.showAmount === true;
+    this.texts = resolveTexts(checkoutConfig.texts);
     const { order, excluded } = resolveMethodOrder(
       checkoutConfig.paymentMethodOrder
     );
@@ -115,7 +134,7 @@ export class TemplateSkin implements Skin {
   async init() {
     this.containerEl.insertAdjacentHTML(
       'beforeend',
-      templateMarkup(this.name, this.order)
+      templateMarkup(this.name, this.order, this.texts)
     );
     this.rootEl = this.containerEl.querySelector<HTMLElement>(
       ':scope > .ff-tpl:last-child'
@@ -336,7 +355,7 @@ export class TemplateSkin implements Skin {
     this.rootEl.classList.remove('is-loading');
     this.rootEl.removeAttribute('aria-busy');
     this.rootEl.classList.add('is-success');
-    this.rootEl.innerHTML = successMarkup();
+    this.rootEl.innerHTML = successMarkup(this.texts);
   };
 
   onDestroy = () => {
@@ -411,9 +430,11 @@ export class TemplateSkin implements Skin {
     if (!label) return;
     const text =
       this.showAmount && amount && amount.value > 0
-        ? formatAmount(amount)
+        ? formatAmount(amount, this.checkoutConfig.locale)
         : null;
-    label.textContent = text ? `Pay ${text}` : 'Continue';
+    label.textContent = text
+      ? fillText(this.texts.payAmount, { amount: text })
+      : this.texts.submit;
   };
 
   onStartPurchase = (paymentMethod: PaymentMethod) => {
