@@ -606,6 +606,33 @@ describe('Callback Pattern Tests', () => {
       ).not.toHaveProperty('onPaymentFail');
     });
 
+    test('setDisabled blocks the payment methods and a finished loader does not unblock them', async () => {
+      configure({ baseUrl: 'https://api.example.com', orgId: 'test-org' });
+      const checkout = await createCheckout({
+        priceId: 'price-123',
+        customer: { externalId: 'user-456', email: 'test@example.com' },
+        container: '#test-container',
+      });
+      const wrapper = (
+        checkout as unknown as {
+          primerWrapper: { disableButtons: jest.Mock };
+        }
+      ).primerWrapper;
+      wrapper.disableButtons.mockClear();
+
+      checkout.setDisabled(true);
+      expect(wrapper.disableButtons).toHaveBeenLastCalledWith(true);
+      (
+        checkout as unknown as { onLoaderChangeWithRace: (s: boolean) => void }
+      ).onLoaderChangeWithRace(true);
+      (
+        checkout as unknown as { onLoaderChangeWithRace: (s: boolean) => void }
+      ).onLoaderChangeWithRace(false);
+      expect(wrapper.disableButtons).toHaveBeenLastCalledWith(true);
+      checkout.setDisabled(false);
+      expect(wrapper.disableButtons).toHaveBeenLastCalledWith(false);
+    });
+
     test('createCheckout should call onError callback', async () => {
       configure({
         baseUrl: 'https://api.example.com',

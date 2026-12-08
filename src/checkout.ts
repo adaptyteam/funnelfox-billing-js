@@ -119,6 +119,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   baseUrl?: string;
   region?: string;
   checkoutConfig: CheckoutConfigWithCallbacks;
+  private isDisabledByHost = false;
   private paymentCallbacks: Pick<CheckoutConfigWithCallbacks, PaymentCallback>;
   callbacks: {
     onSuccess?: (result: PaymentResult) => void;
@@ -1148,6 +1149,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     return this.state === 'ready' && !this.isDestroyed;
   }
 
+  /** Blocks or unblocks every payment method, e.g. while the host moves the checkout to another price. */
+  setDisabled(disabled: boolean): void {
+    this.isDisabledByHost = disabled;
+    this.primerWrapper.disableButtons(disabled || this.counter > 0);
+  }
+
   isProcessing(): boolean {
     return ['processing', 'action_required'].includes(this.state as string);
   }
@@ -1281,7 +1288,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   }
   private onLoaderChangeWithRace = (state: boolean) => {
     const isLoading = !!(state ? ++this.counter : --this.counter);
-    this.primerWrapper.disableButtons(isLoading);
+    this.primerWrapper.disableButtons(isLoading || this.isDisabledByHost);
     this.emit(EVENTS.LOADER_CHANGE, isLoading);
   };
   showInitializingLoader() {

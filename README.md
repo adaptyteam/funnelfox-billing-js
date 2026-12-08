@@ -287,6 +287,10 @@ await checkout.updatePrice('price_yearly', undefined, {
 
 **Note:** Cannot update price while payment is processing.
 
+##### `setDisabled(disabled)`
+
+Blocks (`true`) or unblocks every payment method of the checkout, for example while your page moves it to another price. The checkout's own loader does not unblock what you blocked.
+
 ##### `getStatus()`
 
 Returns current checkout status.

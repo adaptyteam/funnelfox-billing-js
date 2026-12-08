@@ -374,6 +374,8 @@ export interface CheckoutInstance {
   isInState(state: CheckoutState): boolean;
   isReady(): boolean;
   isProcessing(): boolean;
+  /** Blocks or unblocks every payment method, e.g. while the host moves the checkout to another price. */
+  setDisabled(disabled: boolean): void;
 
   on(eventName: 'success', handler: (result: PaymentResult) => void): this;
   on(eventName: 'error', handler: (error: Error) => void): this;
