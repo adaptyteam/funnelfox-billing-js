@@ -4,11 +4,25 @@ import terser from '@rollup/plugin-terser';
 import typescript from '@rollup/plugin-typescript';
 import html from 'rollup-plugin-html';
 import postcss from 'rollup-plugin-import-css';
+import fs from 'fs';
+import path from 'path';
 
-const packageJson = {
-  name: '@funnelfox/billing',
-  version: '0.1.0',
-};
+const packageJson = JSON.parse(fs.readFileSync('./package.json', 'utf8'));
+
+const isBetaVersion = version => version.includes('-');
+const releaseCdnKey = version => version.split('.')[0];
+const betaCdnKey = version => version.replace(/\.\d+$/, '');
+const cdnKeyFor = version =>
+  isBetaVersion(version) ? betaCdnKey(version) : releaseCdnKey(version);
+
+const cdnBaseUrl = process.env.CDN_BASE_URL;
+if (process.env.CI && !cdnBaseUrl) {
+  throw new Error(
+    'CDN_BASE_URL must be set in CI: without it the /cdn entry is not built'
+  );
+}
+const cdnUrl = `${cdnBaseUrl}/funnelfox-billing/${cdnKeyFor(packageJson.version)}/index.js`;
+const sdkEntry = path.resolve('src/index.ts');
 
 const banner = `/**
  * ${packageJson.name} v${packageJson.version}
@@ -18,9 +32,54 @@ const banner = `/**
  * @license MIT
  */`;
 
+const primerCheckoutModule = path.resolve(
+  'src/utils/primer-checkout-module.ts'
+);
+
+// The UMD build runs without a bundler, so it imports primer-js from files shipped next to the SDK script.
+function umdPrimerCheckoutSource() {
+  return {
+    name: 'umd-primer-checkout-source',
+    async resolveId(source, importer, options) {
+      if (!source.endsWith('/primer-checkout-module')) {
+        return null;
+      }
+      const resolved = await this.resolve(source + '.ts', importer, {
+        ...options,
+        skipSelf: true,
+      });
+      if (resolved?.id !== primerCheckoutModule) {
+        return null;
+      }
+      return primerCheckoutModule.replace(/\.ts$/, '.umd.ts');
+    },
+  };
+}
+
+function copyPrimerCheckout() {
+  const source = path.resolve('node_modules/@primer-io/primer-js');
+  return {
+    name: 'copy-primer-checkout',
+    writeBundle() {
+      const target = path.resolve('dist/primer-js');
+      fs.cpSync(
+        path.join(source, 'dist/primer-loader.js'),
+        path.join(target, 'primer-loader.js')
+      );
+      fs.cpSync(path.join(source, 'dist/chunks'), path.join(target, 'chunks'), {
+        recursive: true,
+      });
+      fs.cpSync(
+        path.join(source, 'LICENSE.md'),
+        path.join(target, 'LICENSE.md')
+      );
+    },
+  };
+}
+
 const commonConfig = {
   input: 'src/index.ts',
-  external: ['@primer-io/checkout-web'],
+  external: ['@primer-io/checkout-web', '@primer-io/primer-js'],
   plugins: [
     typescript({
       tsconfig: './tsconfig.json',
@@ -54,10 +113,15 @@ const commonConfig = {
   ],
 };
 
-export default [
+const builds = [
   // UMD build for browser usage
   {
     ...commonConfig,
+    plugins: [
+      umdPrimerCheckoutSource(),
+      ...commonConfig.plugins,
+      copyPrimerCheckout(),
+    ],
     output: {
       file: 'dist/funnelfox-billing.js',
       format: 'umd',
@@ -84,6 +148,7 @@ export default [
       },
     },
     plugins: [
+      umdPrimerCheckoutSource(),
       ...commonConfig.plugins,
       terser({
         format: {
@@ -120,3 +185,53 @@ export default [
     },
   },
 ];
+
+const cdnBuilds = [
+  {
+    ...commonConfig,
+    output: {
+      dir: 'dist-cdn',
+      format: 'es',
+      entryFileNames: 'index.js',
+      chunkFileNames: 'chunk-[name]-[hash].js',
+      banner,
+    },
+    plugins: [
+      typescript({
+        tsconfig: './tsconfig.json',
+        outDir: 'dist-cdn',
+        sourceMap: false,
+        declaration: false,
+        noEmitOnError: false,
+      }),
+      ...commonConfig.plugins.slice(1),
+      terser({
+        format: {
+          comments: /^!/,
+        },
+      }),
+    ],
+  },
+
+  {
+    input: 'src/cdn.ts',
+    external: [sdkEntry],
+    makeAbsoluteExternalsRelative: false,
+    output: {
+      file: 'dist/funnelfox-billing.cdn.esm.js',
+      format: 'es',
+      paths: id => (id === sdkEntry ? cdnUrl : id),
+      banner,
+    },
+    plugins: [
+      typescript({
+        tsconfig: './tsconfig.json',
+        sourceMap: false,
+        declaration: false,
+        noEmitOnError: false,
+      }),
+    ],
+  },
+];
+
+export default cdnBaseUrl ? [...builds, ...cdnBuilds] : builds;

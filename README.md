@@ -23,8 +23,17 @@ A modern TypeScript SDK for subscription payments with Primer Headless Checkout 
 <link rel="stylesheet" href="https://sdk.primer.io/web/v2.59.10/Checkout.css" />
 
 <!-- Include Funnelfox Billing SDK -->
-<script src="https://unpkg.com/@funnelfox/billing@latest/dist/funnelfox-billing.min.js"></script>
+<script src="https://unpkg.com/@funnelfox/billing@0.17.1/dist/funnelfox-billing.min.js"></script>
 ```
+
+Pin the version in the URL, never `@latest`. On orgs that run Primer Checkout, the script build loads it lazily from
+`primer-js/` next to the SDK file, so the SDK and `primer-js/` must come from the same release; `@latest` could resolve
+them to different releases.
+
+To host the script build yourself, copy the whole `dist/` folder of one release: `funnelfox-billing.min.js` (or
+`funnelfox-billing.js`) together with the `primer-js/` folder beside it, under the same path. Load the SDK with a
+`<script src>` tag, since it finds `primer-js/` relative to its own URL, and serve `primer-js/` with CORS headers if
+it lives on another origin than the page. See [docs/primer-checkout.md](docs/primer-checkout.md).
 
 ### Via NPM
 
@@ -169,6 +178,8 @@ When using the default skin, the container element must have the following CSS p
 - `options.googlePayButtonContainer` (string, optional) - Container selector for Google Pay button
 - `options.applePayButtonContainer` (string, optional) - Container selector for Apple Pay button
 - `options.paymentMethodOrder` (array, optional) - Custom order for payment methods. Available values: `'PAYMENT_CARD'`, `'PAYPAL'`, `'GOOGLE_PAY'`, `'APPLE_PAY'`. Defaults to `['PAYMENT_CARD', 'PAYPAL', 'GOOGLE_PAY', 'APPLE_PAY']`
+- `options.template` (string, optional) - Layout of the built-in checkout: `'classic'` (default, unchanged), `'express'`, `'wallet-first'` or `'tiles'`. See [Checkout Templates](#checkout-templates)
+- `options.theme` (object, optional) - `{ accentColor, mode: 'light' | 'dark', borderRadius, showAmount }` for the non-classic templates. Ignored by `'classic'`
 - `options.onInitialized` (function, optional) - Initialized callback
 - `options.onSuccess` (function, optional) - Success callback
 - `options.onPending` (function, optional) - Called with `{ orderId }` when the payment went through on Primer Checkout but Billing has not confirmed the order yet; `onSuccess` or a failure follows once it settles. If it is still not settled after 15 minutes it stays pending: `checkout.checkOrderStatus()` (also on the object `initMethod` returns) asks Billing again and resolves to `'succeeded'`, `'failed'` or `'processing'`
@@ -334,7 +345,7 @@ if (checkout.isProcessing()) {
       rel="stylesheet"
       href="https://sdk.primer.io/web/v2.59.10/Checkout.css"
     />
-    <script src="https://unpkg.com/@funnelfox/billing@latest/dist/funnelfox-billing.min.js"></script>
+    <script src="https://unpkg.com/@funnelfox/billing@0.17.1/dist/funnelfox-billing.min.js"></script>
   </head>
   <body>
     <div id="price-selector">
@@ -591,6 +602,40 @@ const checkout = await createCheckout({
 - `'APPLE_PAY'` - Apple Pay payment
 
 By default, payment methods are shown in the order: Card, PayPal, Google Pay, Apple Pay. You can reorder them to match your business priorities or regional preferences.
+
+### Checkout Templates
+
+The built-in checkout (used when you don't pass `cardSelectors` / `paymentButtonSelectors`) comes in four layouts:
+
+| `template`            | Layout                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `'classic'` (default) | Accordion of radio cards, one per payment method. Omitting `template` gives exactly this, unchanged.                           |
+| `'express'`           | Wallet buttons on top, an "or pay with card" divider, the card form always open below.                                         |
+| `'wallet-first'`      | Like `'express'`, but the card form is collapsed behind a "Pay with card" toggle. Opens by itself when no wallet is available. |
+| `'tiles'`             | Payment methods as a row of tiles; the selected method's card form or wallet button shows below.                               |
+
+The device wallet works as before: Apple Pay where it's available, otherwise Google Pay. `paymentMethodOrder` sets the order of wallets (and of tiles); methods left out of it are hidden, but Primer still loads them (for example the PayPal script).
+
+Non-classic templates take theme tokens. They style the template's own markup and Primer's hosted card fields:
+
+```javascript
+const checkout = await createCheckout({
+  priceId: 'price_123',
+  customer: { externalId: 'user_456', email: 'user@example.com' },
+  container: '#checkout',
+  template: 'express',
+  theme: {
+    accentColor: '#ff6a13', // pay button, selected tile, focus ring
+    mode: 'dark', // 'light' (default) or 'dark'
+    borderRadius: 16, // px, 0–28, default 12
+    showAmount: true, // pay button reads "Pay $9.99" instead of "Continue" (default false)
+  },
+});
+```
+
+Use `mode: 'dark'` on a dark page: the template keeps the page background and switches text, fields and buttons to light-on-dark. Give `accentColor` as hex (`#rgb` or `#rrggbb`): the button text picks black or white for contrast from it, and any other value falls back to the default accent with a console warning. `theme` is ignored when `template` is `'classic'` or omitted. Your `paypal` / `googlePay` / `applePay` options still win over the template's button defaults.
+
+Templates apply to `createCheckout` only; `initMethod` and `createMethodGroup` render single methods and are not affected. With `showAmount`, the button shows the amount only while the client session knows it (an amount and a currency in the session, the `updatePrice` response, or the latest tax recalculation); otherwise, and while a price update is in flight, it reads "Continue".
 
 ### Using `initMethod` for Single Payment Methods
 

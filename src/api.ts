@@ -40,6 +40,7 @@ import {
 } from './one-click-3ds';
 import { PaymentMethod } from './enums';
 import { getErrorImage } from './utils/error-image';
+import { loadReportNow, reportCheckoutLoad } from './utils/load-report';
 import { sleep } from './utils/helpers';
 import sessionService from './shared/services/session-service';
 import { normalizeDisplayCurrency } from './utils/display-locale';
@@ -85,20 +86,41 @@ function resolveConfig(
 export async function createCheckout(
   options: CreateCheckoutOptions
 ): Promise<CheckoutInstance> {
+  const loadReport = {
+    entry: 'createCheckout' as const,
+    startedAt: loadReportNow(),
+  };
+  let checkout: CheckoutInstance | undefined;
   try {
     const { ...checkoutConfig } = options;
     // Which Primer SDK to load is known only from the session; each wrapper loads its own when it starts.
     const config = resolveConfig(options, 'createCheckout');
 
-    const checkout = new CheckoutInstance({
+    checkout = new CheckoutInstance({
       ...config,
       checkoutConfig: {
         ...checkoutConfig,
       },
+      loadReport,
     });
     await checkout.initialize();
     return checkout;
   } catch (error) {
+    if (checkout) {
+      checkout.reportLoadFailure(error);
+    } else {
+      reportCheckoutLoad(
+        {
+          ...loadReport,
+          orgId: options.orgId,
+          baseUrl: options.apiConfig?.baseUrl,
+          clientMetadata: options.clientMetadata,
+        },
+        'failed',
+        'checkout',
+        error?.code
+      );
+    }
     getErrorImage(options.orgId, {
       baseUrl: options.apiConfig?.baseUrl,
       message: error.message,
@@ -707,13 +729,13 @@ export async function initMethod(
   element: HTMLElement,
   options: InitMethodOptions
 ) {
+  const checkoutInstance = new CheckoutInstance({
+    orgId: options.orgId,
+    baseUrl: options.baseUrl,
+    checkoutConfig: methodCheckoutConfig(options),
+    loadReport: { entry: 'initMethod', startedAt: loadReportNow() },
+  });
   try {
-    const checkoutInstance = new CheckoutInstance({
-      orgId: options.orgId,
-      baseUrl: options.baseUrl,
-      checkoutConfig: methodCheckoutConfig(options),
-    });
-
     return await checkoutInstance.initMethod(method, element, {
       onRenderSuccess: options.onRenderSuccess,
       onRenderError: options.onRenderError,
@@ -727,6 +749,7 @@ export async function initMethod(
       onMethodsAvailable: options.onMethodsAvailable,
     });
   } catch (error) {
+    checkoutInstance.reportLoadFailure(error);
     getErrorImage(options.orgId, {
       baseUrl: options.baseUrl,
       message: error.message,
