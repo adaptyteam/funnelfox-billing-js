@@ -23,6 +23,9 @@ export const DEFAULTS = {
   MAX_RETRY_AFTER: 10000,
 } as const;
 
+// Share of page loads that send the checkout load-time report.
+export const LOAD_REPORT_SAMPLE_RATE = 0.1;
+
 export const CHECKOUT_STATES = {
   INITIALIZING: 'initializing',
   READY: 'ready',
