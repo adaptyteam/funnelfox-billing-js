@@ -22,9 +22,19 @@ events, same card skin and wallet buttons.
 
 Under the hood, on a `checkout` session:
 
-- **Loading.** Primer Checkout is imported at runtime from
-  `https://cdn.jsdelivr.net/npm/@primer-io/primer-js@<version>/+esm`, so it is not in the SDK bundle. The
-  checkout-web v2 script is not loaded, except for one-click 3DS (see below).
+- **Loading.** Primer Checkout (`@primer-io/primer-js`, pinned to one version) is imported on the first `checkout`
+  session, never at page load, and always from your own host:
+  - with a bundler (the ESM and CommonJS builds), the SDK imports the `@primer-io/primer-js` package, a dependency of
+    `@funnelfox/billing`, so your bundler serves it as a lazy chunk next to your other assets;
+  - with the `<script>` build (`funnelfox-billing.js` / `.min.js`), the package ships it in `dist/primer-js/` and the
+    SDK imports `primer-js/primer-loader.js` relative to its own script URL. Serve the whole `dist/` folder, not only
+    the SDK file. The SDK must be loaded with `<script src>`: without a script URL it cannot locate the module. If
+    the script comes from a public CDN such as unpkg, the module comes from the same CDN path, so pin the SDK
+    version in the URL instead of `@latest`; the server must send CORS headers for module scripts.
+
+  If the module does not load, `createCheckout` fails with `Failed to load Primer Checkout from <url>`; there is no
+  fallback to a third-party CDN. The checkout-web v2 script is not loaded, except for one-click 3DS (see below).
+  `getAvailablePaymentMethods` reads the method list from Primer Checkout too.
 - **One checkout per session.** Primer Checkout supports one `<primer-checkout>` per page. The SDK appends one
   hidden `<primer-checkout>` to `document.body` per client session, and every payment method renders inside a
   `<primer-provider>` in the container you passed. Several `initMethod` calls for the same session share it.
@@ -45,6 +55,10 @@ Under the hood, on a `checkout` session:
   after a success, so `onPaymentFail` comes only for a decline Billing confirms, and an order Billing still processes
   goes the pending way above.
 - **Cancel.** A closed wallet sheet is reported as a cancel (`onPaymentCancel`, `purchase-cancelled`), as before.
+- **Custom `cardSelectors`.** The SDK validates the cardholder name and postal code itself, and only the fields
+  you point it to. When the payment needs one of them (the name when `card.cardholderName.required`, the postal code
+  when Billing asks for it for the shopper's country) and `cardSelectors` has no field for it, the payment does not
+  start and `onError` / `onPaymentFail` get a `ConfigurationError` naming the field. Add the field to your markup.
 
 ## Visible differences
 
@@ -57,15 +71,20 @@ expiry date and CVV are Primer Checkout inputs styled through Primer's CSS token
   co-badged cards;
 - the CVV is always required.
 
+Apple Pay is offered only where the browser supports it natively (Safari, iOS), as with checkout-web v2, and there
+it replaces Google Pay, as before. Primer Checkout could also offer Apple Pay in other browsers through a QR code to an
+iPhone; that would hide Google Pay for every Chrome shopper, so it stays off.
+
 Wallet buttons keep their 54 px height and 28 px radius. PayPal shows only the PayPal button: PayPal's card button
 is turned off because cards go through the card form.
 
 ## Content Security Policy
 
-On top of what checkout-web v2 needs (`sdk.primer.io`, Primer API, wallet providers), allow:
+Primer Checkout needs nothing on top of what checkout-web v2 needs (`sdk.primer.io`, Primer API, wallet providers):
+the module comes from your own origin (see Loading above), so `script-src 'self'` covers it.
 
-- `script-src https://cdn.jsdelivr.net` for the Primer Checkout module;
-- `script-src https://applepay.cdn-apple.com` for Apple Pay outside Safari.
+Primer Checkout also loads Apple's Apple Pay scripts from `https://applepay.cdn-apple.com`. They are needed only for
+Apple Pay outside Safari, which the SDK does not offer, so blocking them only adds console errors.
 
 ## Browser support
 
@@ -81,5 +100,3 @@ loaded only when a challenge is needed. The decision and its evidence are in FFB
 
 - Apple Pay button height and corner radius cannot be set on Primer Checkout. The height follows the same token as
   the other wallets; it is not verified on a device yet.
-- `createCheckout` with custom `cardSelectors` inside `container` does not work on either Primer SDK: the
-  initialization loader replaces the container's content before the selectors are resolved.

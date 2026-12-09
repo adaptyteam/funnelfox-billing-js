@@ -9,6 +9,7 @@ import type {
   CardInputSelectors,
   CheckoutRenderOptions,
 } from './types';
+import { ConfigurationError } from './errors';
 import { isValidEmail } from './utils/validation';
 
 const TOKENS_STYLE_ID = 'ff-primer-card-tokens';
@@ -46,14 +47,26 @@ const TOKENS_CSS = `
   --primer-color-focus: transparent;
   display: block;
 }
+/* Primer's dialogs (3DS challenge) sit on z-index 1000 with no token to change it, so a page element above 1000
+   would cover the challenge. checkout-web v2 used 100000. The host is display: contents, which ignores z-index;
+   fixed keeps it out of the page flow (no extra gap in a flex or grid body). */
+primer-portal-dialog {
+  display: block;
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 100000;
+}
 /* Primer sizes a wallet button as 20 px + 2 x --primer-space-medium: 54 px, as in the legacy skin. */
 .ff-primer-wallet {
   --primer-space-medium: 17px;
 }
+/* The legacy hosted-input container is 3 px taller than its field: the gap under its inline iframe. */
 .ff-primer-card primer-input-card-number,
 .ff-primer-card primer-input-card-expiry,
 .ff-primer-card primer-input-cvv {
   display: block;
+  margin-bottom: 3px;
 }
 .ff-primer-card .ff-primer-cardholder-relay {
   position: absolute;
@@ -76,8 +89,57 @@ export function ensureTokens() {
 
 export interface PrimerCardForm {
   submit(): Promise<void>;
+  /**
+   * Validates the skin's own fields, showing their errors. A `ConfigurationError` means the markup has no field for
+   * something this payment requires, so the customer cannot fix it.
+   */
+  ownFieldsValid(): boolean | ConfigurationError;
   setDisabled(disabled: boolean): void;
   destroy(): void;
+}
+
+function cardFormNodes(
+  elements: CardInputElements | CardInputElementsWithButton
+): HTMLElement[] {
+  const nodes: (HTMLElement | undefined)[] = [
+    elements.cardNumber,
+    elements.expiryDate,
+    elements.cvv,
+    elements.cardholderName,
+    elements.emailAddress,
+  ];
+  if ('button' in elements) {
+    nodes.push(elements.button);
+  }
+  return nodes.filter((node): node is HTMLElement => Boolean(node));
+}
+
+function closestCommonAncestor(
+  nodes: HTMLElement[],
+  boundary: HTMLElement
+): HTMLElement {
+  let ancestor = nodes[0]?.parentElement;
+  while (ancestor && ancestor !== boundary) {
+    const current = ancestor;
+    if (nodes.every(node => current.contains(node))) {
+      return current;
+    }
+    ancestor = ancestor.parentElement;
+  }
+  return boundary;
+}
+
+/** The children of `root` from the first to the last one that holds a card field: wallet mounts around them stay put. */
+function cardFormRange(root: HTMLElement, nodes: HTMLElement[]): ChildNode[] {
+  const children = Array.from(root.childNodes);
+  const holdsCardField = (child: ChildNode) =>
+    nodes.some(node => child.contains(node));
+  const first = children.findIndex(holdsCardField);
+  let last = children.length - 1;
+  while (last > first && !holdsCardField(children[last])) {
+    last -= 1;
+  }
+  return first === -1 ? children : children.slice(first, last + 1);
 }
 
 /**
@@ -92,31 +154,36 @@ export function renderPrimerCardForm(
   setCardholderName: (cardholderName: string) => void
 ): PrimerCardForm {
   ensureTokens();
-  const formRoot =
-    elements.cardNumber.closest<HTMLElement>('.ff-card-form-container') ||
-    htmlNode;
+  const skinRoot = elements.cardNumber.closest<HTMLElement>(
+    '.ff-card-form-container'
+  );
+  const cardNodes = cardFormNodes(elements);
+  const formRoot = skinRoot || closestCommonAncestor(cardNodes, htmlNode);
+  const movedNodes = skinRoot
+    ? Array.from(formRoot.childNodes)
+    : cardFormRange(formRoot, cardNodes);
 
   const form = document.createElement('primer-card-form');
   form.setAttribute('hide-labels', '');
   const slot = document.createElement('div');
   slot.slot = 'card-form-content';
-  while (formRoot.firstChild) {
-    slot.appendChild(formRoot.firstChild);
-  }
+  formRoot.insertBefore(provider, movedNodes[0] ?? null);
+  slot.append(...movedNodes);
   form.appendChild(slot);
   provider.classList.add('ff-primer-card');
   provider.appendChild(form);
-  formRoot.appendChild(provider);
 
   const secureInputs: [HTMLElement, string, string][] = [
     [elements.cardNumber, 'primer-input-card-number', '1234 1234 1234 1234'],
     [elements.expiryDate, 'primer-input-card-expiry', 'MM/YY'],
     [elements.cvv, 'primer-input-cvv', '123'],
   ];
+  const addedNodes: HTMLElement[] = [];
   for (const [container, tag, placeholder] of secureInputs) {
     const input = document.createElement(tag);
     input.setAttribute('placeholder', placeholder);
     container.prepend(input);
+    addedNodes.push(input);
   }
 
   // Primer Checkout tokenizes the name from its hosted name iframe, and setCardholderName only reaches that iframe
@@ -128,6 +195,7 @@ export function renderPrimerCardForm(
     relay.setAttribute('inert', '');
     relay.appendChild(document.createElement('primer-input-card-holder-name'));
     slot.appendChild(relay);
+    addedNodes.push(relay);
   }
 
   const dispatchError = (
@@ -151,7 +219,7 @@ export function renderPrimerCardForm(
   const getCardholderError = () =>
     options.isCardholderNameRequired?.() &&
     !elements.cardholderName?.value.trim()
-      ? 'Please enter the cardholder name'
+      ? 'Name on card is required'
       : null;
 
   const onCardholderInput = (event: Event) => {
@@ -185,21 +253,37 @@ export function renderPrimerCardForm(
     dispatchError('postalCode', getPostalCodeError());
   };
 
-  const submit = async () => {
+  const getMissingFieldsError = () => {
+    const missing = [
+      options.isCardholderNameRequired?.() &&
+        !elements.cardholderName &&
+        'cardholderName',
+      options.isPostalCodeRequired?.() && !elements.postalCode && 'postalCode',
+    ].filter(Boolean);
+    return missing.length
+      ? new ConfigurationError(
+          `This payment requires ${missing.join(' and ')}, but cardSelectors has no field for it`
+        )
+      : null;
+  };
+  const validateOwnFields = () => {
     const cardholderError = getCardholderError();
     const emailError = getEmailError();
     const postalCodeError = getPostalCodeError();
     dispatchError('cardholderName', cardholderError);
     dispatchError('emailAddress', emailError);
     dispatchError('postalCode', postalCodeError);
-    if (cardholderError || emailError || postalCodeError) {
-      return;
-    }
+    return !cardholderError && !emailError && !postalCodeError;
+  };
+  const submit = async () => {
+    validateOwnFields();
     // A name typed before Primer's name iframe loaded never reached it.
     if (elements.cardholderName) {
       setCardholderName(elements.cardholderName.value);
     }
-    // The card form listens on itself: a submit dispatched on the document does not reach a form inside a provider.
+    // Primer validates and highlights its inputs only on a submit, so it gets one even when our fields are invalid;
+    // the payment it would then start is stopped by ownFieldsValid. The card form listens on itself: a submit
+    // dispatched on the document does not reach a form inside a provider.
     form.dispatchEvent(
       new CustomEvent('primer:card-submit', { bubbles: true, composed: true })
     );
@@ -209,6 +293,7 @@ export function renderPrimerCardForm(
   };
 
   const button = 'button' in elements ? elements.button : undefined;
+  const buttonType = button?.getAttribute('type');
   if (button) {
     // A submit-type button inside the card form would be submitted by Primer too, past our validation.
     button.type = 'button';
@@ -229,6 +314,7 @@ export function renderPrimerCardForm(
 
   return {
     submit,
+    ownFieldsValid: () => getMissingFieldsError() ?? validateOwnFields(),
     setDisabled: (disabled: boolean) => {
       form.toggleAttribute('disabled', disabled);
       for (const field of ownFields) {
@@ -243,6 +329,19 @@ export function renderPrimerCardForm(
       elements.countrySelector?.removeEventListener('change', onCountryChange);
       elements.postalCode?.removeEventListener('input', onPostalCodeInput);
       button?.removeEventListener('click', onButtonClick);
+      if (typeof buttonType === 'string') {
+        button?.setAttribute('type', buttonType);
+      } else {
+        button?.removeAttribute('type');
+      }
+      // The markup belongs to the page, which may render a checkout into it again.
+      for (const node of addedNodes) {
+        node.remove();
+      }
+      const anchor = provider.parentNode === formRoot ? provider : null;
+      for (const node of Array.from(slot.childNodes)) {
+        formRoot.insertBefore(node, anchor);
+      }
     },
   };
 }
