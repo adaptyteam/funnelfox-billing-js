@@ -5,6 +5,7 @@
 import CheckoutInstance from './checkout';
 import APIClient, { getResponseErrorCodes } from './api-client';
 import PrimerWrapper from './primer-wrapper';
+import PrimerCheckoutWrapper from './primer-checkout-wrapper';
 import { DEFAULT_BUTTONS_OPTIONS, DEFAULTS } from './constants';
 import * as constants from './constants';
 import type {
@@ -39,6 +40,7 @@ import {
 } from './one-click-3ds';
 import { PaymentMethod } from './enums';
 import { getErrorImage } from './utils/error-image';
+import { loadReportNow, reportCheckoutLoad } from './utils/load-report';
 import { sleep } from './utils/helpers';
 import sessionService from './shared/services/session-service';
 import { normalizeDisplayCurrency } from './utils/display-locale';
@@ -84,24 +86,41 @@ function resolveConfig(
 export async function createCheckout(
   options: CreateCheckoutOptions
 ): Promise<CheckoutInstance> {
+  const loadReport = {
+    entry: 'createCheckout' as const,
+    startedAt: loadReportNow(),
+  };
+  let checkout: CheckoutInstance | undefined;
   try {
     const { ...checkoutConfig } = options;
-
-    // Ensure Primer SDK is loaded before creating checkout
-    const primerWrapper = new PrimerWrapper();
-    await primerWrapper.ensurePrimerLoaded();
-
+    // Which Primer SDK to load is known only from the session; each wrapper loads its own when it starts.
     const config = resolveConfig(options, 'createCheckout');
 
-    const checkout = new CheckoutInstance({
+    checkout = new CheckoutInstance({
       ...config,
       checkoutConfig: {
         ...checkoutConfig,
       },
+      loadReport,
     });
     await checkout.initialize();
     return checkout;
   } catch (error) {
+    if (checkout) {
+      checkout.reportLoadFailure(error);
+    } else {
+      reportCheckoutLoad(
+        {
+          ...loadReport,
+          orgId: options.orgId,
+          baseUrl: options.apiConfig?.baseUrl,
+          clientMetadata: options.clientMetadata,
+        },
+        'failed',
+        'checkout',
+        error?.code
+      );
+    }
     getErrorImage(options.orgId, {
       baseUrl: options.apiConfig?.baseUrl,
       message: error.message,
@@ -710,18 +729,19 @@ export async function initMethod(
   element: HTMLElement,
   options: InitMethodOptions
 ) {
+  const checkoutInstance = new CheckoutInstance({
+    orgId: options.orgId,
+    baseUrl: options.baseUrl,
+    checkoutConfig: methodCheckoutConfig(options),
+    loadReport: { entry: 'initMethod', startedAt: loadReportNow() },
+  });
   try {
-    const checkoutInstance = new CheckoutInstance({
-      orgId: options.orgId,
-      baseUrl: options.baseUrl,
-      checkoutConfig: methodCheckoutConfig(options),
-    });
-
     return await checkoutInstance.initMethod(method, element, {
       onRenderSuccess: options.onRenderSuccess,
       onRenderError: options.onRenderError,
       onLoaderChange: options.onLoaderChange,
       onPaymentSuccess: options.onPaymentSuccess,
+      onPaymentPending: options.onPaymentPending,
       onPaymentFail: options.onPaymentFail,
       onPaymentCancel: options.onPaymentCancel,
       onErrorMessageChange: options.onErrorMessageChange,
@@ -729,6 +749,7 @@ export async function initMethod(
       onMethodsAvailable: options.onMethodsAvailable,
     });
   } catch (error) {
+    checkoutInstance.reportLoadFailure(error);
     getErrorImage(options.orgId, {
       baseUrl: options.baseUrl,
       message: error.message,
@@ -762,6 +783,9 @@ export async function getAvailablePaymentMethods(params: {
     if (!clientToken) {
       throw new Error('Error creating simple client session');
     }
+    if (response.data.primer_sdk === 'checkout') {
+      return await getPrimerCheckoutPaymentMethods(clientToken);
+    }
 
     return await new Promise<PaymentMethod[]>((resolve, reject) => {
       const primerWrapper = new PrimerWrapper();
@@ -787,6 +811,35 @@ export async function getAvailablePaymentMethods(params: {
     });
     throw error;
   }
+}
+
+const noop = () => undefined;
+
+async function getPrimerCheckoutPaymentMethods(
+  clientToken: string
+): Promise<PaymentMethod[]> {
+  // Nothing is rendered, so no payment can start and the hooks are never called.
+  const primerWrapper = new PrimerCheckoutWrapper({
+    beforePayment: async () => undefined,
+    approve: async () => undefined,
+    onSuccess: noop,
+    onFailure: noop,
+    onCancel: noop,
+  });
+  let methods: PaymentMethod[] = [];
+  try {
+    await primerWrapper.initializeHeadlessCheckout(clientToken, {
+      onTokenizeSuccess: noop,
+      onResumeSuccess: noop,
+      onAvailablePaymentMethodsLoad: loaded => {
+        methods = loaded;
+      },
+      paypal: DEFAULT_BUTTONS_OPTIONS[PaymentMethod.PAYPAL],
+    });
+  } finally {
+    await primerWrapper.destroy();
+  }
+  return methods;
 }
 
 export async function createStripeCardForm(
