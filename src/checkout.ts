@@ -2,6 +2,11 @@
  * @fileoverview Checkout instance manager for Funnefox SDK
  */
 
+import {
+  reportCheckoutLoad,
+  type LoadReportEntry,
+  type LoadReportTarget,
+} from './utils/load-report';
 import EventEmitter from './utils/event-emitter';
 import PrimerWrapper from './primer-wrapper';
 import PrimerCheckoutWrapper, {
@@ -165,6 +170,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private shouldApplySessionCardholderNameConfig: boolean;
   private cardSessionFieldConfig: CardSessionFieldConfig = {};
   private isTelemetryEnabled = false;
+  private loadReportTarget?: LoadReportTarget;
+  private loadReportedMethods = new Set<string>();
+  private loadPendingMethod?: PaymentMethod;
   private telemetryCleanup: (() => void) | null = null;
   private telemetryPaymentMethod?: PaymentMethod;
   private readonly group?: CheckoutGroup;
@@ -176,6 +184,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     region?: string;
     checkoutConfig: CheckoutConfigWithCallbacks;
     group?: CheckoutGroup;
+    loadReport?: { entry: LoadReportEntry; startedAt: number };
   }) {
     super();
     this.group = config.group;
@@ -184,6 +193,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.baseUrl = config.baseUrl;
     this.region = config.region;
     this.checkoutConfig = { ...config.checkoutConfig };
+    if (config.loadReport) {
+      this.loadReportTarget = {
+        orgId: this.orgId,
+        baseUrl: this.baseUrl,
+        clientMetadata: this.checkoutConfig.clientMetadata,
+        ...config.loadReport,
+      };
+    }
 
     this.callbacks = {
       onSuccess: this.checkoutConfig.onSuccess,
@@ -1056,12 +1073,39 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   }
 
   private handleMethodRender = (method: PaymentMethod) => {
+    this.reportLoad('ready', method);
     this.emit(EVENTS.METHOD_RENDER, method);
   };
 
   private handleMethodRenderError = (method: PaymentMethod) => {
+    this.reportLoad('failed', method);
     this.emit(EVENTS.METHOD_RENDER_ERROR, method);
   };
+
+  private reportLoad(
+    outcome: 'ready' | 'failed',
+    method: string,
+    code?: string
+  ): void {
+    if (!this.loadReportTarget || this.loadReportedMethods.has(method)) {
+      return;
+    }
+    this.loadReportedMethods.add(method);
+    reportCheckoutLoad(this.loadReportTarget, outcome, method, code);
+  }
+
+  /** Reports a load that failed before any method rendered, e.g. on the session request. */
+  reportLoadFailure(error: unknown): void {
+    if (this.loadReportedMethods.size > 0) {
+      return;
+    }
+    const code = (error as { code?: unknown } | undefined)?.code;
+    this.reportLoad(
+      'failed',
+      this.loadPendingMethod ?? 'checkout',
+      typeof code === 'string' ? code : undefined
+    );
+  }
 
   private handleSubmit = (isSubmitting: boolean) => {
     this.onLoaderChangeWithRace(isSubmitting);
@@ -1582,6 +1626,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     callbacks: InitMethodCallbacks
   ) {
     this._ensureNotDestroyed();
+    this.loadPendingMethod = method;
     if (!this.isReady()) {
       await this.createSession();
     }
