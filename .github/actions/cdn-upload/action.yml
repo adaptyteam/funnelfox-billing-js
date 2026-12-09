@@ -1,0 +1,49 @@
+name: Upload to CDN
+description: Write meta.json for the build in dist-cdn/ and upload it to funnelfox-billing/<key>/ in R2, chunks first, index.js and meta.json last. Needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY of the R2 token in env.
+
+inputs:
+  version:
+    description: Version written to meta.json, e.g. 0.17.2 or 0.17.1-pay-123.4
+    required: true
+  key:
+    description: Folder under funnelfox-billing/, e.g. 0.17.2 or 0.17.1-pay-123
+    required: true
+  cache-control:
+    description: Cache-Control of index.js and meta.json; chunks have hashed names and are always immutable
+    required: true
+  bucket:
+    description: R2 bucket
+    required: true
+  endpoint:
+    description: R2 S3 API endpoint
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Upload the build
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        KEY: ${{ inputs.key }}
+        CACHE_CONTROL: ${{ inputs.cache-control }}
+        R2_BUCKET: ${{ inputs.bucket }}
+        R2_ENDPOINT: ${{ inputs.endpoint }}
+        AWS_DEFAULT_REGION: auto
+      run: |
+        jq -n \
+          --arg version "$VERSION" \
+          --arg gitSha "$GITHUB_SHA" \
+          --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          '{version: $version, gitSha: $gitSha, builtAt: $builtAt}' > dist-cdn/meta.json
+
+        aws s3 cp dist-cdn/ "s3://${R2_BUCKET}/funnelfox-billing/${KEY}/" --recursive \
+          --exclude '*' --include 'chunk-*.js' \
+          --endpoint-url "$R2_ENDPOINT" --cache-control "public, max-age=31536000, immutable" \
+          --content-type "application/javascript; charset=utf-8" --only-show-errors
+        aws s3 cp dist-cdn/index.js "s3://${R2_BUCKET}/funnelfox-billing/${KEY}/index.js" \
+          --endpoint-url "$R2_ENDPOINT" --cache-control "$CACHE_CONTROL" \
+          --content-type "application/javascript; charset=utf-8" --only-show-errors
+        aws s3 cp dist-cdn/meta.json "s3://${R2_BUCKET}/funnelfox-billing/${KEY}/meta.json" \
+          --endpoint-url "$R2_ENDPOINT" --cache-control "$CACHE_CONTROL" \
+          --content-type "application/json; charset=utf-8" --only-show-errors

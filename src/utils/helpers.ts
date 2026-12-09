@@ -54,6 +54,8 @@ export function resolveTaxDisplay(source: {
   tax_inclusive_amount?: number;
   tax_breakdown?: TaxBreakdownEntryResponse[];
   update_total_in_funnel?: boolean;
+  recurring_amount_total?: number | null;
+  recurring_tax_amount?: number | null;
 }): Pick<
   TaxInfo,
   | 'taxAmount'
@@ -61,12 +63,20 @@ export function resolveTaxDisplay(source: {
   | 'taxRate'
   | 'taxBreakdown'
   | 'updateTotalInFunnel'
+  | 'recurringAmountTotal'
+  | 'recurringTaxAmount'
 > {
   return {
     ...resolveTaxAmount(source),
     ...resolveTaxBreakdown(source.tax_breakdown),
     ...(source.update_total_in_funnel != null
       ? { updateTotalInFunnel: source.update_total_in_funnel }
+      : {}),
+    ...(source.recurring_amount_total != null
+      ? { recurringAmountTotal: source.recurring_amount_total }
+      : {}),
+    ...(source.recurring_tax_amount != null
+      ? { recurringTaxAmount: source.recurring_tax_amount }
       : {}),
   };
 }

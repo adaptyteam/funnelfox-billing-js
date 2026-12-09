@@ -307,6 +307,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stripe.js is no longer downloaded when the SDK is imported: it loads only once a client session returns a Stripe key. Checkouts and funnels without Stripe stop requesting `js.stripe.com` and opening Stripe's `m.stripe.network` frame (~258 kB on every page). On Stripe checkouts the script now starts loading after the client session instead of with the page. (FFB-647)
 - One-click 3DS: when `threeDSTimeoutMs` runs out on a native Primer 3DS challenge (`3DS_AUTHENTICATION`), the bank window now closes together with the switch to the fallback. Before, it stayed on top of the page with no way to close it, and only a reload helped. (FFB-864)
 
+## [0.18.0] - 2026-12-04
+
+- New entry `@funnelfox/billing/cdn` with the same exports and types as `@funnelfox/billing`: it loads the SDK from `https://cdn.fnlfx.com/funnelfox-billing/<major>/index.js`, so minor and patch releases reach apps that use it without a package bump once the **Switch CDN version** workflow points `<major>/` to them. Under Node (SSR) it resolves to the bundled SDK. The root entry is unchanged. Every release is also uploaded to `funnelfox-billing/<version>/` on the CDN. (PAY-582)
+- `TaxInfo` now carries `recurringAmountTotal` and `recurringTaxAmount` from Billing's `recurring_amount_total` and `recurring_tax_amount`, in every `onTaxChange` (Primer, Stripe card form, wallet, method group): the regular charge after any trial or intro with tax on top, and that tax. Billing reports them for trial plans too, where `amountTotal` is the first payment (0 for a free trial), so the host can show a trial plan's regular price with tax. Omitted when Billing does not send them. (PAY-465)
+
 ## [Unreleased]
 
 - Checkout runs on Primer Checkout (`@primer-io/primer-js`) when the client session says `primer_sdk: 'checkout'`; other sessions keep checkout-web v2. Same `createCheckout` / `Billing.initMethod` calls, callbacks and events. Details: [docs/primer-checkout.md](./docs/primer-checkout.md)

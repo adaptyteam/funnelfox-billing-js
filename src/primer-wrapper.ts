@@ -253,6 +253,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
             onCardInputValueChange: options.onCardInputValueChange,
             isCardholderNameRequired: options.isCardholderNameRequired,
             isPostalCodeRequired: options.isPostalCodeRequired,
+            cardInputStyle: options.cardInputStyle,
           }
         );
         this.paymentMethodsInterfaces.push(cardInterface);
@@ -284,6 +285,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
       isPostalCodeRequired,
       onMethodRenderError,
       onMethodRender,
+      cardInputStyle,
     }: CheckoutRenderOptions
   ): Promise<PaymentMethodInterface> {
     try {
@@ -429,17 +431,17 @@ class PrimerWrapper implements PrimerWrapperInterface {
         cardNumberInput.render(elements.cardNumber, {
           placeholder: '1234 1234 1234 1234',
           ariaLabel: 'Card number',
-          style: inputStyle,
+          style: cardInputStyle || inputStyle,
         }),
         expiryInput.render(elements.expiryDate, {
           placeholder: 'MM/YY',
           ariaLabel: 'Expiry date',
-          style: inputStyle,
+          style: cardInputStyle || inputStyle,
         }),
         cvvInput.render(elements.cvv, {
           placeholder: '123',
           ariaLabel: 'CVV',
-          style: inputStyle,
+          style: cardInputStyle || inputStyle,
         }),
       ]);
       const onDestroy = () => {
@@ -538,6 +540,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
       onCardInputValueChange,
       isCardholderNameRequired,
       isPostalCodeRequired,
+      cardInputStyle,
     } = checkoutRenderOptions;
     await this.initializeHeadlessCheckout(clientToken, checkoutOptions);
     onMethodsAvailable?.(this.availableMethods);
@@ -554,6 +557,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
             onCardInputValueChange,
             isCardholderNameRequired,
             isPostalCodeRequired,
+            cardInputStyle,
           });
         } else {
           const buttonElementsMap = {

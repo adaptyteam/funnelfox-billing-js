@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Checkout templates preview (mock Primer)</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 24px 16px;
+        font-family:
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          Roboto,
+          sans-serif;
+        background: #ffffff;
+        color: #111318;
+      }
+      body.dark {
+        background: #0f1115;
+        color: #f1f2f5;
+      }
+      h1 {
+        font-size: 16px;
+        margin: 0 0 4px;
+        text-align: center;
+      }
+      .meta {
+        font-size: 11px;
+        opacity: 0.55;
+        text-align: center;
+        margin: 0 0 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <!--
+      Offline preview of the built-in checkout UI. The real SDK and skins render; Primer and the
+      billing API are replaced by stand-ins, so hosted card fields and wallet buttons are drawn
+      from the exact styles/options the SDK hands to Primer, not by Primer itself.
+      Params: template, mode, accent, radius, device=ios|android, order
+    -->
+    <h1 id="title"></h1>
+    <p class="meta" id="meta"></p>
+    <div id="checkout"></div>
+    <script>
+      (function () {
+        const p = new URLSearchParams(location.search);
+        const device = p.get('device') === 'android' ? 'android' : 'ios';
+        const css = s => {
+          const b = (s && s.input && s.input.base) || {};
+          return {
+            height: b.height || '36px',
+            border: `${b.borderWidth || '1px'} ${b.borderStyle || 'solid'} ${b.borderColor || '#ddd'}`,
+            borderRadius: typeof b.borderRadius === 'number' ? b.borderRadius + 'px' : b.borderRadius || '6px',
+            background: b.background || 'transparent',
+            color: (b.placeholder && b.placeholder.color) || '#999',
+            padding: `0 ${b.paddingHorizontal || 10}px`,
+            fontSize: b.fontSize || '16px',
+          };
+        };
+        const hostedInput = () => ({
+          render(el, opts) {
+            const box = document.createElement('div');
+            Object.assign(box.style, css(opts.style), {
+              display: 'flex',
+              alignItems: 'center',
+              boxSizing: 'border-box',
+              width: '100%',
+            });
+            box.textContent = opts.placeholder;
+            el.appendChild(box);
+            return Promise.resolve();
+          },
+          addEventListener() {},
+          setDisabled() {},
+          focus() {},
+          blur() {},
+        });
+        const noop = () => Promise.resolve({ valid: false, validationErrors: [] });
+        const manager = (type, opts) =>
+          new Proxy(
+            {
+              createHostedInputs: () => ({
+                cardNumberInput: hostedInput(),
+                expiryInput: hostedInput(),
+                cvvInput: hostedInput(),
+              }),
+              createButton: () => ({
+                render(container) {
+                  const b = document.createElement('div');
+                  const r = opts.paypal && opts.paypal.buttonShape === 'rect' ? '6px' : '24px';
+                  const base = {
+                    height: '48px',
+                    borderRadius: type === 'PAYPAL' ? r : '8px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontWeight: '600',
+                    fontSize: '16px',
+                    fontFamily: '-apple-system, system-ui, sans-serif',
+                  };
+                  if (type === 'PAYPAL') {
+                    Object.assign(b.style, base, { background: '#ffc439', color: '#003087', fontStyle: 'italic', fontWeight: '800' });
+                    b.textContent = 'PayPal';
+                  } else if (type === 'APPLE_PAY') {
+                    const white = opts.applePay && opts.applePay.buttonStyle === 'white';
+                    Object.assign(b.style, base, { background: white ? '#fff' : '#000', color: white ? '#000' : '#fff' });
+                    b.textContent = 'Continue with  Pay';
+                  } else {
+                    const white = opts.googlePay && opts.googlePay.buttonColor === 'white';
+                    Object.assign(b.style, base, { background: white ? '#fff' : '#000', color: white ? '#000' : '#fff', borderRadius: '24px' });
+                    b.textContent = 'Pay with G Pay';
+                  }
+                  container.appendChild(b);
+                  return Promise.resolve();
+                },
+                clean() {},
+                setDisabled() {},
+              }),
+            },
+            { get: (t, k) => (k in t ? t[k] : k === 'then' ? undefined : noop) }
+          );
+        window.Primer = {
+          createHeadless: async (token, opts) => ({
+            async start() {
+              const wallet = device === 'ios' ? 'APPLE_PAY' : 'GOOGLE_PAY';
+              opts.onAvailablePaymentMethodsLoad([
+                { type: 'PAYMENT_CARD' },
+                { type: wallet },
+                { type: 'PAYPAL' },
+              ]);
+            },
+            createPaymentMethodManager: async type => manager(type, opts),
+            refreshClientSession: async () => {},
+          }),
+        };
+        const realFetch = window.fetch;
+        window.fetch = async url => {
+          const body = /create_client_session/.test(String(url))
+            ? { status: 'success', data: { client_token: 'mock', order_id: 'mock-order' } }
+            : { status: 'success', data: {} };
+          return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        };
+        window.__realFetch = realFetch;
+      })();
+    </script>
+    <script src="../../dist/funnelfox-billing.js"></script>
+    <script>
+      const p = new URLSearchParams(location.search);
+      const template = p.get('template') || undefined;
+      const mode = p.get('mode') || undefined;
+      if (mode === 'dark') document.body.classList.add('dark');
+      const theme = {
+        mode,
+        accentColor: p.get('accent') || undefined,
+        borderRadius: p.get('radius') ? Number(p.get('radius')) : undefined,
+      };
+      document.getElementById('title').textContent = template || 'classic (default)';
+      document.getElementById('meta').textContent =
+        (p.get('device') === 'android' ? 'Android' : 'iOS') + ' · ' + JSON.stringify(theme);
+      window.Billing.createCheckout({
+        orgId: 'preview',
+        priceId: 'preview',
+        customer: { externalId: 'preview', email: 'preview@example.com', countryCode: 'US' },
+        container: '#checkout',
+        template,
+        theme,
+        paymentMethodOrder: p.get('order') ? p.get('order').split(',') : undefined,
+        apiConfig: { baseUrl: 'https://preview.invalid' },
+        // Native Apple Pay button types need Apple's script (Safari only); the preview draws a plain one.
+        applePay: { buttonType: 'plain' },
+      }).then(
+        c => (window.__ready = true),
+        e => (document.getElementById('meta').textContent += ' · error: ' + e.message)
+      );
+    </script>
+  </body>
+</html>

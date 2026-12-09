@@ -86,11 +86,13 @@
     margin: 4px 0 10px;
   }
 
-  #cvvInput {
+  #cvvInput,
+  [data-ff-id='cvvInput'] {
     position: relative;
   }
 
-  #cvvInput > svg {
+  #cvvInput > svg,
+  [data-ff-id='cvvInput'] > svg {
     z-index: 1;
     position: absolute;
     top: 5px;

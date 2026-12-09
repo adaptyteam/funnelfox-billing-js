@@ -8,6 +8,11 @@ on:
 jobs:
   publish-release:
     runs-on: ubuntu-latest
+    env:
+      CDN_BASE_URL: ${{ vars.CDN_BASE_URL }}
+    concurrency:
+      group: funnelfox-billing-cdn
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -50,5 +55,42 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Release version
+        id: release
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          if npm view "@funnelfox/billing@${VERSION}" version >/dev/null 2>&1; then
+            echo "on_npm=true" >> "$GITHUB_OUTPUT"
+            echo "@funnelfox/billing@${VERSION} is already on npm, skipping npm publish"
+          fi
+
       - name: Publish
+        if: steps.release.outputs.on_npm != 'true'
         run: npm publish --access public
+
+      - name: Upload to CDN
+        uses: ./.github/actions/cdn-upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        with:
+          version: ${{ steps.release.outputs.version }}
+          key: ${{ steps.release.outputs.version }}
+          cache-control: public, max-age=31536000, immutable
+          bucket: ${{ secrets.R2_BUCKET }}
+          endpoint: ${{ secrets.R2_ENDPOINT }}
+
+      # The CDN is switched to a new release by hand for now: run the "Switch CDN version" workflow.
+      # To switch it automatically after every release, delete the `if: false` line below.
+      - name: Switch CDN to this version
+        if: false
+        uses: ./.github/actions/cdn-switch
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        with:
+          version: ${{ github.ref_name }}
+          bucket: ${{ secrets.R2_BUCKET }}
+          endpoint: ${{ secrets.R2_ENDPOINT }}
+          cdn-base-url: ${{ vars.CDN_BASE_URL }}
