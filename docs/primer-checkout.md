@@ -55,6 +55,10 @@ Under the hood, on a `checkout` session:
   after a success, so `onPaymentFail` comes only for a decline Billing confirms, and an order Billing still processes
   goes the pending way above.
 - **Cancel.** A closed wallet sheet is reported as a cancel (`onPaymentCancel`, `purchase-cancelled`), as before.
+- **Custom `cardSelectors`.** The SDK validates the cardholder name and postal code itself, and only the fields
+  you point it to. When the payment needs one of them (the name when `card.cardholderName.required`, the postal code
+  when Billing asks for it for the shopper's country) and `cardSelectors` has no field for it, the payment does not
+  start and `onError` / `onPaymentFail` get a `ConfigurationError` naming the field. Add the field to your markup.
 
 ## Visible differences
 
@@ -96,5 +100,3 @@ loaded only when a challenge is needed. The decision and its evidence are in FFB
 
 - Apple Pay button height and corner radius cannot be set on Primer Checkout. The height follows the same token as
   the other wallets; it is not verified on a device yet.
-- `createCheckout` with custom `cardSelectors` inside `container` does not work on either Primer SDK: the
-  initialization loader replaces the container's content before the selectors are resolved.

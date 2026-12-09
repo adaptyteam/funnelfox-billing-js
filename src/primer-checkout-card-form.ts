@@ -9,6 +9,7 @@ import type {
   CardInputSelectors,
   CheckoutRenderOptions,
 } from './types';
+import { ConfigurationError } from './errors';
 import { isValidEmail } from './utils/validation';
 
 const TOKENS_STYLE_ID = 'ff-primer-card-tokens';
@@ -88,10 +89,57 @@ export function ensureTokens() {
 
 export interface PrimerCardForm {
   submit(): Promise<void>;
-  /** Validates the skin's own fields, showing their errors. */
-  ownFieldsValid(): boolean;
+  /**
+   * Validates the skin's own fields, showing their errors. A `ConfigurationError` means the markup has no field for
+   * something this payment requires, so the customer cannot fix it.
+   */
+  ownFieldsValid(): boolean | ConfigurationError;
   setDisabled(disabled: boolean): void;
   destroy(): void;
+}
+
+function cardFormNodes(
+  elements: CardInputElements | CardInputElementsWithButton
+): HTMLElement[] {
+  const nodes: (HTMLElement | undefined)[] = [
+    elements.cardNumber,
+    elements.expiryDate,
+    elements.cvv,
+    elements.cardholderName,
+    elements.emailAddress,
+  ];
+  if ('button' in elements) {
+    nodes.push(elements.button);
+  }
+  return nodes.filter((node): node is HTMLElement => Boolean(node));
+}
+
+function closestCommonAncestor(
+  nodes: HTMLElement[],
+  boundary: HTMLElement
+): HTMLElement {
+  let ancestor = nodes[0]?.parentElement;
+  while (ancestor && ancestor !== boundary) {
+    const current = ancestor;
+    if (nodes.every(node => current.contains(node))) {
+      return current;
+    }
+    ancestor = ancestor.parentElement;
+  }
+  return boundary;
+}
+
+/** The children of `root` from the first to the last one that holds a card field: wallet mounts around them stay put. */
+function cardFormRange(root: HTMLElement, nodes: HTMLElement[]): ChildNode[] {
+  const children = Array.from(root.childNodes);
+  const holdsCardField = (child: ChildNode) =>
+    nodes.some(node => child.contains(node));
+  const first = children.findIndex(holdsCardField);
+  let last = children.length - 1;
+  while (last > first && !holdsCardField(children[last])) {
+    last -= 1;
+  }
+  return first === -1 ? children : children.slice(first, last + 1);
 }
 
 /**
@@ -106,31 +154,36 @@ export function renderPrimerCardForm(
   setCardholderName: (cardholderName: string) => void
 ): PrimerCardForm {
   ensureTokens();
-  const formRoot =
-    elements.cardNumber.closest<HTMLElement>('.ff-card-form-container') ||
-    htmlNode;
+  const skinRoot = elements.cardNumber.closest<HTMLElement>(
+    '.ff-card-form-container'
+  );
+  const cardNodes = cardFormNodes(elements);
+  const formRoot = skinRoot || closestCommonAncestor(cardNodes, htmlNode);
+  const movedNodes = skinRoot
+    ? Array.from(formRoot.childNodes)
+    : cardFormRange(formRoot, cardNodes);
 
   const form = document.createElement('primer-card-form');
   form.setAttribute('hide-labels', '');
   const slot = document.createElement('div');
   slot.slot = 'card-form-content';
-  while (formRoot.firstChild) {
-    slot.appendChild(formRoot.firstChild);
-  }
+  formRoot.insertBefore(provider, movedNodes[0] ?? null);
+  slot.append(...movedNodes);
   form.appendChild(slot);
   provider.classList.add('ff-primer-card');
   provider.appendChild(form);
-  formRoot.appendChild(provider);
 
   const secureInputs: [HTMLElement, string, string][] = [
     [elements.cardNumber, 'primer-input-card-number', '1234 1234 1234 1234'],
     [elements.expiryDate, 'primer-input-card-expiry', 'MM/YY'],
     [elements.cvv, 'primer-input-cvv', '123'],
   ];
+  const addedNodes: HTMLElement[] = [];
   for (const [container, tag, placeholder] of secureInputs) {
     const input = document.createElement(tag);
     input.setAttribute('placeholder', placeholder);
     container.prepend(input);
+    addedNodes.push(input);
   }
 
   // Primer Checkout tokenizes the name from its hosted name iframe, and setCardholderName only reaches that iframe
@@ -142,6 +195,7 @@ export function renderPrimerCardForm(
     relay.setAttribute('inert', '');
     relay.appendChild(document.createElement('primer-input-card-holder-name'));
     slot.appendChild(relay);
+    addedNodes.push(relay);
   }
 
   const dispatchError = (
@@ -199,6 +253,19 @@ export function renderPrimerCardForm(
     dispatchError('postalCode', getPostalCodeError());
   };
 
+  const getMissingFieldsError = () => {
+    const missing = [
+      options.isCardholderNameRequired?.() &&
+        !elements.cardholderName &&
+        'cardholderName',
+      options.isPostalCodeRequired?.() && !elements.postalCode && 'postalCode',
+    ].filter(Boolean);
+    return missing.length
+      ? new ConfigurationError(
+          `This payment requires ${missing.join(' and ')}, but cardSelectors has no field for it`
+        )
+      : null;
+  };
   const validateOwnFields = () => {
     const cardholderError = getCardholderError();
     const emailError = getEmailError();
@@ -226,6 +293,7 @@ export function renderPrimerCardForm(
   };
 
   const button = 'button' in elements ? elements.button : undefined;
+  const buttonType = button?.getAttribute('type');
   if (button) {
     // A submit-type button inside the card form would be submitted by Primer too, past our validation.
     button.type = 'button';
@@ -246,7 +314,7 @@ export function renderPrimerCardForm(
 
   return {
     submit,
-    ownFieldsValid: validateOwnFields,
+    ownFieldsValid: () => getMissingFieldsError() ?? validateOwnFields(),
     setDisabled: (disabled: boolean) => {
       form.toggleAttribute('disabled', disabled);
       for (const field of ownFields) {
@@ -261,6 +329,19 @@ export function renderPrimerCardForm(
       elements.countrySelector?.removeEventListener('change', onCountryChange);
       elements.postalCode?.removeEventListener('input', onPostalCodeInput);
       button?.removeEventListener('click', onButtonClick);
+      if (typeof buttonType === 'string') {
+        button?.setAttribute('type', buttonType);
+      } else {
+        button?.removeAttribute('type');
+      }
+      // The markup belongs to the page, which may render a checkout into it again.
+      for (const node of addedNodes) {
+        node.remove();
+      }
+      const anchor = provider.parentNode === formRoot ? provider : null;
+      for (const node of Array.from(slot.childNodes)) {
+        formRoot.insertBefore(node, anchor);
+      }
     },
   };
 }
