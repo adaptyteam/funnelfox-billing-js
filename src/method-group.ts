@@ -10,6 +10,7 @@ import sessionService, {
 import { methodCheckoutConfig } from './method-config';
 import { generateId, resolveTaxDisplay } from './utils/helpers';
 import { getErrorImage } from './utils/error-image';
+import { loadReportNow } from './utils/load-report';
 import type { PaymentMethod } from './enums';
 import type {
   CreateClientSessionResponse,
@@ -59,6 +60,7 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     htmlNode: HTMLElement,
     options: MethodGroupMethodOptions = {}
   ): Promise<InitializedPaymentMethod> {
+    const startedAt = loadReportNow();
     const { style, card, applePay, googlePay, paypal, ...callbacks } = options;
     const checkout = new CheckoutInstance({
       orgId: this.options.orgId,
@@ -76,12 +78,14 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
           .join(':'),
       }),
       group: this,
+      loadReport: { entry: 'methodGroup', startedAt },
     });
     this.members.add(checkout);
     try {
       return await checkout.initMethod(method, htmlNode, callbacks);
     } catch (error) {
       this.members.delete(checkout);
+      checkout.reportLoadFailure(error);
       getErrorImage(this.options.orgId, {
         baseUrl: this.options.baseUrl,
         message: error.message,
