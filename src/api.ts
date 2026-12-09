@@ -5,6 +5,7 @@
 import CheckoutInstance from './checkout';
 import APIClient, { getResponseErrorCodes } from './api-client';
 import PrimerWrapper from './primer-wrapper';
+import PrimerCheckoutWrapper from './primer-checkout-wrapper';
 import { DEFAULT_BUTTONS_OPTIONS, DEFAULTS } from './constants';
 import * as constants from './constants';
 import type {
@@ -86,11 +87,7 @@ export async function createCheckout(
 ): Promise<CheckoutInstance> {
   try {
     const { ...checkoutConfig } = options;
-
-    // Ensure Primer SDK is loaded before creating checkout
-    const primerWrapper = new PrimerWrapper();
-    await primerWrapper.ensurePrimerLoaded();
-
+    // Which Primer SDK to load is known only from the session; each wrapper loads its own when it starts.
     const config = resolveConfig(options, 'createCheckout');
 
     const checkout = new CheckoutInstance({
@@ -763,6 +760,9 @@ export async function getAvailablePaymentMethods(params: {
     if (!clientToken) {
       throw new Error('Error creating simple client session');
     }
+    if (response.data.primer_sdk === 'checkout') {
+      return await getPrimerCheckoutPaymentMethods(clientToken);
+    }
 
     return await new Promise<PaymentMethod[]>((resolve, reject) => {
       const primerWrapper = new PrimerWrapper();
@@ -788,6 +788,35 @@ export async function getAvailablePaymentMethods(params: {
     });
     throw error;
   }
+}
+
+const noop = () => undefined;
+
+async function getPrimerCheckoutPaymentMethods(
+  clientToken: string
+): Promise<PaymentMethod[]> {
+  // Nothing is rendered, so no payment can start and the hooks are never called.
+  const primerWrapper = new PrimerCheckoutWrapper({
+    beforePayment: async () => undefined,
+    approve: async () => undefined,
+    onSuccess: noop,
+    onFailure: noop,
+    onCancel: noop,
+  });
+  let methods: PaymentMethod[] = [];
+  try {
+    await primerWrapper.initializeHeadlessCheckout(clientToken, {
+      onTokenizeSuccess: noop,
+      onResumeSuccess: noop,
+      onAvailablePaymentMethodsLoad: loaded => {
+        methods = loaded;
+      },
+      paypal: DEFAULT_BUTTONS_OPTIONS[PaymentMethod.PAYPAL],
+    });
+  } finally {
+    await primerWrapper.destroy();
+  }
+  return methods;
 }
 
 export async function createStripeCardForm(
