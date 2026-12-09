@@ -23,8 +23,17 @@ A modern TypeScript SDK for subscription payments with Primer Headless Checkout 
 <link rel="stylesheet" href="https://sdk.primer.io/web/v2.59.10/Checkout.css" />
 
 <!-- Include Funnelfox Billing SDK -->
-<script src="https://unpkg.com/@funnelfox/billing@latest/dist/funnelfox-billing.min.js"></script>
+<script src="https://unpkg.com/@funnelfox/billing@0.17.1/dist/funnelfox-billing.min.js"></script>
 ```
+
+Pin the version in the URL, never `@latest`. On orgs that run Primer Checkout, the script build loads it lazily from
+`primer-js/` next to the SDK file, so the SDK and `primer-js/` must come from the same release; `@latest` could resolve
+them to different releases.
+
+To host the script build yourself, copy the whole `dist/` folder of one release: `funnelfox-billing.min.js` (or
+`funnelfox-billing.js`) together with the `primer-js/` folder beside it, under the same path. Load the SDK with a
+`<script src>` tag, since it finds `primer-js/` relative to its own URL, and serve `primer-js/` with CORS headers if
+it lives on another origin than the page. See [docs/primer-checkout.md](docs/primer-checkout.md).
 
 ### Via NPM
 
@@ -334,7 +343,7 @@ if (checkout.isProcessing()) {
       rel="stylesheet"
       href="https://sdk.primer.io/web/v2.59.10/Checkout.css"
     />
-    <script src="https://unpkg.com/@funnelfox/billing@latest/dist/funnelfox-billing.min.js"></script>
+    <script src="https://unpkg.com/@funnelfox/billing@0.17.1/dist/funnelfox-billing.min.js"></script>
   </head>
   <body>
     <div id="price-selector">
@@ -999,6 +1008,15 @@ async function initCheckout() {
 
 initCheckout();
 ```
+
+---
+
+## Primer Checkout
+
+Orgs can run on Primer's new web SDK, Primer Checkout, instead of checkout-web v2. The billing backend switches it per
+org and reports it in the client session, so `createCheckout` and `Billing.initMethod` integrations need no change.
+What differs under the hood, the visible differences, CSP and browser requirements are in
+[docs/primer-checkout.md](./docs/primer-checkout.md).
 
 ---
 

@@ -306,3 +306,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Stripe.js is no longer downloaded when the SDK is imported: it loads only once a client session returns a Stripe key. Checkouts and funnels without Stripe stop requesting `js.stripe.com` and opening Stripe's `m.stripe.network` frame (~258 kB on every page). On Stripe checkouts the script now starts loading after the client session instead of with the page. (FFB-647)
 - One-click 3DS: when `threeDSTimeoutMs` runs out on a native Primer 3DS challenge (`3DS_AUTHENTICATION`), the bank window now closes together with the switch to the fallback. Before, it stayed on top of the page with no way to close it, and only a reload helped. (FFB-864)
+
+## [Unreleased]
+
+- Checkout runs on Primer Checkout (`@primer-io/primer-js`) when the client session says `primer_sdk: 'checkout'`; other sessions keep checkout-web v2. Same `createCheckout` / `Billing.initMethod` calls, callbacks and events. Details: [docs/primer-checkout.md](./docs/primer-checkout.md)
+  - Primer Checkout (`@primer-io/primer-js` 1.13.2, a new pinned dependency) is imported only for a `checkout` session and always from the integrator's host: bundlers serve it as a lazy chunk, and the `<script>` build loads it from `dist/primer-js/` next to the SDK file, so the whole `dist/` folder has to be served. No third-party CDN and no CSP change. A failed load ends in `Failed to load Primer Checkout from <url>` (FFB-775)
+  - One hidden `<primer-checkout>` per client session; payment methods render through `<primer-provider>` in their containers
+  - The payment attempt is approved through `/v1/checkout/approve_payment`; Primer creates the payment and runs 3DS. Success syncs the order through `/v1/checkout/order_status` first, failures read the decline from it (`declineCode`, `declineCodeSource`)
+  - The card skin keeps its markup and own fields; number, expiry and CVV are Primer Checkout inputs styled by CSS tokens. Wallet buttons keep 54 px height and 28 px radius; PayPal's card button is turned off
+- `createCheckout` no longer loads checkout-web v2 before the session: each Primer SDK is loaded once the session tells which one is used
+- One-click 3DS (`silentPurchase({ handle3DS: true })`) keeps running on checkout-web v2 for every org (FFB-768)
+- `getAvailablePaymentMethods` on a Primer Checkout org reads the methods from Primer Checkout and no longer loads checkout-web v2
+- Primer Checkout: Apple Pay only where the browser has it natively (Safari, iOS), as with checkout-web v2, so Chrome keeps Google Pay
+- `createCheckout` with custom `cardSelectors` and `paymentButtonSelectors` works again on both Primer SDKs. Since 0.3.3 the initialization loader replaced the container's content before the selectors were resolved, so the integrator's inputs were gone and the checkout threw "Required card input elements not found in container". The loader is now laid over the integrator's markup. On Primer Checkout only the closest common parent of the card fields and the submit button moves into `<primer-card-form>`, so wallet buttons next to the form stay where they are. (FFB-777)
