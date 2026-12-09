@@ -124,6 +124,30 @@ describe('SessionService', () => {
     expect(b.data.order_id).toBe('order-2');
   });
 
+  test('one-click fallback metadata is part of the key, other metadata is not (FFB-788)', async () => {
+    mockFetchOnce(successBody);
+    mockFetchOnce({
+      ...successBody,
+      data: { ...successBody.data, order_id: 'order-2' },
+    });
+    const fallback = (orderId: string, extra: Record<string, string> = {}) => ({
+      ...baseParams,
+      clientMetadata: {
+        ff_one_click_fallback_order_id: orderId,
+        ff_one_click_fallback_reason: '3ds_abandoned',
+        ...extra,
+      },
+    });
+    const first = await sessionService.createSession(fallback('upsell-1'));
+    const again = await sessionService.createSession(
+      fallback('upsell-1', { utm_source: 'other' })
+    );
+    const second = await sessionService.createSession(fallback('upsell-2'));
+    expect(again).toBe(first);
+    expect(second.data.order_id).toBe('order-2');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
   test('invalidating one scope keeps the other cached', async () => {
     mockFetchOnce(successBody);
     mockFetchOnce({
