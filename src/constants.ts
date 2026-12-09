@@ -69,6 +69,9 @@ export const API_ENDPOINTS = {
   ORDER_STATUS: '/v1/checkout/order_status',
 } as const;
 
+// The standard checkout's resume_payment is sent once and waited for this long, as one attempt of the old retry;
+// without an answer the order is watched through order_status instead of resending the spent resume token.
+export const RESUME_PAYMENT_TIMEOUT_MS = 30000;
 export const ORDER_STATUS_POLL_INTERVAL_MS = 2000;
 export const ORDER_STATUS_POLL_ATTEMPTS = 15;
 export const PENDING_ORDER_POLL_INTERVAL_MS = 10000;

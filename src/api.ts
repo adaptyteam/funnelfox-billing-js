@@ -42,6 +42,7 @@ import { PaymentMethod } from './enums';
 import { getErrorImage } from './utils/error-image';
 import { loadReportNow, reportCheckoutLoad } from './utils/load-report';
 import { sleep } from './utils/helpers';
+import { isUnknownOutcomeError } from './utils/unknown-outcome';
 import sessionService from './shared/services/session-service';
 import { normalizeDisplayCurrency } from './utils/display-locale';
 import { methodCheckoutConfig } from './method-config';
@@ -274,17 +275,11 @@ export function oneClickInFlightKey(orgId: string, externalId: string): string {
  * A 2xx APIError means the body could not be parsed.
  */
 export function isRetryableOneClickError(error: unknown): boolean {
-  if (error instanceof NetworkError) {
+  if (isUnknownOutcomeError(error)) {
     return true;
   }
-  if (!(error instanceof APIError) || error.statusCode === null) {
+  if (!(error instanceof APIError)) {
     return false;
-  }
-  if (error.statusCode >= 500) {
-    return true;
-  }
-  if (error.statusCode >= 200 && error.statusCode < 300) {
-    return true;
   }
   if (error.statusCode === 400) {
     // Older backends answer a request that is still running with 400.

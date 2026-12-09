@@ -348,20 +348,6 @@ class APIClient {
     return raw.data;
   }
 
-  async resumePayment(params: {
-    orderId: string;
-    resumeToken: string;
-  }): Promise<CreatePaymentResponse> {
-    const payload = {
-      order_id: params.orderId,
-      resume_token: params.resumeToken,
-    };
-    return (await this.request(API_ENDPOINTS.RESUME_PAYMENT, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    })) as CreatePaymentResponse;
-  }
-
   processSessionResponse(response: CreateClientSessionResponse) {
     if (response.status === 'error') {
       const firstError = response.error?.[0];
@@ -485,17 +471,24 @@ class APIClient {
   }
 
   /** `resume_payment`, POSTed exactly once (see `requestOnce`). */
-  async resumePaymentOnce(params: {
-    orderId: string;
-    resumeToken: string;
-  }): Promise<CreatePaymentResponse> {
-    return (await this.requestOnce(API_ENDPOINTS.RESUME_PAYMENT, {
-      method: 'POST',
-      body: JSON.stringify({
-        order_id: params.orderId,
-        resume_token: params.resumeToken,
-      }),
-    })) as CreatePaymentResponse;
+  async resumePaymentOnce(
+    params: {
+      orderId: string;
+      resumeToken: string;
+    },
+    timeoutMs?: number
+  ): Promise<CreatePaymentResponse> {
+    return (await this.requestOnce(
+      API_ENDPOINTS.RESUME_PAYMENT,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          order_id: params.orderId,
+          resume_token: params.resumeToken,
+        }),
+      },
+      timeoutMs
+    )) as CreatePaymentResponse;
   }
 
   async createSimpleClientSession(params: { countryCode?: string }) {
