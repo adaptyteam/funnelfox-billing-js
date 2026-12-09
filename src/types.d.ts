@@ -938,6 +938,7 @@ export interface CreatePaymentRequest {
   subdivision?: string;
   tax_calculation_id?: string;
   client_metadata?: MetadataType;
+  idempotency_key?: string;
 }
 
 export interface TaxRecalculationData {

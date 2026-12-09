@@ -23,6 +23,7 @@ import {
   TaxRecalculationResponse,
 } from './types';
 import { retry, withTimeout } from './utils/helpers';
+import { createIdempotencyKey } from './utils/idempotency-key';
 import {
   normalizeDisplayCountry,
   normalizeDisplayCurrency,
@@ -250,6 +251,11 @@ class APIClient {
     }
     if (params.taxCalculationId !== undefined) {
       payload.tax_calculation_id = params.taxCalculationId;
+    }
+    // One key per Pay press, so the retries below are answered with the first result instead of a second charge.
+    const idempotencyKey = createIdempotencyKey();
+    if (idempotencyKey) {
+      payload.idempotency_key = idempotencyKey;
     }
     return (await this.request(API_ENDPOINTS.CREATE_PAYMENT, {
       method: 'POST',
