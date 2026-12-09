@@ -242,6 +242,13 @@ export interface CheckoutRenderOptions {
 export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
   onInitialized?: () => void;
   onSuccess?: (result: PaymentResult) => void;
+  /**
+   * The payment went through on Primer but Billing has not confirmed the order yet. It can still succeed or fail:
+   * `onSuccess` or `onPaymentFail` follows once it settles. Until then the checkout keeps its loader and takes no
+   * new payment. The SDK watches the order for 15 minutes; after that it stays pending until `checkOrderStatus`
+   * finds it settled.
+   */
+  onPending?: (info: PaymentPendingInfo) => void;
   onError?: (error: Error) => void;
   onStatusChange?: (newState: CheckoutState, oldState?: CheckoutState) => void;
   onDestroy?: () => void;
@@ -250,6 +257,12 @@ export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
 export interface CreateCheckoutOptions extends CheckoutConfigWithCallbacks {
   orgId: string;
   apiConfig?: APIConfig;
+}
+
+export type OrderCheckResult = 'succeeded' | 'failed' | 'processing';
+
+export interface PaymentPendingInfo {
+  orderId: string;
 }
 
 export interface PaymentResult {
@@ -317,6 +330,11 @@ export interface CheckoutInstance {
   isInState(state: CheckoutState): boolean;
   isReady(): boolean;
   isProcessing(): boolean;
+  /**
+   * Asks Billing once more about a payment reported through `onPending`. A settled order goes to `onSuccess` or
+   * the failure callback as usual; `'processing'` means it is still pending. Throws when no payment is pending.
+   */
+  checkOrderStatus(): Promise<OrderCheckResult>;
 
   on(eventName: 'success', handler: (result: PaymentResult) => void): this;
   on(eventName: 'error', handler: (error: Error) => void): this;
@@ -520,6 +538,8 @@ export interface InitMethodCallbacks {
   onRenderSuccess?: () => void;
   onRenderError?: (err: PaymentMethod) => void;
   onPaymentSuccess?: () => void;
+  /** See `onPending` in `CheckoutConfigWithCallbacks`. */
+  onPaymentPending?: (info: PaymentPendingInfo) => void;
   onPaymentFail?: (err: PaymentFailure) => void;
   onPaymentCancel?: () => void;
   onErrorMessageChange?: (msg: string) => void;
@@ -882,6 +902,8 @@ export interface CreateClientSessionResponse {
     country_field_overrides?: Record<string, CountryFieldOverride>;
     airwallex_risk_enabled?: boolean;
     sdk_telemetry_enabled?: boolean;
+    // Which Primer web SDK pays this session; `checkout` sessions are in manual approval mode.
+    primer_sdk?: 'legacy' | 'checkout';
     // The tenant's tax setting is on (provider != none); the SDK renders the tax flow off this.
     tax_enabled?: boolean;
     // Session tax estimate (detected-country) in minor units — for showing tax on mount and in the
@@ -982,6 +1004,8 @@ export interface InitializedPaymentMethod extends PaymentMethodInterface {
     clientMetadata?: MetadataType,
     displayLocale?: DisplayLocaleOptions
   ) => Promise<void>;
+  /** See `checkOrderStatus` on `CheckoutInstance`. */
+  checkOrderStatus: () => Promise<OrderCheckResult>;
 }
 
 export interface PrimerWrapperInterface {

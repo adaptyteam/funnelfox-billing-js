@@ -4,6 +4,7 @@ import CheckoutInstance, {
 } from './checkout';
 import APIClient from './api-client';
 import { DEFAULTS } from './constants';
+import { CheckoutError } from './errors';
 import sessionService, {
   type SessionParams,
 } from './shared/services/session-service';
@@ -153,6 +154,12 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     const [lead, ...others] = this.members;
     if (!lead || signature === this.appliedPrice) {
       return;
+    }
+    // Members share one session, so a payment any of them started fixes the amount for all.
+    if ([...this.members].some(member => member.isPriceLocked())) {
+      throw new CheckoutError(
+        'Cannot update price while payment is processing'
+      );
     }
     this.cancelTaxRecalc();
     this.isSwitchingPrice = true;
