@@ -10,6 +10,7 @@ import type {
   CountryFieldOverride,
   CountryOption,
   CheckoutStyle,
+  CheckoutTexts,
 } from '../types';
 
 export interface CardSessionFieldConfig {
@@ -74,6 +75,9 @@ export interface Skin {
 
   /** Amount due today in minor units, or null while unknown (e.g. during a price update). */
   onAmountChange?(amount: { value: number; currency: string } | null): void;
+
+  /** New texts from `checkout.setTexts`, already merged over the current ones. */
+  onTextsChange?(texts: CheckoutTexts): void;
 }
 
 export type SkinFactory = (

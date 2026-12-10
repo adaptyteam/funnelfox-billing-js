@@ -394,6 +394,11 @@ export interface CheckoutInstance {
   isInState(state: CheckoutState): boolean;
   isReady(): boolean;
   isProcessing(): boolean;
+  /**
+   * Replaces texts of a template checkout while it is shown, e.g. a pay button text with a price that changed.
+   * Keys left out keep their value; the classic checkout keeps the texts it was created with.
+   */
+  setTexts(texts: Partial<CheckoutTexts>): void;
   /** Blocks or unblocks every payment method, e.g. while the host moves the checkout to another price. */
   setDisabled(disabled: boolean): void;
   /**

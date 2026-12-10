@@ -689,7 +689,7 @@ const checkout = await createCheckout({
 | `emailInvalid`, `postalCodeRequired`          | Please enter a valid email address, Please enter a postal code                  |
 | `cardholderNameRequired`                      | Name on card is required (Primer Checkout sessions; on classic Primer words it) |
 
-Both Primer SDKs take `texts` and `locale`: on a Primer Checkout session the hosted card inputs get the placeholders and aria labels, and `locale` is passed to Primer Checkout. Texts are shown as plain text, never as HTML. Errors that come from Primer or the payment processor (a declined card, an invalid card number) are Primer's own; `locale` sets their language where Primer has it.
+On a template checkout `checkout.setTexts({ submit: 'Pay €9.99' })` changes texts while it is shown, for example when the price on the button changes; keys left out keep their value. Both Primer SDKs take `texts` and `locale`: on a Primer Checkout session the hosted card inputs get the placeholders and aria labels, and `locale` is passed to Primer Checkout. Texts are shown as plain text, never as HTML. Errors that come from Primer or the payment processor (a declined card, an invalid card number) are Primer's own; `locale` sets their language where Primer has it.
 
 ### Template preview
 

@@ -69,6 +69,7 @@ import type {
   PaymentStartedInfo,
   TaxInfo,
   TaxRecalculationResponse,
+  CheckoutTexts,
 } from './types';
 import { loadStripe } from '@stripe/stripe-js/pure';
 import { renderError } from './assets/error/error';
@@ -177,6 +178,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private onAmountChange?: (
     amount: { value: number; currency: string } | null
   ) => void;
+  private onTextsChange?: (texts: CheckoutTexts) => void;
   private activePaymentMethodType?: PaymentMethod;
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
@@ -1502,6 +1504,15 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     return this.state === 'ready' && !this.isDestroyed;
   }
 
+  /**
+   * Replaces texts of a template checkout while it is shown, e.g. a pay button text with a price that changed.
+   * Keys left out keep their value; the classic checkout keeps the texts it was created with.
+   */
+  setTexts(texts: Partial<CheckoutTexts>): void {
+    this.checkoutConfig.texts = { ...this.checkoutConfig.texts, ...texts };
+    this.onTextsChange?.(resolveTexts(this.checkoutConfig.texts));
+  }
+
   /** Blocks or unblocks every payment method, e.g. while the host moves the checkout to another price. */
   setDisabled(disabled: boolean): void {
     this.isDisabledByHost = disabled;
@@ -1628,6 +1639,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.onAmountChange = skin.onAmountChange;
       this.onAmountChange(this.getSessionAmount());
     }
+    this.onTextsChange = skin.onTextsChange;
     return skin.getCheckoutOptions();
   }
   private async getCardDefaultSkinCheckoutOptions(node: HTMLElement) {

@@ -96,7 +96,8 @@ export class TemplateSkin implements Skin {
   private readonly name: TemplateSkinName;
   private readonly theme: ResolvedTheme;
   private readonly showAmount: boolean;
-  private readonly texts: CheckoutTexts;
+  private texts: CheckoutTexts;
+  private lastAmount: { value: number; currency: string } | null = null;
   private readonly order: PaymentMethod[];
   private excluded: Set<PaymentMethod>;
   private availableMethods: PaymentMethod[] = [];
@@ -429,6 +430,7 @@ export class TemplateSkin implements Skin {
 
   /** With theme.showAmount the pay button reads "Pay $9.99" while the amount due today is known and above zero. */
   onAmountChange = (amount: { value: number; currency: string } | null) => {
+    this.lastAmount = amount;
     const label = this.rootEl?.querySelector('.ff-tpl-submit span');
     if (!label) return;
     const text =
@@ -438,6 +440,11 @@ export class TemplateSkin implements Skin {
     label.textContent = text
       ? fillText(this.texts.payAmount, { amount: text })
       : this.texts.submit;
+  };
+
+  onTextsChange = (texts: CheckoutTexts) => {
+    this.texts = texts;
+    this.onAmountChange(this.lastAmount);
   };
 
   onStartPurchase = (paymentMethod: PaymentMethod) => {

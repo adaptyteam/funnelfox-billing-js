@@ -45,3 +45,24 @@ test('initMethod options carry texts and locale into the checkout config', () =>
   expect(config.texts).toEqual(texts);
   expect(config.locale).toBe('de');
 });
+
+describe('checkout.setTexts', () => {
+  test('merges the new texts over the current ones and hands them to the skin', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const CheckoutInstance = require('../src/checkout').default;
+    const checkout = new CheckoutInstance({
+      orgId: 'org',
+      checkoutConfig: { customer: {}, texts: { orPayWithCard: 'oder' } },
+    });
+    const onTextsChange = jest.fn();
+    checkout.onTextsChange = onTextsChange;
+    checkout.setTexts({ submit: 'Pay €9.99' });
+    expect(onTextsChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        submit: 'Pay €9.99',
+        orPayWithCard: 'oder',
+        payAmount: 'Pay {amount}',
+      })
+    );
+  });
+});

@@ -14,6 +14,7 @@ import {
 } from '../src/skins/templates/theme';
 import { isTemplateSkin } from '../src/skins/template-names';
 import { PaymentMethod } from '../src/enums';
+import { resolveTexts } from '../src/texts';
 import type { CheckoutConfig, CheckoutTemplate } from '../src/types';
 
 // The real card skin renders HTML templates, which are stubbed out in Jest; use a minimal stand-in.
@@ -495,6 +496,18 @@ describe('amount on the pay button', () => {
     expect(root.querySelector('.ff-tpl-submit span').textContent).toBe(
       'Continue'
     );
+  });
+
+  test('new texts replace the pay button text and keep the amount it shows', async () => {
+    const { skin, root } = await mount('express', {
+      theme: { showAmount: true },
+    });
+    const label = () => root.querySelector('.ff-tpl-submit span').textContent;
+    skin.onTextsChange(resolveTexts({ submit: 'Pay €9.99 now' }));
+    expect(label()).toBe('Pay €9.99 now');
+    skin.onAmountChange({ value: 999, currency: 'usd' });
+    skin.onTextsChange(resolveTexts({ payAmount: '{amount} bezahlen' }));
+    expect(label()).toBe('$9.99 bezahlen');
   });
 
   test('with showAmount: the amount, falling back to Continue for zero, unknown or a price update', async () => {
