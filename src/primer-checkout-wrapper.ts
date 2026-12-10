@@ -528,6 +528,12 @@ class PrimerCheckoutWrapper {
     renderOptions: CheckoutRenderOptions
   ) {
     await this.initializeHeadlessCheckout(clientToken, checkoutOptions);
+    // The secure card inputs take their text colours from the checkout element, so they are set before mounting.
+    for (const [name, value] of Object.entries(
+      renderOptions.primerCheckoutTokens ?? {}
+    )) {
+      this.checkout?.element.style.setProperty(name, value);
+    }
     renderOptions.onMethodsAvailable?.(this.availableMethods);
     const buttonNodes: Partial<Record<PaymentMethod, HTMLElement>> = {
       [PaymentMethod.PAYPAL]: renderOptions.paymentButtonElements?.paypal,

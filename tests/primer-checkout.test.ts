@@ -4,6 +4,7 @@
 
 import { Billing, configure, createCheckout } from '../src';
 import { PaymentMethod } from '../src/enums';
+import PrimerCheckoutWrapper from '../src/primer-checkout-wrapper';
 import type { InitializedPaymentMethod, PaymentFailure } from '../src/types';
 
 jest.mock('../src/skins/card/template.html', () => ({
@@ -1292,4 +1293,27 @@ test('the default skin shows no success screen while an order is pending, and on
     [{ orderId: 'order-1', status: 'succeeded' }],
   ]);
   expect(mockSkin.onPurchaseFailure).not.toHaveBeenCalled();
+});
+
+test('theme tokens from the skin are on the checkout element before the card inputs mount', async () => {
+  const wrapper = new PrimerCheckoutWrapper({} as never);
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const rendering = wrapper.renderCheckout('token-theme', {} as never, {
+    container,
+    primerCheckoutTokens: {
+      '--primer-color-text-outlined-default': '#f1f2f5',
+    },
+  });
+  await until(() => !!document.querySelector('primer-checkout'));
+  dispatch('primer:ready', primerApi);
+  dispatch('primer:methods-update', [{ type: 'GOOGLE_PAY' }]);
+  await rendering;
+
+  expect(
+    lastCheckout().style.getPropertyValue(
+      '--primer-color-text-outlined-default'
+    )
+  ).toBe('#f1f2f5');
+  await wrapper.destroy();
 });
