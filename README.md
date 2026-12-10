@@ -667,10 +667,10 @@ currency it was opened in.
 
 What to expect:
 
-- When the checkout opens and on the first payment, a currency the price point doesn't offer, or one the
-  payment provider refuses for the account, is charged in the price point's own currency instead. Later
-  charges with a currency (`updatePrice` with a new currency, `silentPurchase({ displayCurrency })`) are made
-  in the requested currency, and a provider refusal fails them like any other provider error.
+- A currency the price point doesn't offer is charged in its own currency everywhere (an upsell first tries the
+  buyer's purchase currency). A currency the payment provider refuses for the account falls back to the price point's
+  own currency only when the checkout opens and on its first payment. On Primer, `updatePrice` into a refused currency
+  fails; a one-click upsell in a refused currency fails like any provider error.
 - With taxes on, `onTaxChange` reports the amounts in the charged currency.
 - A subscription keeps renewing in the currency it was bought in, also when the local prices change later.
 - Some currencies need the payment provider to enable them on the account first (Primer gates, for example,
