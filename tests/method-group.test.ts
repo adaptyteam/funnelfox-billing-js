@@ -155,6 +155,42 @@ describe('createMethodGroup', () => {
     );
   });
 
+  test('a payment in progress on any method of the group locks the price for all', async () => {
+    const orderId = respondByEndpoint();
+    const respond = fetchMock().getMockImplementation()!;
+    let releasePayment = () => {};
+    fetchMock().mockImplementation((url, init) =>
+      String(url).includes('create_payment')
+        ? new Promise<Response>(resolve => {
+            releasePayment = () =>
+              resolve(
+                json({
+                  status: 'success',
+                  data: { order_id: orderId, checkout_status: 'succeeded' },
+                })
+              );
+          })
+        : respond(url, init)
+    );
+    (PrimerWrapper as unknown as jest.Mock).mockClear();
+    const { group } = await mountGroup();
+    const paypal = primerOptionsFor(PaymentMethod.PAYPAL);
+    paypal.onTokenizeShouldStart({ paymentMethodType: PaymentMethod.PAYPAL });
+    const paying = paypal.onTokenizeSuccess(
+      { token: 'pm_paypal' },
+      primerHandler()
+    );
+    await jest.advanceTimersByTimeAsync(0);
+
+    await expect(group.updatePrice('price_a')).rejects.toThrow(
+      'Cannot update price while payment is processing'
+    );
+    expect(callsTo('update_client_session')).toHaveLength(0);
+
+    releasePayment();
+    await paying;
+  });
+
   test('the group updatePrice is the same as calling it on one handle', async () => {
     respondByEndpoint();
     const { group } = await mountGroup();

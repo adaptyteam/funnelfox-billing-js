@@ -14,6 +14,7 @@ import {
   DEFAULT_PAYMENT_METHOD_ORDER,
 } from '../../constants';
 import { merge } from '../../utils/helpers';
+import { fromMinorUnits } from '../../utils/currency';
 import { isTemplateSkin, type TemplateSkinName } from '../template-names';
 import { methodKey, successMarkup, templateMarkup } from './markup';
 import { scopeIds } from './scope-ids';
@@ -38,8 +39,7 @@ export function formatAmount({
       style: 'currency',
       currency: currency.toUpperCase(),
     });
-    const digits = format.resolvedOptions().maximumFractionDigits;
-    return format.format(value / Math.pow(10, digits));
+    return format.format(fromMinorUnits(value, currency));
   } catch {
     return null;
   }

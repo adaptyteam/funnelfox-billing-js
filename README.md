@@ -23,8 +23,17 @@ A modern TypeScript SDK for subscription payments with Primer Headless Checkout 
 <link rel="stylesheet" href="https://sdk.primer.io/web/v2.59.10/Checkout.css" />
 
 <!-- Include Funnelfox Billing SDK -->
-<script src="https://unpkg.com/@funnelfox/billing@latest/dist/funnelfox-billing.min.js"></script>
+<script src="https://unpkg.com/@funnelfox/billing@0.17.1/dist/funnelfox-billing.min.js"></script>
 ```
+
+Pin the version in the URL, never `@latest`. On orgs that run Primer Checkout, the script build loads it lazily from
+`primer-js/` next to the SDK file, so the SDK and `primer-js/` must come from the same release; `@latest` could resolve
+them to different releases.
+
+To host the script build yourself, copy the whole `dist/` folder of one release: `funnelfox-billing.min.js` (or
+`funnelfox-billing.js`) together with the `primer-js/` folder beside it, under the same path. Load the SDK with a
+`<script src>` tag, since it finds `primer-js/` relative to its own URL, and serve `primer-js/` with CORS headers if
+it lives on another origin than the page. See [docs/primer-checkout.md](docs/primer-checkout.md).
 
 ### Via NPM
 
@@ -173,6 +182,7 @@ When using the default skin, the container element must have the following CSS p
 - `options.theme` (object, optional) - `{ accentColor, mode: 'light' | 'dark', borderRadius, showAmount }` for the non-classic templates. Ignored by `'classic'`
 - `options.onInitialized` (function, optional) - Initialized callback
 - `options.onSuccess` (function, optional) - Success callback
+- `options.onPending` (function, optional) - Called with `{ orderId }` when the payment went through on Primer Checkout but Billing has not confirmed the order yet; `onSuccess` or a failure follows once it settles. If it is still not settled after 15 minutes it stays pending: `checkout.checkOrderStatus()` (also on the object `initMethod` returns) asks Billing again and resolves to `'succeeded'`, `'failed'` or `'processing'`
 - `options.onError` (function, optional) - Error callback
 - `options.onStatusChange` (function, optional) - State change callback
 
@@ -335,7 +345,7 @@ if (checkout.isProcessing()) {
       rel="stylesheet"
       href="https://sdk.primer.io/web/v2.59.10/Checkout.css"
     />
-    <script src="https://unpkg.com/@funnelfox/billing@latest/dist/funnelfox-billing.min.js"></script>
+    <script src="https://unpkg.com/@funnelfox/billing@0.17.1/dist/funnelfox-billing.min.js"></script>
   </head>
   <body>
     <div id="price-selector">
@@ -726,7 +736,7 @@ await paymentMethod.destroy();
   - `baseUrl` (string, optional) - Custom API URL
   - `meta` (object, optional) - Custom metadata
   - `style`, `card`, `applePay`, `paypal`, `googlePay` (optional) - Primer SDK configuration options
-  - Callbacks (all optional): `onRenderSuccess`, `onRenderError`, `onLoaderChange`, `onPaymentStarted`, `onPaymentSuccess`, `onPaymentFail`, `onPaymentCancel`, `onErrorMessageChange`, `onMethodsAvailable`
+  - Callbacks (all optional): `onRenderSuccess`, `onRenderError`, `onLoaderChange`, `onPaymentStarted`, `onPaymentSuccess`, `onPaymentPending`, `onPaymentFail`, `onPaymentCancel`, `onErrorMessageChange`, `onMethodsAvailable`
 
 **Returns:** `Promise<PaymentMethodInterface>` with methods:
 
@@ -1034,6 +1044,15 @@ async function initCheckout() {
 
 initCheckout();
 ```
+
+---
+
+## Primer Checkout
+
+Orgs can run on Primer's new web SDK, Primer Checkout, instead of checkout-web v2. The billing backend switches it per
+org and reports it in the client session, so `createCheckout` and `Billing.initMethod` integrations need no change.
+What differs under the hood, the visible differences, CSP and browser requirements are in
+[docs/primer-checkout.md](./docs/primer-checkout.md).
 
 ---
 

@@ -42,8 +42,20 @@ export function getErrorImage(
       }
     });
   }
-  const origin = (options.baseUrl || DEFAULTS.BASE_URL).replace(/\/$/, '');
-  const url = `${origin}/sdk_report/${encodeURIComponent(orgId)}/crash?${params.toString()}`;
+  sendReportImage(orgId, 'crash', params, options.baseUrl);
+}
+
+export function sendReportImage(
+  orgId: string,
+  report: 'crash' | 'ready',
+  params: URLSearchParams,
+  baseUrl?: string
+) {
+  if (typeof document === 'undefined') {
+    return;
+  }
+  const origin = (baseUrl || DEFAULTS.BASE_URL).replace(/\/$/, '');
+  const url = `${origin}/sdk_report/${encodeURIComponent(orgId)}/${report}?${params.toString()}`;
   const img = new Image();
   img.src = url;
   img.style.display = 'none';

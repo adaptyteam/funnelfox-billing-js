@@ -39,6 +39,10 @@ class SessionService {
       p.email,
       p.integration,
       p.sessionScope ?? '',
+      // A one-click fallback links its order to the failed one-click (FUN-1594): a second fallback
+      // on the same page must not reuse the first one's order and link.
+      p.clientMetadata?.ff_one_click_fallback_order_id ?? '',
+      p.clientMetadata?.ff_one_click_fallback_reason ?? '',
     ].join('|');
   }
 
