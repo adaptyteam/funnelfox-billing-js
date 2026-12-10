@@ -11,6 +11,7 @@ import type {
 } from './types';
 import { ConfigurationError } from './errors';
 import { isValidEmail } from './utils/validation';
+import { DEFAULT_TEXTS } from './texts';
 
 const TOKENS_STYLE_ID = 'ff-primer-card-tokens';
 
@@ -173,15 +174,27 @@ export function renderPrimerCardForm(
   provider.classList.add('ff-primer-card');
   provider.appendChild(form);
 
-  const secureInputs: [HTMLElement, string, string][] = [
-    [elements.cardNumber, 'primer-input-card-number', '1234 1234 1234 1234'],
-    [elements.expiryDate, 'primer-input-card-expiry', 'MM/YY'],
-    [elements.cvv, 'primer-input-cvv', '123'],
+  const texts = options.texts ?? DEFAULT_TEXTS;
+  const secureInputs: [HTMLElement, string, string, string][] = [
+    [
+      elements.cardNumber,
+      'primer-input-card-number',
+      texts.cardNumberPlaceholder,
+      texts.cardNumber,
+    ],
+    [
+      elements.expiryDate,
+      'primer-input-card-expiry',
+      texts.expiryPlaceholder,
+      texts.expiryAria,
+    ],
+    [elements.cvv, 'primer-input-cvv', texts.cvvPlaceholder, texts.cvvAria],
   ];
   const addedNodes: HTMLElement[] = [];
-  for (const [container, tag, placeholder] of secureInputs) {
+  for (const [container, tag, placeholder, ariaLabel] of secureInputs) {
     const input = document.createElement(tag);
     input.setAttribute('placeholder', placeholder);
+    input.setAttribute('aria-label', ariaLabel);
     container.prepend(input);
     addedNodes.push(input);
   }
@@ -210,16 +223,16 @@ export function renderPrimerCardForm(
     }
     return isValidEmail(elements.emailAddress.value.trim())
       ? null
-      : 'Please enter a valid email address';
+      : texts.emailInvalid;
   };
   const getPostalCodeError = () =>
     options.isPostalCodeRequired?.() && !elements.postalCode?.value.trim()
-      ? 'Please enter a postal code'
+      ? texts.postalCodeRequired
       : null;
   const getCardholderError = () =>
     options.isCardholderNameRequired?.() &&
     !elements.cardholderName?.value.trim()
-      ? 'Name on card is required'
+      ? texts.cardholderNameRequired
       : null;
 
   const onCardholderInput = (event: Event) => {
@@ -231,9 +244,7 @@ export function renderPrimerCardForm(
     options.onCardInputValueChange?.('emailAddress', email);
     dispatchError(
       'emailAddress',
-      email && !isValidEmail(email)
-        ? 'Please enter a valid email address'
-        : null
+      email && !isValidEmail(email) ? texts.emailInvalid : null
     );
   };
   const onCountryChange = (event: Event) => {

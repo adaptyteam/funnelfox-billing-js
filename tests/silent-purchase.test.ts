@@ -111,7 +111,7 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('legacy silentPurchase (no handle3DS)', () => {
-  test('L1: body is exactly {pp_ident, external_id, client_metadata}', async () => {
+  test('L1: body is {pp_ident, external_id, client_metadata, idempotency_key}', async () => {
     routeFetch({ [ENDPOINT.ONE_CLICK]: [jsonResponse(200, paymentBody({}))] });
     await expect(silentPurchase(base)).resolves.toBe(true);
     const [call] = callsTo(ENDPOINT.ONE_CLICK);
@@ -119,7 +119,55 @@ describe('legacy silentPurchase (no handle3DS)', () => {
       pp_ident: 'pp_upsell',
       external_id: 'user_1',
       client_metadata: { source: 'jest' },
+      idempotency_key: expect.stringMatching(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      ),
     });
+  });
+
+  test('L1b: every retry of one call carries the same key, the next call a new one', async () => {
+    routeFetch({
+      [ENDPOINT.ONE_CLICK]: [
+        new TypeError('Failed to fetch'),
+        jsonResponse(500, { status: 'error', error: [{ code: 'x' }] }),
+        jsonResponse(200, paymentBody({})),
+        jsonResponse(200, paymentBody({})),
+      ],
+    });
+    jest.useFakeTimers();
+    const first = silentPurchase(base);
+    await jest.advanceTimersByTimeAsync(10000);
+    await expect(first).resolves.toBe(true);
+    await expect(silentPurchase(base)).resolves.toBe(true);
+
+    const keys = callsTo(ENDPOINT.ONE_CLICK).map(
+      call => bodyOf(call).idempotency_key
+    );
+    expect(keys).toHaveLength(4);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).toBe(keys[0]);
+    expect(keys[3]).not.toBe(keys[0]);
+  });
+
+  test('L1c: without crypto the call goes without a key, as before', async () => {
+    const original = globalThis.crypto;
+    Object.defineProperty(globalThis, 'crypto', {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      routeFetch({
+        [ENDPOINT.ONE_CLICK]: [jsonResponse(200, paymentBody({}))],
+      });
+      await expect(silentPurchase(base)).resolves.toBe(true);
+      const [call] = callsTo(ENDPOINT.ONE_CLICK);
+      expect(bodyOf(call)).not.toHaveProperty('idempotency_key');
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', {
+        value: original,
+        configurable: true,
+      });
+    }
   });
 
   test.each([
@@ -214,12 +262,14 @@ describe('legacy silentPurchase (no handle3DS)', () => {
       client_metadata: { source: 'jest' },
       initiation_type: 'cit',
       cit_card_networks: [],
+      idempotency_key: expect.any(String),
     });
     expect(bodyOf(second)).toEqual({
       pp_ident: 'pp_upsell',
       external_id: 'user_1',
       client_metadata: { source: 'jest' },
       initiation_type: 'mit',
+      idempotency_key: expect.any(String),
     });
   });
 
@@ -1260,7 +1310,7 @@ describe('one_click idempotency key and retry (FFB-758)', () => {
     error: [{ msg: code, code }],
   });
 
-  test('every call sends a fresh UUID v4; legacy mode sends none', async () => {
+  test('every call sends a fresh UUID v4, legacy mode too', async () => {
     routeFetch({ [ENDPOINT.ONE_CLICK]: [jsonResponse(200, paymentBody({}))] });
     await silentPurchase({ ...base, handle3DS: true });
     await silentPurchase({ ...base, handle3DS: true });
@@ -1269,7 +1319,8 @@ describe('one_click idempotency key and retry (FFB-758)', () => {
     expect(first).toMatch(UUID_V4);
     expect(second).toMatch(UUID_V4);
     expect(second).not.toBe(first);
-    expect(legacy).toBeUndefined();
+    expect(legacy).toMatch(UUID_V4);
+    expect([first, second]).not.toContain(legacy);
   });
 
   test.each([
@@ -1523,6 +1574,7 @@ describe('isolation', () => {
         'silentPurchase',
         'mountWalletUpsell',
         'getAvailablePaymentMethods',
+        'renderCheckoutTemplatePreview',
         'stripe',
       ].sort()
     );
@@ -1556,6 +1608,7 @@ describe('isolation', () => {
         'default',
         'getAvailablePaymentMethods',
         'mountWalletUpsell',
+        'renderCheckoutTemplatePreview',
       ].sort()
     );
   });

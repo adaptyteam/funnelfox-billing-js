@@ -33,5 +33,7 @@ export function methodCheckoutConfig(
     onTaxChange: options.onTaxChange,
     onTaxError: options.onTaxError,
     onTaxPending: options.onTaxPending,
+    texts: options.texts,
+    locale: options.locale,
   };
 }

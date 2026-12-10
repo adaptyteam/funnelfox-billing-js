@@ -46,6 +46,9 @@ import sessionService from './shared/services/session-service';
 import { normalizeDisplayCurrency } from './utils/display-locale';
 import { methodCheckoutConfig } from './method-config';
 import { PaymentMethodGroup } from './method-group';
+import { createIdempotencyKey } from './utils/idempotency-key';
+
+export { createIdempotencyKey };
 
 let defaultConfig: SDKConfig | null = null;
 
@@ -222,8 +225,14 @@ async function silentPurchaseLegacy(options: SilentPurchaseOptions) {
     );
   }
 
+  const payload = buildOneClickRequest(options);
+  const idempotencyKey = createIdempotencyKey();
+  if (idempotencyKey) {
+    payload.idempotency_key = idempotencyKey;
+  }
+
   try {
-    const response = await apiClient.oneClick(buildOneClickRequest(options));
+    const response = await apiClient.oneClick(payload);
     if (
       response.status !== 'success' &&
       response.error.some(({ code }) => code === 'double_purchase')
@@ -256,28 +265,6 @@ export const oneClickInFlight = new Set<string>();
 
 export function oneClickInFlightKey(orgId: string, externalId: string): string {
   return `${orgId}\u0000${externalId}`;
-}
-
-/** A random UUID v4, or `null` when the browser has no crypto (then one_click is not retried). */
-export function createIdempotencyKey(): string | null {
-  const cryptoApi = typeof crypto === 'undefined' ? undefined : crypto;
-  if (typeof cryptoApi?.randomUUID === 'function') {
-    return cryptoApi.randomUUID();
-  }
-  if (typeof cryptoApi?.getRandomValues !== 'function') {
-    return null;
-  }
-  const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0'));
-  return [
-    hex.slice(0, 4).join(''),
-    hex.slice(4, 6).join(''),
-    hex.slice(6, 8).join(''),
-    hex.slice(8, 10).join(''),
-    hex.slice(10, 16).join(''),
-  ].join('-');
 }
 
 /**

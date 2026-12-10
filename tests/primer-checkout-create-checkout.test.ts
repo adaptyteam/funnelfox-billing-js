@@ -137,6 +137,52 @@ test('createCheckout on a Primer Checkout session never loads the legacy SDK and
   await checkout.destroy();
 });
 
+test('texts and locale reach Primer Checkout: hosted input placeholders, aria labels and its locale option', async () => {
+  configure({ orgId: 'org', baseUrl: 'https://billing.test' });
+  const creating = createCheckout({
+    priceId: 'price-1',
+    customer: {
+      externalId: `user-${Math.random()}`,
+      email: 'buyer@example.com',
+    },
+    container: '#checkout',
+    locale: 'de',
+    texts: {
+      cardNumber: 'Kartennummer',
+      cardNumberPlaceholder: '0000 0000 0000 0000',
+      expiryPlaceholder: 'MM/JJ',
+      cvvAria: 'Prüfnummer',
+    },
+  });
+  while (!document.querySelector('primer-checkout')) {
+    await flush();
+  }
+  const primerCheckout = document.querySelector('primer-checkout') as
+    | (HTMLElement & { options: { locale?: string } })
+    | null;
+  expect(primerCheckout?.options.locale).toBe('de');
+  dispatch('primer:ready', {
+    refreshSession: jest.fn(),
+    setCardholderName: jest.fn(),
+  });
+  dispatch('primer:methods-update', [{ type: 'PAYMENT_CARD' }]);
+  const checkout = await creating;
+
+  const cardNumber = document.querySelector('primer-input-card-number');
+  expect(cardNumber?.getAttribute('placeholder')).toBe('0000 0000 0000 0000');
+  expect(cardNumber?.getAttribute('aria-label')).toBe('Kartennummer');
+  expect(
+    document
+      .querySelector('primer-input-card-expiry')
+      ?.getAttribute('placeholder')
+  ).toBe('MM/JJ');
+  const cvv = document.querySelector('primer-input-cvv');
+  expect(cvv?.getAttribute('placeholder')).toBe('123');
+  expect(cvv?.getAttribute('aria-label')).toBe('Prüfnummer');
+
+  await checkout.destroy();
+});
+
 async function availableMethods(
   primerMethods: { type: string }[],
   countryCode?: string

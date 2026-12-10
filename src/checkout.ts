@@ -69,11 +69,13 @@ import type {
   PaymentStartedInfo,
   TaxInfo,
   TaxRecalculationResponse,
+  CheckoutTexts,
 } from './types';
 import { loadStripe } from '@stripe/stripe-js/pure';
 import { renderError } from './assets/error/error';
 import { loadAirwallexDeviceFingerprint } from './utils/airwallex-loader';
 import { startUnhandledErrorTelemetry } from './utils/unhandled-error-telemetry';
+import { resolveTexts } from './texts';
 
 type CachedClientSessionResponse = CreateClientSessionResponse & {
   radarSessionId?: Promise<string>;
@@ -115,6 +117,17 @@ export interface CheckoutGroup {
   release(checkout: CheckoutInstance): void;
 }
 
+const PAYMENT_CALLBACK_EVENTS = {
+  onPaymentStarted: EVENTS.START_PURCHASE,
+  onPaymentFail: EVENTS.PURCHASE_FAILURE,
+  onPaymentCancel: EVENTS.PURCHASE_CANCELLED,
+  onLoaderChange: EVENTS.LOADER_CHANGE,
+  onMethodsAvailable: EVENTS.METHODS_AVAILABLE,
+  onRenderError: EVENTS.METHOD_RENDER_ERROR,
+} as const;
+
+type PaymentCallback = keyof typeof PAYMENT_CALLBACK_EVENTS;
+
 type OrderSettlement = 'succeeded' | 'processing';
 type OrderOutcome = OrderSettlement | 'failed';
 type OrderSettlementHandlers = {
@@ -128,6 +141,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   baseUrl?: string;
   region?: string;
   checkoutConfig: CheckoutConfigWithCallbacks;
+  private isDisabledByHost = false;
+  private paymentCallbacks: Pick<CheckoutConfigWithCallbacks, PaymentCallback>;
   callbacks: {
     onSuccess?: (result: PaymentResult) => void;
     onPending?: (info: PaymentPendingInfo) => void;
@@ -163,6 +178,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private onAmountChange?: (
     amount: { value: number; currency: string } | null
   ) => void;
+  private onTextsChange?: (texts: CheckoutTexts) => void;
   private activePaymentMethodType?: PaymentMethod;
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
@@ -215,6 +231,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     delete this.checkoutConfig?.onError;
     delete this.checkoutConfig?.onStatusChange;
     delete this.checkoutConfig?.onDestroy;
+    this.paymentCallbacks = {};
+    for (const key of Object.keys(
+      PAYMENT_CALLBACK_EVENTS
+    ) as PaymentCallback[]) {
+      if (this.checkoutConfig[key]) {
+        (this.paymentCallbacks as Record<string, unknown>)[key] =
+          this.checkoutConfig[key];
+      }
+      delete this.checkoutConfig[key];
+    }
 
     this.state = 'initializing';
     this.orderId = null;
@@ -249,6 +275,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     }
     if (this.callbacks.onDestroy) {
       this.on(EVENTS.DESTROY, this.callbacks.onDestroy);
+    }
+    for (const [key, handler] of Object.entries(this.paymentCallbacks)) {
+      this.on(
+        PAYMENT_CALLBACK_EVENTS[key as PaymentCallback],
+        handler as (...args: unknown[]) => void
+      );
     }
   }
 
@@ -1012,6 +1044,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let paymentButtonElements: PaymentButtonElements;
     let checkoutOptions: CheckoutOptions;
     let cardInputStyle: CheckoutRenderOptions['cardInputStyle'];
+    let primerCheckoutTokens: CheckoutRenderOptions['primerCheckoutTokens'];
 
     if (!customElements) {
       this.checkoutConfig.paymentMethodOrder =
@@ -1030,9 +1063,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         defaultSkinCheckoutOptions.cardElements as CardInputElementsWithButton;
       paymentButtonElements = defaultSkinCheckoutOptions.paymentButtonElements;
       // Only non-classic templates return a card input style; the classic skin keeps the built-in one.
-      const { cardInputStyle: skinCardInputStyle, ...skinCheckoutOptions } =
-        defaultSkinCheckoutOptions;
+      const {
+        cardInputStyle: skinCardInputStyle,
+        primerCheckoutTokens: skinPrimerCheckoutTokens,
+        ...skinCheckoutOptions
+      } = defaultSkinCheckoutOptions;
       cardInputStyle = skinCardInputStyle;
+      primerCheckoutTokens = skinPrimerCheckoutTokens;
       checkoutOptions = this.getCheckoutOptions(skinCheckoutOptions);
     } else {
       if (this.checkoutConfig.paymentMethodOrder) {
@@ -1068,6 +1105,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         onMethodsAvailable: this.handleMethodsAvailable,
         onMethodRenderError: this.handleMethodRenderError,
         cardInputStyle,
+        primerCheckoutTokens,
+        texts: resolveTexts(this.checkoutConfig.texts),
       }
     );
   }
@@ -1245,6 +1284,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     // UI-only settings for the built-in skins; Primer never needs them.
     delete checkoutConfig.template;
     delete checkoutConfig.theme;
+    delete checkoutConfig.texts;
     return {
       ...checkoutConfig,
       ...options,
@@ -1464,6 +1504,21 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     return this.state === 'ready' && !this.isDestroyed;
   }
 
+  /**
+   * Replaces texts of a template checkout while it is shown, e.g. a pay button text with a price that changed.
+   * Keys left out keep their value; the classic checkout keeps the texts it was created with.
+   */
+  setTexts(texts: Partial<CheckoutTexts>): void {
+    this.checkoutConfig.texts = { ...this.checkoutConfig.texts, ...texts };
+    this.onTextsChange?.(resolveTexts(this.checkoutConfig.texts));
+  }
+
+  /** Blocks or unblocks every payment method, e.g. while the host moves the checkout to another price. */
+  setDisabled(disabled: boolean): void {
+    this.isDisabledByHost = disabled;
+    this.primerWrapper.disableButtons(disabled || this.counter > 0);
+  }
+
   /** The amount is fixed from the payment start until its outcome. */
   isPriceLocked(): boolean {
     return this.state === 'processing' || this.isPaymentAttemptOpen;
@@ -1584,6 +1639,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.onAmountChange = skin.onAmountChange;
       this.onAmountChange(this.getSessionAmount());
     }
+    this.onTextsChange = skin.onTextsChange;
     return skin.getCheckoutOptions();
   }
   private async getCardDefaultSkinCheckoutOptions(node: HTMLElement) {
@@ -1602,7 +1658,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   }
   private onLoaderChangeWithRace = (state: boolean) => {
     const isLoading = !!(state ? ++this.counter : --this.counter);
-    this.primerWrapper.disableButtons(isLoading);
+    this.primerWrapper.disableButtons(isLoading || this.isDisabledByHost);
     this.emit(EVENTS.LOADER_CHANGE, isLoading);
   };
   showInitializingLoader() {
@@ -1683,6 +1739,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         isPostalCodeRequired: () => this.isPostalCodeVisible(),
         onMethodRender: this.handleMethodRender,
         onMethodRenderError: this.handleMethodRenderError,
+        texts: resolveTexts(this.checkoutConfig.texts),
       };
     }
 

@@ -1,0 +1,123 @@
+/**
+ * @jest-environment jsdom
+ */
+
+import { renderCheckoutTemplatePreview } from '../src';
+import { PaymentMethod } from '../src/enums';
+
+jest.mock('../src/skins/card/template.html', () => ({
+  __esModule: true,
+  default: jest
+    .requireActual('fs')
+    .readFileSync(
+      jest
+        .requireActual('path')
+        .join(__dirname, '../src/skins/card/template.html'),
+      'utf8'
+    ),
+}));
+
+const { APPLE_PAY, GOOGLE_PAY, PAYPAL, PAYMENT_CARD } = PaymentMethod;
+
+beforeEach(() => {
+  document.body.innerHTML = '<div id="canvas"></div>';
+  (global.fetch as jest.Mock | undefined)?.mockClear?.();
+});
+
+const canvas = () => document.getElementById('canvas') as HTMLElement;
+
+test('tiles: a tile per method in order, the first selected, theme on the root, nothing clickable', async () => {
+  await renderCheckoutTemplatePreview(canvas(), {
+    template: 'tiles',
+    methods: [PAYMENT_CARD, PAYPAL],
+    theme: { mode: 'dark', borderRadius: 4 },
+    texts: { methodCard: 'Karte' },
+  });
+  const root = canvas().querySelector<HTMLElement>('.ff-tpl');
+  const tiles = [...root.querySelectorAll('.ff-tpl-tile.is-visible')].map(
+    tile => tile.textContent
+  );
+  expect(tiles).toEqual(['Karte', 'PayPal']);
+  expect(
+    root.querySelectorAll('.ff-tpl-tile.is-visible svg.ff-tpl-icon')
+  ).toHaveLength(2);
+  expect(
+    root
+      .querySelector('.ff-tpl-tile--payment-card')
+      .getAttribute('aria-selected')
+  ).toBe('true');
+  expect(root.classList.contains('ff-tpl--dark')).toBe(true);
+  expect(root.style.getPropertyValue('--ff-radius')).toBe('4px');
+  expect(root.hasAttribute('inert')).toBe(true);
+  expect(root.classList.contains('is-loading')).toBe(false);
+});
+
+test('express: drawn wallet buttons and card fields with translated texts', async () => {
+  await renderCheckoutTemplatePreview(canvas(), {
+    template: 'express',
+    methods: [APPLE_PAY, PAYMENT_CARD],
+    texts: {
+      orPayWithCard: 'oder mit Karte',
+      cardNumber: 'Kartennummer',
+      submit: 'Weiter',
+    },
+  });
+  const root = canvas().querySelector<HTMLElement>('.ff-tpl');
+  expect(
+    root.querySelector('.ff-tpl-preview-wallet--apple-pay').textContent
+  ).toBe('Continue with Apple Pay');
+  expect(
+    root.querySelector('.ff-tpl-method--google-pay').classList
+  ).not.toContain('is-visible');
+  expect(root.querySelector('.ff-tpl-divider span').textContent).toBe(
+    'oder mit Karte'
+  );
+  expect(root.querySelector('.ff-tpl-submit span').textContent).toBe('Weiter');
+  expect(root.textContent).toContain('Kartennummer');
+  expect(root.querySelectorAll('.ff-tpl-preview-input')).toHaveLength(3);
+  expect(root.querySelector('iframe')).toBeNull();
+  expect(global.fetch as jest.Mock).not.toHaveBeenCalled();
+});
+
+test('wallet stand-ins show the text of the button type the checkout gets', async () => {
+  await renderCheckoutTemplatePreview(canvas(), {
+    template: 'express',
+    methods: [APPLE_PAY, GOOGLE_PAY, PAYPAL, PAYMENT_CARD],
+    applePay: { buttonType: 'plain' },
+    googlePay: { buttonType: 'buy' },
+  });
+  const root = canvas().querySelector<HTMLElement>('.ff-tpl');
+  const label = (key: string) =>
+    root.querySelector(`.ff-tpl-preview-wallet--${key}`).textContent;
+  expect(label('apple-pay')).toBe('Apple Pay');
+  expect(label('google-pay')).toBe('Buy with Google Pay');
+  expect(label('paypal')).toBe('Pay with PayPal');
+});
+
+test('the cleanup removes the preview and two previews do not collide', async () => {
+  document.body.innerHTML = '<div id="a"></div><div id="b"></div>';
+  const a = document.getElementById('a');
+  const b = document.getElementById('b');
+  const removeA = await renderCheckoutTemplatePreview(a, {
+    template: 'wallet-first',
+    methods: [GOOGLE_PAY, PAYMENT_CARD],
+  });
+  await renderCheckoutTemplatePreview(b, {
+    template: 'express',
+    methods: [PAYMENT_CARD],
+  });
+  expect(a.querySelector('.ff-tpl--wallet-first')).not.toBeNull();
+  expect(b.querySelector('.ff-tpl--express')).not.toBeNull();
+  removeA();
+  expect(a.querySelector('.ff-tpl')).toBeNull();
+  expect(b.querySelector('.ff-tpl')).not.toBeNull();
+});
+
+test('classic has no preview', async () => {
+  await expect(
+    renderCheckoutTemplatePreview(canvas(), {
+      template: 'classic' as never,
+      methods: [PAYMENT_CARD],
+    })
+  ).rejects.toThrow('Classic has no template preview');
+});

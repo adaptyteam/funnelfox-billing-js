@@ -15,6 +15,7 @@ import {
   PaymentButtonElements,
 } from '../../types';
 import CardSkin from '../card';
+import { resolveTexts } from '../../texts';
 import { DEFAULT_BUTTONS_OPTIONS } from '../../constants';
 
 const paymentMethodTemplates: Record<PaymentMethod, string> = {
@@ -135,6 +136,21 @@ class DefaultSkin implements Skin {
     );
     this.cardInstance.init();
     this.wireCardInputs();
+    this.applyTexts();
+  }
+
+  private applyTexts() {
+    const texts = resolveTexts(this.checkoutConfig.texts);
+    const submit = this.containerEl.querySelector('#submitButton');
+    if (submit) {
+      submit.textContent = texts.submit;
+    }
+    const success = this.containerEl.querySelector(
+      '#success-screen .success div'
+    );
+    if (success) {
+      success.textContent = texts.success;
+    }
   }
 
   renderCardForm(): void {

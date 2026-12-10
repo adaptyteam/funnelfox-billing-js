@@ -31,6 +31,16 @@ export {
 
 export { mountWalletUpsell } from './wallet-upsell';
 
+/** See `renderCheckoutTemplatePreview` in `skins/templates/preview`; loaded on demand, like the templates. */
+export async function renderCheckoutTemplatePreview(
+  ...args: Parameters<
+    typeof import('./skins/templates/preview').renderCheckoutTemplatePreview
+  >
+) {
+  const preview = await import('./skins/templates/preview');
+  return preview.renderCheckoutTemplatePreview(...args);
+}
+
 export const Billing = {
   configure: api.configure,
   createCheckout: api.createCheckout,
@@ -40,6 +50,7 @@ export const Billing = {
   silentPurchase: api.silentPurchase,
   mountWalletUpsell,
   getAvailablePaymentMethods: api.getAvailablePaymentMethods,
+  renderCheckoutTemplatePreview,
   stripe: {
     createCardForm: api.createStripeCardForm,
     purchaseWallet: api.purchaseStripeWallet,

@@ -366,6 +366,7 @@ function collectsApplePayEmail(options: CheckoutOptions) {
 
 function toPrimerOptions(options: CheckoutOptions) {
   return {
+    ...(options.locale ? { locale: options.locale } : {}),
     submitButton: { useBuiltInButton: false },
     // Our skin renders its own cardholder input and validates it; Primer only receives the value, through its
     // hosted name input, which the card form mounts out of sight.
