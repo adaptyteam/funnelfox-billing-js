@@ -162,6 +162,8 @@ export interface CheckoutTexts {
   postalCodePlaceholder: string;
   emailInvalid: string;
   postalCodeRequired: string;
+  /** Primer Checkout sessions only; on checkout-web v2 this message comes from Primer. */
+  cardholderNameRequired: string;
 }
 
 /** Visual tokens for the 'express', 'wallet-first' and 'tiles' templates. Ignored by 'classic'. */

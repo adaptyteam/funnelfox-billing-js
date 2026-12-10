@@ -30,6 +30,7 @@ export const DEFAULT_TEXTS: CheckoutTexts = {
   postalCodePlaceholder: '12345',
   emailInvalid: 'Please enter a valid email address',
   postalCodeRequired: 'Please enter a postal code',
+  cardholderNameRequired: 'Name on card is required',
 };
 
 export function resolveTexts(texts?: Partial<CheckoutTexts>): CheckoutTexts {

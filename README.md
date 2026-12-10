@@ -668,27 +668,28 @@ const checkout = await createCheckout({
 });
 ```
 
-| Key                                           | Default                                                        |
-| --------------------------------------------- | -------------------------------------------------------------- |
-| `submit`                                      | Continue                                                       |
-| `payAmount`                                   | Pay {amount}                                                   |
-| `orPayWithCard` / `or`                        | or pay with card / or (wallet-first)                           |
-| `payWithCard`                                 | Pay with card                                                  |
-| `secure`                                      | Secure, encrypted payment                                      |
-| `paymentMethod`                               | Payment method (tiles, for screen readers)                     |
-| `methodCard`                                  | Card (tiles)                                                   |
-| `success`                                     | Payment completed successfully                                 |
-| `cardNumber`, `cardNumberPlaceholder`         | Card number, 1234 1234 1234 1234                               |
-| `expiry`, `expiryPlaceholder`, `expiryAria`   | Expiration date, MM/YY, Expiry date                            |
-| `cvv`, `cvvPlaceholder`, `cvvAria`            | Security code, 123, CVV                                        |
-| `cardholderName`, `cardholderNamePlaceholder` | Cardholder name, Full name on card                             |
-| `email`, `emailPlaceholder`                   | Email, Email                                                   |
-| `country`, `selectCountry`                    | Country, Select country                                        |
-| `detectedCountry`, `countryUnavailable`       | Detected country: {country}, Country unavailable               |
-| `postalCode`, `postalCodePlaceholder`         | Zip code, 12345                                                |
-| `emailInvalid`, `postalCodeRequired`          | Please enter a valid email address, Please enter a postal code |
+| Key                                           | Default                                                                         |
+| --------------------------------------------- | ------------------------------------------------------------------------------- |
+| `submit`                                      | Continue                                                                        |
+| `payAmount`                                   | Pay {amount}                                                                    |
+| `orPayWithCard` / `or`                        | or pay with card / or (wallet-first)                                            |
+| `payWithCard`                                 | Pay with card                                                                   |
+| `secure`                                      | Secure, encrypted payment                                                       |
+| `paymentMethod`                               | Payment method (tiles, for screen readers)                                      |
+| `methodCard`                                  | Card (tiles)                                                                    |
+| `success`                                     | Payment completed successfully                                                  |
+| `cardNumber`, `cardNumberPlaceholder`         | Card number, 1234 1234 1234 1234                                                |
+| `expiry`, `expiryPlaceholder`, `expiryAria`   | Expiration date, MM/YY, Expiry date                                             |
+| `cvv`, `cvvPlaceholder`, `cvvAria`            | Security code, 123, CVV                                                         |
+| `cardholderName`, `cardholderNamePlaceholder` | Cardholder name, Full name on card                                              |
+| `email`, `emailPlaceholder`                   | Email, Email                                                                    |
+| `country`, `selectCountry`                    | Country, Select country                                                         |
+| `detectedCountry`, `countryUnavailable`       | Detected country: {country}, Country unavailable                                |
+| `postalCode`, `postalCodePlaceholder`         | Zip code, 12345                                                                 |
+| `emailInvalid`, `postalCodeRequired`          | Please enter a valid email address, Please enter a postal code                  |
+| `cardholderNameRequired`                      | Name on card is required (Primer Checkout sessions; on classic Primer words it) |
 
-Texts are shown as plain text, never as HTML. Errors that come from Primer or the payment processor (a declined card, an invalid card number) are Primer's own; `locale` sets their language where Primer has it.
+Both Primer SDKs take `texts` and `locale`: on a Primer Checkout session the hosted card inputs get the placeholders and aria labels, and `locale` is passed to Primer Checkout. Texts are shown as plain text, never as HTML. Errors that come from Primer or the payment processor (a declined card, an invalid card number) are Primer's own; `locale` sets their language where Primer has it.
 
 ### Template preview
 

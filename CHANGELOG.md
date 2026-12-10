@@ -315,7 +315,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Checkout templates: `createCheckout({ template: 'express' | 'wallet-first' | 'tiles', theme })` with theme tokens (accent colour, light/dark, radius, amount on the pay button). Classic stays as it is. (FFB-1101)
-- `texts` and `locale` options: every text of the built-in checkout and the card form can be replaced (English by default), and `locale` formats the amount on the pay button, names countries in the country list and is passed to Primer. `initMethod` and `createMethodGroup` take both for the card form. Without them nothing changes. (FFB-1101)
+- `texts` and `locale` options: every text of the built-in checkout and the card form can be replaced (English by default), and `locale` formats the amount on the pay button, names countries in the country list and is passed to Primer. `initMethod` and `createMethodGroup` take both for the card form. Both work on checkout-web v2 and on Primer Checkout sessions, where the hosted card inputs get the placeholders and aria labels. Without them nothing changes. (FFB-1101)
 - `createCheckout` takes the `initMethod` payment callbacks (`onPaymentStarted`, `onPaymentFail`, `onPaymentCancel`, `onLoaderChange`, `onMethodsAvailable`, `onRenderError`), and their events are in the `on()` types. (FFB-1101)
 - `CheckoutInstance.setDisabled(disabled)` blocks and unblocks every payment method of a `createCheckout` checkout. (FFB-1101)
 - `renderCheckoutTemplatePreview` draws a template without a session or Primer, for builders. (FFB-1101)
