@@ -619,18 +619,19 @@ export interface SilentPurchaseDetailedOptions extends SilentPurchaseOptions {
   handle3DS: true;
   /**
    * Fired once when the 3DS window becomes visible to the customer (keep the upsell button
-   * disabled until the promise resolves). Primer cannot tell a frictionless check from a
-   * challenge, so the window stays hidden for the first 6 s of the 3DS step; a check that
-   * finishes within that time fires no hooks.
+   * disabled until the promise resolves). A bank challenge run by Primer itself fires when its
+   * window opens; a frictionless check never opens it and fires no hooks. With processor 3DS
+   * Primer cannot tell a frictionless check from a challenge, so its window stays hidden for the
+   * first 6 s of the 3DS step, and a check that finishes within that time fires no hooks.
    */
   onThreeDSStart?: (info: { orderId: string }) => void;
   /** Fired exactly once per `onThreeDSStart`, after the 3DS step and before the promise resolves. */
   onThreeDSEnd?: (info: { result: ThreeDSResult }) => void;
   /**
-   * Give up on the 3DS step after this many ms. Default 600000. Once the 3DS window is due, the
-   * count restarts when it is shown and ends in `3ds_abandoned`. Runs out before that as `error`
-   * (with `failedRequest: 'create_client_session'` while that request was pending). Never aborts
-   * a request that is already sent.
+   * Give up on the 3DS step after this many ms. Default 600000. The count restarts when the 3DS
+   * window is shown and then ends in `3ds_abandoned`. Runs out before that as `error` (with
+   * `failedRequest: 'create_client_session'` while that request was pending); with processor
+   * 3DS not before the 6 s the window stays hidden. Never aborts a request that is already sent.
    */
   threeDSTimeoutMs?: number;
 }
