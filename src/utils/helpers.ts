@@ -5,6 +5,7 @@
 
 import type { InputMetadata } from '@primer-io/checkout-web';
 import type { TaxBehavior, TaxBreakdownEntryResponse, TaxInfo } from '../types';
+import { currencyMinorUnits, fromMinorUnits } from './currency';
 
 // Mirrors Stripe Elements: a card number that can never become valid is reported while the buyer
 // types, an incomplete value only after they leave the field, and an empty one only after a submit
@@ -133,11 +134,10 @@ export function formatCurrencyAmount(
       style: 'currency',
       currency: code,
     });
-    const fractionDigits =
-      formatter.resolvedOptions().maximumFractionDigits ?? 2;
-    return formatter.format(minorAmount / 10 ** fractionDigits);
+    return formatter.format(fromMinorUnits(minorAmount, code));
   } catch {
-    return `${(minorAmount / 100).toFixed(2)} ${code}`;
+    const digits = currencyMinorUnits(code);
+    return `${fromMinorUnits(minorAmount, code).toFixed(digits)} ${code}`;
   }
 }
 

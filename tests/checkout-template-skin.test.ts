@@ -452,6 +452,43 @@ describe('amount on the pay button', () => {
     expect(formatAmount({ value: 100, currency: 'zzz-bad' })).toBeNull();
   });
 
+  test('formatAmount with a locale still divides by ISO 4217 minor units', () => {
+    expect(formatAmount({ value: 360000, currency: 'HUF' }, 'de')).toBe(
+      new Intl.NumberFormat('de', {
+        style: 'currency',
+        currency: 'HUF',
+      }).format(3600)
+    );
+  });
+
+  test('formatAmount divides by ISO 4217 minor units, not by the digits Intl shows', () => {
+    expect(formatAmount({ value: 360000, currency: 'HUF' })).toBe(
+      new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'HUF',
+      }).format(3600)
+    );
+    expect(formatAmount({ value: 1500000, currency: 'idr' })).toBe(
+      new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'IDR',
+      }).format(15000)
+    );
+    expect(formatAmount({ value: 5000000, currency: 'IQD' })).toBe(
+      new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'IQD',
+      }).format(5000)
+    );
+    expect(formatAmount({ value: 1250, currency: 'KWD' })).toBe(
+      new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'KWD',
+      }).format(1.25)
+    );
+    expect(formatAmount({ value: 15000, currency: 'KRW' })).toBe('₩15,000');
+  });
+
   test('by default the button says Continue even when the amount is known', async () => {
     const { skin, root } = await mount('express');
     skin.onAmountChange({ value: 999, currency: 'usd' });
