@@ -569,6 +569,57 @@ describe('charge', () => {
     mount.destroy();
   });
 
+  test('every attempt refused with 409 lock_busy: error, nothing was charged', async () => {
+    const primer = installPrimer();
+    routeFetch({
+      [WALLET_SESSION]: [jsonResponse(200, sessionBody())],
+      [ENDPOINT.ONE_CLICK]: [
+        jsonResponse(409, errorBody('lock_busy'), { 'Retry-After': '1' }),
+      ],
+    });
+    const h = harness();
+    const mount = await mounted(h);
+    jest.useFakeTimers();
+    const result = h.nextResult();
+    tapAndConfirm(primer.last());
+    await jest.advanceTimersByTimeAsync(8000);
+    const outcome = await result;
+    expect(outcome).toMatchObject({
+      outcome: 'error',
+      orderId: null,
+      failedRequest: 'one_click',
+    });
+    expect((outcome.error as APIError).statusCode).toBe(409);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(4);
+    mount.destroy();
+  });
+
+  test('an ambiguous attempt among lock_busy ones stays processing', async () => {
+    const primer = installPrimer();
+    routeFetch({
+      [WALLET_SESSION]: [jsonResponse(200, sessionBody())],
+      [ENDPOINT.ONE_CLICK]: [
+        jsonResponse(502, errorBody('')),
+        jsonResponse(409, errorBody('lock_busy')),
+        jsonResponse(409, errorBody('lock_busy')),
+        jsonResponse(409, errorBody('lock_busy')),
+      ],
+    });
+    const h = harness();
+    const mount = await mounted(h);
+    jest.useFakeTimers();
+    const result = h.nextResult();
+    tapAndConfirm(primer.last());
+    await jest.advanceTimersByTimeAsync(8000);
+    await expect(result).resolves.toMatchObject({
+      outcome: 'processing',
+      orderId: 'order_w1',
+      failedRequest: 'one_click',
+    });
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(4);
+    mount.destroy();
+  });
+
   test('wallet_session_invalid: one retry with a new session of the same amount', async () => {
     const primer = installPrimer();
     routeFetch({
