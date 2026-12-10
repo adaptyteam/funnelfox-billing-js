@@ -301,6 +301,26 @@ function isEmptyResponse(response: CreatePaymentResponse): boolean {
   return !response || typeof response !== 'object' || !('status' in response);
 }
 
+const lockBusyRefusals = new WeakSet<object>();
+
+/**
+ * True for the error `postOneClick` throws when every attempt was answered `409 lock_busy`:
+ * the backend refused each one before charging, so nothing can have been charged.
+ */
+export function isLockBusyRefusal(error: unknown): boolean {
+  return typeof error === 'object' && error !== null
+    ? lockBusyRefusals.has(error)
+    : false;
+}
+
+function isLockBusyError(error: unknown): boolean {
+  return (
+    error instanceof APIError &&
+    error.statusCode === 409 &&
+    error.errorCode === LOCK_BUSY
+  );
+}
+
 /** `one_click`, retried with the same idempotency key; sent once when there is no key. */
 export async function postOneClick(
   apiClient: APIClient,
@@ -309,6 +329,7 @@ export async function postOneClick(
   if (!payload.idempotency_key) {
     return apiClient.oneClickOnce(payload);
   }
+  let allLockBusy = true;
   for (const delay of ONE_CLICK_RETRY_DELAYS_MS) {
     let waitMs = delay;
     try {
@@ -316,6 +337,7 @@ export async function postOneClick(
         payload,
         ONE_CLICK_TIMEOUT_MS
       );
+      allLockBusy = false;
       if (!isEmptyResponse(response)) {
         return response;
       }
@@ -323,14 +345,23 @@ export async function postOneClick(
       if (!isRetryableOneClickError(error)) {
         throw error;
       }
-      // The backend says when the busy lock is likely free (409 Retry-After).
+      allLockBusy &&= isLockBusyError(error);
+      // Retry-After (409) only lengthens the pause, never shortens the 1/2/4 s schedule.
       if (error instanceof APIError && error.retryAfterMs) {
-        waitMs = error.retryAfterMs;
+        waitMs = Math.max(delay, error.retryAfterMs);
       }
     }
     await sleep(waitMs);
   }
-  const response = await apiClient.oneClickOnce(payload, ONE_CLICK_TIMEOUT_MS);
+  let response: CreatePaymentResponse;
+  try {
+    response = await apiClient.oneClickOnce(payload, ONE_CLICK_TIMEOUT_MS);
+  } catch (error) {
+    if (allLockBusy && isLockBusyError(error)) {
+      lockBusyRefusals.add(error as object);
+    }
+    throw error;
+  }
   if (isEmptyResponse(response)) {
     throw new NetworkError('one_click returned an empty response');
   }
@@ -656,7 +687,11 @@ async function runSilentPurchaseDetailed(
         threeDSChallenged: false,
       };
     }
-    if (idempotencyKey && isRetryableOneClickError(error)) {
+    if (
+      idempotencyKey &&
+      isRetryableOneClickError(error) &&
+      !isLockBusyRefusal(error)
+    ) {
       // The charge may have gone through: the caller must not start a new payment.
       return {
         outcome: 'processing',
