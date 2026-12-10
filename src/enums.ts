@@ -3,4 +3,5 @@ export enum PaymentMethod {
   APPLE_PAY = 'APPLE_PAY',
   PAYPAL = 'PAYPAL',
   PAYMENT_CARD = 'PAYMENT_CARD',
+  ADYEN_IDEAL = 'ADYEN_IDEAL',
 }

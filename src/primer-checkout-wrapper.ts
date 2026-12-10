@@ -534,12 +534,20 @@ class PrimerCheckoutWrapper {
     )) {
       this.checkout?.element.style.setProperty(name, value);
     }
+    if (!renderOptions.paymentButtonElements?.ideal) {
+      // An integration without an iDEAL container keeps today's methods when Primer starts offering iDEAL.
+      this.availableMethods = this.availableMethods.filter(
+        method => method !== PaymentMethod.ADYEN_IDEAL
+      );
+    }
     renderOptions.onMethodsAvailable?.(this.availableMethods);
     const buttonNodes: Partial<Record<PaymentMethod, HTMLElement>> = {
       [PaymentMethod.PAYPAL]: renderOptions.paymentButtonElements?.paypal,
       [PaymentMethod.GOOGLE_PAY]:
         renderOptions.paymentButtonElements?.googlePay,
       [PaymentMethod.APPLE_PAY]: renderOptions.paymentButtonElements?.applePay,
+      [PaymentMethod.ADYEN_IDEAL]:
+        renderOptions.paymentButtonElements?.ideal ?? undefined,
     };
     await Promise.all(
       this.availableMethods.map(method => {

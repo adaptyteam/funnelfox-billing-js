@@ -1,0 +1,60 @@
+<div class="ff-payment-method-card ff-payment-method-adyen-ideal">
+  <label class="ff-payment-method-label">
+    <input
+      type="radio"
+      name="payment-method"
+      value="ADYEN_IDEAL"
+      class="ff-payment-method-radio"
+    />
+    <div class="ff-payment-method-header">
+      <div class="ff-payment-logo ff-ideal-logo">
+        <svg
+          class="payment-method-icon"
+          width="32"
+          height="28"
+          viewBox="0 0 32 28"
+          aria-label="iDEAL"
+        >
+          <rect width="32" height="28" rx="5" fill="#CC0066" />
+          <text
+            x="16"
+            y="19"
+            text-anchor="middle"
+            font-family="Arial, sans-serif"
+            font-size="12"
+            font-weight="700"
+            fill="#fff"
+          >
+            iD
+          </text>
+        </svg>
+      </div>
+    </div>
+  </label>
+  <div class="ff-payment-method-content">
+    <ul class="ff-payment-features">
+      <li class="ff-payment-feature">
+        <svg width="13" height="11" viewBox="0 0 13 11" fill="none">
+          <path
+            stroke="#F8545D"
+            d="M11.1997 1.80133L6.99269 8.63774C6.68226 9.14218 5.9932 9.24721 5.54659 8.85815L2.19971 5.94254"
+            stroke-width="2.66667"
+            stroke-linecap="round"
+          ></path>
+        </svg>
+        <span> Pay in your own banking app </span>
+      </li>
+    </ul>
+    <div
+      class="ff-ideal-button-container ff-payment-container"
+      id="idealButton"
+    ></div>
+    <div class="loader-container payment-button-loader">
+      <div class="loader"></div>
+    </div>
+    <div class="payment-errors-container"></div>
+    <p class="ff-security-message">
+      Your payment information is secure with SSL/TLS encryption
+    </p>
+  </div>
+</div>
