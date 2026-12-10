@@ -2,9 +2,16 @@
  * @fileoverview Checkout instance manager for Funnefox SDK
  */
 
+import {
+  reportCheckoutLoad,
+  type LoadReportEntry,
+  type LoadReportTarget,
+} from './utils/load-report';
 import EventEmitter from './utils/event-emitter';
 import PrimerWrapper from './primer-wrapper';
-import { CheckoutError } from './errors';
+import PrimerCheckoutWrapper, {
+  type PrimerCheckoutHooks,
+} from './primer-checkout-wrapper';
 import { isValidEmail, requireString } from './utils/validation';
 import {
   generateId,
@@ -24,9 +31,15 @@ import {
   DEFAULT_PAYMENT_METHOD_ORDER,
   DEFAULTS,
   EVENTS,
+  ORDER_STATUS_POLL_ATTEMPTS,
+  ORDER_STATUS_POLL_INTERVAL_MS,
+  PENDING_ORDER_POLL_ATTEMPTS,
+  PENDING_ORDER_POLL_INTERVAL_MS,
 } from './constants';
+import { CheckoutError, ConfigurationError } from './errors';
 import {
   type CheckoutConfigWithCallbacks,
+  type PaymentPendingInfo,
   type PaymentResult,
   type CheckoutState,
   type BillingCardOptions,
@@ -45,6 +58,7 @@ import type {
 } from '@primer-io/checkout-web';
 import { PaymentMethod } from './enums';
 import type { CardSessionFieldConfig, Skin, SkinFactory } from './skins/types';
+import { isTemplateSkin } from './skins/template-names';
 import { renderLoader, hideLoader } from './assets/loader/loader';
 import type {
   CheckoutRenderOptions,
@@ -54,6 +68,7 @@ import type {
   MetadataType,
   PaymentStartedInfo,
   TaxInfo,
+  TaxRecalculationResponse,
 } from './types';
 import { loadStripe } from '@stripe/stripe-js/pure';
 import { renderError } from './assets/error/error';
@@ -80,6 +95,7 @@ interface CheckoutEventMap {
   [EVENTS.PURCHASE_FAILURE]: Error | unknown | undefined;
   [EVENTS.PURCHASE_COMPLETED]: void;
   [EVENTS.PURCHASE_CANCELLED]: void;
+  [EVENTS.PURCHASE_PENDING]: PaymentPendingInfo;
   [EVENTS.METHODS_AVAILABLE]: [PaymentMethod[]];
   [EVENTS.TAX_CHANGE]: TaxInfo;
   [EVENTS.TAX_PENDING]: void;
@@ -99,6 +115,13 @@ export interface CheckoutGroup {
   release(checkout: CheckoutInstance): void;
 }
 
+type OrderSettlement = 'succeeded' | 'processing';
+type OrderOutcome = OrderSettlement | 'failed';
+type OrderSettlementHandlers = {
+  finish: () => void;
+  releaseLoader: () => void;
+};
+
 class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   id: string;
   orgId: string;
@@ -107,6 +130,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   checkoutConfig: CheckoutConfigWithCallbacks;
   callbacks: {
     onSuccess?: (result: PaymentResult) => void;
+    onPending?: (info: PaymentPendingInfo) => void;
     onError?: (error: Error) => void;
     onStatusChange?: (
       newState: CheckoutState,
@@ -117,8 +141,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   state: CheckoutState;
   orderId: string | null;
   clientToken: string | null;
-  primerWrapper: PrimerWrapper;
+  primerWrapper: PrimerWrapper | PrimerCheckoutWrapper;
   isDestroyed: boolean;
+  private isOrderPending = false;
+  private pendingSettlement?: OrderSettlementHandlers;
+  private orderCheck?: Promise<OrderOutcome>;
   apiClient: APIClient;
   private counter: number = 0;
   private cachedSessionResponse: CachedClientSessionResponse | null = null;
@@ -127,8 +154,15 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   cardCountryCode?: string;
   cardPostalCode?: string;
   private taxRecalcDebounce?: ReturnType<typeof setTimeout>;
+  // A wallet sheet shows the amount from the moment it opens, while the checkout is in processing only once the
+  // shopper approves it.
+  private isPaymentAttemptOpen = false;
   private taxRecalcSeq = 0;
+  private isSwitchingPrice = false;
   private lastTaxInfo?: TaxInfo;
+  private onAmountChange?: (
+    amount: { value: number; currency: string } | null
+  ) => void;
   private activePaymentMethodType?: PaymentMethod;
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
@@ -136,6 +170,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private shouldApplySessionCardholderNameConfig: boolean;
   private cardSessionFieldConfig: CardSessionFieldConfig = {};
   private isTelemetryEnabled = false;
+  private loadReportTarget?: LoadReportTarget;
+  private loadReportedMethods = new Set<string>();
+  private loadPendingMethod?: PaymentMethod;
   private telemetryCleanup: (() => void) | null = null;
   private telemetryPaymentMethod?: PaymentMethod;
   private readonly group?: CheckoutGroup;
@@ -147,6 +184,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     region?: string;
     checkoutConfig: CheckoutConfigWithCallbacks;
     group?: CheckoutGroup;
+    loadReport?: { entry: LoadReportEntry; startedAt: number };
   }) {
     super();
     this.group = config.group;
@@ -155,15 +193,25 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.baseUrl = config.baseUrl;
     this.region = config.region;
     this.checkoutConfig = { ...config.checkoutConfig };
+    if (config.loadReport) {
+      this.loadReportTarget = {
+        orgId: this.orgId,
+        baseUrl: this.baseUrl,
+        clientMetadata: this.checkoutConfig.clientMetadata,
+        ...config.loadReport,
+      };
+    }
 
     this.callbacks = {
       onSuccess: this.checkoutConfig.onSuccess,
+      onPending: this.checkoutConfig.onPending,
       onError: this.checkoutConfig.onError,
       onStatusChange: this.checkoutConfig.onStatusChange,
       onDestroy: this.checkoutConfig.onDestroy,
     };
 
     delete this.checkoutConfig?.onSuccess;
+    delete this.checkoutConfig?.onPending;
     delete this.checkoutConfig?.onError;
     delete this.checkoutConfig?.onStatusChange;
     delete this.checkoutConfig?.onDestroy;
@@ -190,6 +238,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (this.callbacks.onSuccess) {
       this.on(EVENTS.SUCCESS, this.callbacks.onSuccess);
     }
+    if (this.callbacks.onPending) {
+      this.on(EVENTS.PURCHASE_PENDING, this.callbacks.onPending);
+    }
     if (this.callbacks.onError) {
       this.on(EVENTS.ERROR, this.callbacks.onError);
     }
@@ -207,11 +258,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   async initialize(): Promise<this> {
     try {
+      // The loader is prepended to the integrator's container, so structural selectors must resolve before it.
+      const customElements = this.resolveCustomSelectorElements();
       this.showInitializingLoader();
       this._setState('initializing');
 
       await this.createSession();
-      await this._initializePrimerCheckout();
+      await this._initializePrimerCheckout(customElements);
       this._setState('ready');
       if (this.isTaxEnabled()) {
         this.emitSessionTaxEstimate();
@@ -295,6 +348,262 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const sessionData = this.apiClient.processSessionResponse(sessionResponse);
     this.orderId = sessionData.orderId;
     this.clientToken = sessionData.clientToken;
+
+    if (
+      sessionResponse.data?.primer_sdk === 'checkout' &&
+      !(this.primerWrapper instanceof PrimerCheckoutWrapper)
+    ) {
+      this.primerWrapper = new PrimerCheckoutWrapper(
+        this.primerCheckoutHooks()
+      );
+    }
+  }
+
+  private primerCheckoutHooks(): PrimerCheckoutHooks {
+    // The loader is taken when the payment is really processed, as in the legacy flow: on the card submit, and for
+    // a wallet only after the shopper approves the sheet. A cancelled sheet never takes it.
+    let paymentInFlight = false;
+    const takeLoader = () => {
+      if (!paymentInFlight) {
+        paymentInFlight = true;
+        this.onLoaderChangeWithRace(true);
+        this._setState('processing');
+      }
+    };
+    const releaseLoader = () => {
+      if (paymentInFlight) {
+        paymentInFlight = false;
+        this.onLoaderChangeWithRace(false);
+      }
+    };
+    const finish = () => {
+      this.isPaymentAttemptOpen = false;
+      if (this.isDestroyed) {
+        return;
+      }
+      releaseLoader();
+      this._setState('ready');
+    };
+    // Destroying this instance clears its order, while Primer still asks it to approve the payment it started.
+    let attemptOrder: { orderId: string; clientToken: string } | undefined;
+    return {
+      beforePayment: async method => {
+        if (this.isOrderPending) {
+          throw new CheckoutError(
+            'The previous payment is still processing. Please check back later.'
+          );
+        }
+        attemptOrder = {
+          orderId: this.orderId as string,
+          clientToken: this.clientToken as string,
+        };
+        this.isPaymentAttemptOpen = true;
+        this.activePaymentMethodType = method;
+        this.emit(EVENTS.ERROR, undefined);
+        this.emit(EVENTS.START_PURCHASE, method, { orderId: this.orderId });
+        // The amount is final once Primer opens the attempt: an approve after a change gets a conflict.
+        // Wallets authorize their own amount, as in the legacy flow.
+        if (method === PaymentMethod.PAYMENT_CARD) {
+          takeLoader();
+          await this.flushTaxRecalc();
+        }
+      },
+      approve: async paymentAttemptId => {
+        takeLoader();
+        const [radarSessionId, airwallexDeviceId] = await Promise.all([
+          this.cachedSessionResponse?.radarSessionId,
+          this.cachedSessionResponse?.airwallexDeviceId,
+        ]);
+        const response = await this.apiClient.approvePayment({
+          orderId: attemptOrder?.orderId ?? (this.orderId as string),
+          paymentAttemptId,
+          clientToken:
+            attemptOrder?.clientToken ?? (this.clientToken as string),
+          email: this.getPaymentEmailAddress(),
+          countryCode: this.getPaymentCountryCode(),
+          postalCode: this.getPaymentPostalCode(),
+          clientMetadata: { radarSessionId, airwallexDeviceId },
+        });
+        // A retry after a decline pays a new order.
+        if (response.data?.order_id) {
+          this.orderId = response.data.order_id;
+        }
+        this.apiClient.processPaymentResponse(response);
+      },
+      onSuccess: () => {
+        void this.settleOrder(finish, releaseLoader);
+      },
+      onFailure: async (approvalError, paymentCreated) => {
+        if (this.isDestroyed) {
+          return;
+        }
+        // A payment refused while an order is pending must not unlock the checkout for another attempt.
+        if (this.isOrderPending) {
+          if (approvalError) {
+            this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(approvalError));
+          }
+          return;
+        }
+        // Primer tells the browser only a generic failure. A payment it created is settled by Billing, which may
+        // still report it as processing, so its outcome comes from our order, as after a success. Without a payment
+        // nothing can settle, and our order only adds the decline reason when it has one.
+        if (!approvalError && paymentCreated) {
+          await this.settleOrder(finish, releaseLoader);
+          return;
+        }
+        let failure = approvalError;
+        if (!failure) {
+          try {
+            this.apiClient.processPaymentResponse(await this.syncOrderStatus());
+          } catch (error) {
+            failure = error;
+          }
+        }
+        this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(failure));
+        // The integration has to change its markup, so it hears about this like any other setup error.
+        if (failure instanceof ConfigurationError) {
+          this.emit(EVENTS.ERROR, failure);
+        }
+        finish();
+      },
+      onCancel: () => {
+        this.emit(EVENTS.PURCHASE_CANCELLED);
+        finish();
+      },
+    };
+  }
+
+  /** Syncs the order from Primer, so the purchase exists before the host reacts and does not wait for the webhook. */
+  private syncOrderStatus() {
+    return this.apiClient.orderStatus({ orderId: this.orderId as string });
+  }
+
+  /**
+   * Primer reports success once the processor accepts the payment, but the purchase is ours only when Billing
+   * confirms it. An order Billing has not settled in time is reported as pending, never as success: it can still go
+   * through, so the checkout stays locked behind the loader and keeps watching the order. Running out of polls is
+   * not an outcome: the order stays pending until `checkOrderStatus` finds it settled.
+   */
+  private async settleOrder(
+    finish: () => void,
+    releaseLoader: () => void
+  ): Promise<void> {
+    const settlement = { finish, releaseLoader };
+    const status = await this.watchOrder(
+      settlement,
+      ORDER_STATUS_POLL_ATTEMPTS,
+      ORDER_STATUS_POLL_INTERVAL_MS
+    );
+    if (this.isDestroyed) {
+      this.isPaymentAttemptOpen = false;
+      return;
+    }
+    if (status !== 'processing') {
+      return;
+    }
+    this.isOrderPending = true;
+    this.pendingSettlement = settlement;
+    this.emit(EVENTS.PURCHASE_PENDING, { orderId: this.orderId as string });
+    await this.watchOrder(
+      settlement,
+      PENDING_ORDER_POLL_ATTEMPTS,
+      PENDING_ORDER_POLL_INTERVAL_MS
+    );
+  }
+
+  private async watchOrder(
+    settlement: OrderSettlementHandlers,
+    attempts: number,
+    intervalMs: number
+  ): Promise<OrderOutcome> {
+    const wasPending = this.isOrderPending;
+    // The background watch and checkOrderStatus can both see the order settle; only the first one reports it.
+    const settledElsewhere = () => wasPending && !this.isOrderPending;
+    let status: OrderSettlement;
+    try {
+      status = await this.waitForOrder(attempts, intervalMs);
+    } catch (error) {
+      if (!settledElsewhere()) {
+        this.reportOrderFailure(error, settlement.finish);
+      }
+      return 'failed';
+    }
+    if (settledElsewhere()) {
+      return status;
+    }
+    if (this.isDestroyed || status === 'processing') {
+      return 'processing';
+    }
+    this.completeOrder();
+    settlement.releaseLoader();
+    return 'succeeded';
+  }
+
+  /**
+   * Asks Billing once more about an order reported as pending. A settled order is reported through the usual
+   * success or failure callbacks; an order still processing stays pending.
+   */
+  async checkOrderStatus(): Promise<OrderOutcome> {
+    const settlement = this.pendingSettlement;
+    if (!this.isOrderPending || !settlement) {
+      throw new CheckoutError('No payment is waiting for confirmation');
+    }
+    if (!this.orderCheck) {
+      this.orderCheck = this.watchOrder(settlement, 1, 0).finally(() => {
+        this.orderCheck = undefined;
+      });
+    }
+    return this.orderCheck;
+  }
+
+  private completeOrder() {
+    this.isOrderPending = false;
+    this.isPaymentAttemptOpen = false;
+    this.pendingSettlement = undefined;
+    this._setState('completed');
+    this.emit(EVENTS.SUCCESS, {
+      orderId: this.orderId as string,
+      status: 'succeeded',
+    });
+  }
+
+  private reportOrderFailure(error: unknown, finish: () => void) {
+    this.isOrderPending = false;
+    this.pendingSettlement = undefined;
+    if (this.isDestroyed) {
+      return;
+    }
+    this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
+    finish();
+  }
+
+  /** Polls the order; a failed or cancelled order throws its decline. */
+  private async waitForOrder(
+    attempts: number,
+    intervalMs: number
+  ): Promise<OrderSettlement> {
+    const wasPending = this.isOrderPending;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      if (attempt > 1) {
+        await new Promise(resolve => setTimeout(resolve, intervalMs));
+      }
+      if (this.isDestroyed || (wasPending && !this.isOrderPending)) {
+        return 'processing';
+      }
+      let response;
+      try {
+        response = await this.syncOrderStatus();
+      } catch {
+        continue;
+      }
+      if (
+        response.status === 'success' &&
+        this.apiClient.processPaymentResponse(response).type === 'success'
+      ) {
+        return 'succeeded';
+      }
+    }
+    return 'processing';
   }
 
   private applySessionCardFieldConfig(
@@ -466,6 +775,15 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
   };
 
+  private getSessionAmount = (): { value: number; currency: string } | null => {
+    const data = this.cachedSessionResponse?.data;
+    const value = data?.amount_total ?? data?.amount;
+    if (value == null || !data?.currency) {
+      return null;
+    }
+    return { value, currency: data.currency };
+  };
+
   private emitTaxInfo = (info: TaxInfo) => {
     this.lastTaxInfo = info;
     this.checkoutConfig.onTaxChange?.(info);
@@ -511,6 +829,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   receiveTaxInfo = (info: TaxInfo) => {
     this.emitTaxInfo(info);
+    this.onAmountChange?.({ value: info.amountTotal, currency: info.currency });
   };
 
   receiveTaxError = (err: Error) => {
@@ -544,9 +863,20 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private canRecalcTax = (): boolean =>
     !!this.orderId && !!this.getSelectedCountryCode();
 
+  private cancelTaxRecalc = () => {
+    this.taxRecalcSeq++;
+    if (this.taxRecalcDebounce) {
+      clearTimeout(this.taxRecalcDebounce);
+      this.taxRecalcDebounce = undefined;
+    }
+  };
+
   private scheduleTaxRecalc = () => {
     if (this.group) {
       this.group.scheduleTaxRecalc();
+      return;
+    }
+    if (this.isSwitchingPrice) {
       return;
     }
     if (this.taxRecalcDebounce) {
@@ -601,6 +931,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const emailAddress = selectors.emailAddress
       ? (container.querySelector(selectors.emailAddress) as HTMLInputElement)
       : undefined;
+    const postalCode = selectors.postalCode
+      ? (container.querySelector(selectors.postalCode) as HTMLInputElement)
+      : undefined;
     const button = container.querySelector(
       selectors.button
     ) as HTMLButtonElement;
@@ -617,6 +950,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       cvv,
       cardholderName,
       emailAddress,
+      postalCode,
       button,
     };
   }
@@ -643,24 +977,43 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
   }
 
-  async _initializePrimerCheckout() {
-    // Get container element
+  private getContainerElement(): HTMLElement {
     const containerElement = this.getContainer() as HTMLElement;
     if (!containerElement) {
       throw new CheckoutError(
         `Checkout container not found: ${this.checkoutConfig.container}`
       );
     }
+    return containerElement;
+  }
+
+  private resolveCustomSelectorElements() {
+    if (!this.hasCustomSelectors()) {
+      return undefined;
+    }
+    return {
+      cardElements: this.convertCardSelectorsToElements(
+        this.checkoutConfig.cardSelectors,
+        this.getContainerElement()
+      ),
+      paymentButtonElements: this.convertPaymentButtonSelectorsToElements(
+        this.checkoutConfig.paymentButtonSelectors
+      ),
+    };
+  }
+
+  async _initializePrimerCheckout(
+    customElements = this.resolveCustomSelectorElements()
+  ) {
+    const containerElement = this.getContainerElement();
 
     // Get selectors (either from config or default skin)
     let cardElements: CardInputElementsWithButton;
     let paymentButtonElements: PaymentButtonElements;
     let checkoutOptions: CheckoutOptions;
+    let cardInputStyle: CheckoutRenderOptions['cardInputStyle'];
 
-    if (
-      !this.checkoutConfig.cardSelectors ||
-      !this.checkoutConfig.paymentButtonSelectors
-    ) {
+    if (!customElements) {
       this.checkoutConfig.paymentMethodOrder =
         this.checkoutConfig.paymentMethodOrder || DEFAULT_PAYMENT_METHOD_ORDER;
       const defaultSkinCheckoutOptions =
@@ -676,7 +1029,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       cardElements =
         defaultSkinCheckoutOptions.cardElements as CardInputElementsWithButton;
       paymentButtonElements = defaultSkinCheckoutOptions.paymentButtonElements;
-      checkoutOptions = this.getCheckoutOptions(defaultSkinCheckoutOptions);
+      // Only non-classic templates return a card input style; the classic skin keeps the built-in one.
+      const { cardInputStyle: skinCardInputStyle, ...skinCheckoutOptions } =
+        defaultSkinCheckoutOptions;
+      cardInputStyle = skinCardInputStyle;
+      checkoutOptions = this.getCheckoutOptions(skinCheckoutOptions);
     } else {
       if (this.checkoutConfig.paymentMethodOrder) {
         // eslint-disable-next-line no-console
@@ -684,13 +1041,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           'paymentMethodOrder is using only for default skin and will be ignored if you are using custom checkout'
         );
       }
-      cardElements = this.convertCardSelectorsToElements(
-        this.checkoutConfig.cardSelectors,
-        containerElement
-      );
-      paymentButtonElements = this.convertPaymentButtonSelectorsToElements(
-        this.checkoutConfig.paymentButtonSelectors
-      );
+      if (isTemplateSkin(this.checkoutConfig.template)) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          'template and theme apply only to the built-in checkout and are ignored with cardSelectors/paymentButtonSelectors'
+        );
+      }
+      cardElements = customElements.cardElements;
+      paymentButtonElements = customElements.paymentButtonElements;
       checkoutOptions = this.getCheckoutOptions({});
     }
     checkoutOptions = this.mergeApplePayCollectingEmailOptions(checkoutOptions);
@@ -709,17 +1067,45 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         onMethodRender: this.handleMethodRender,
         onMethodsAvailable: this.handleMethodsAvailable,
         onMethodRenderError: this.handleMethodRenderError,
+        cardInputStyle,
       }
     );
   }
 
   private handleMethodRender = (method: PaymentMethod) => {
+    this.reportLoad('ready', method);
     this.emit(EVENTS.METHOD_RENDER, method);
   };
 
   private handleMethodRenderError = (method: PaymentMethod) => {
+    this.reportLoad('failed', method);
     this.emit(EVENTS.METHOD_RENDER_ERROR, method);
   };
+
+  private reportLoad(
+    outcome: 'ready' | 'failed',
+    method: string,
+    code?: string
+  ): void {
+    if (!this.loadReportTarget || this.loadReportedMethods.has(method)) {
+      return;
+    }
+    this.loadReportedMethods.add(method);
+    reportCheckoutLoad(this.loadReportTarget, outcome, method, code);
+  }
+
+  /** Reports a load that failed before any method rendered, e.g. on the session request. */
+  reportLoadFailure(error: unknown): void {
+    if (this.loadReportedMethods.size > 0) {
+      return;
+    }
+    const code = (error as { code?: unknown } | undefined)?.code;
+    this.reportLoad(
+      'failed',
+      this.loadPendingMethod ?? 'checkout',
+      typeof code === 'string' ? code : undefined
+    );
+  }
 
   private handleSubmit = (isSubmitting: boolean) => {
     this.onLoaderChangeWithRace(isSubmitting);
@@ -856,6 +1242,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let wasPaymentProcessedStarted = false;
     const checkoutConfig = { ...this.checkoutConfig };
     delete checkoutConfig.card;
+    // UI-only settings for the built-in skins; Primer never needs them.
+    delete checkoutConfig.template;
+    delete checkoutConfig.theme;
     return {
       ...checkoutConfig,
       ...options,
@@ -958,12 +1347,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   ) {
     this._ensureNotDestroyed();
     requireString(newPriceId, 'priceId');
-    if (this.state === 'processing') {
+    if (this.isPriceLocked()) {
       throw new CheckoutError(
         'Cannot update price while payment is processing'
       );
     }
 
+    if (!this.group) {
+      this.cancelTaxRecalc();
+      this.isSwitchingPrice = true;
+    }
     try {
       this.onLoaderChangeWithRace(true);
       this._setState('updating');
@@ -975,14 +1368,21 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       const displayCountry =
         displayLocale?.displayCountry ?? this.checkoutConfig.displayCountry;
       if (sendToBilling) {
-        await this.apiClient.updateClientSession({
+        const response = (await this.apiClient.updateClientSession({
           orderId: this.orderId,
           clientToken: this.clientToken,
           priceId: newPriceId,
           clientMetadata,
           displayCurrency,
           displayCountry,
-        });
+        })) as TaxRecalculationResponse;
+        const amount = response?.data;
+        if (amount?.amount_total != null && amount.currency) {
+          this.onAmountChange?.({
+            value: amount.amount_total,
+            currency: amount.currency,
+          });
+        }
       }
       this.checkoutConfig.priceId = newPriceId;
       this.checkoutConfig.displayCurrency = displayCurrency;
@@ -990,12 +1390,17 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       await this.primerWrapper.refreshClientSession();
       this.onLoaderChangeWithRace(false);
       this._setState('ready');
+      this.isSwitchingPrice = false;
       if (!this.group && this.isTaxEnabled()) {
         this.scheduleTaxRecalc();
       }
     } catch (error) {
       this.onLoaderChangeWithRace(false);
       this._setState('error');
+      this.isSwitchingPrice = false;
+      if (!this.group && this.isTaxEnabled()) {
+        this.scheduleTaxRecalc();
+      }
       this.emit(EVENTS.ERROR, error);
       throw error;
     }
@@ -1057,6 +1462,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   isReady(): boolean {
     return this.state === 'ready' && !this.isDestroyed;
+  }
+
+  /** The amount is fixed from the payment start until its outcome. */
+  isPriceLocked(): boolean {
+    return this.state === 'processing' || this.isPaymentAttemptOpen;
   }
 
   isProcessing(): boolean {
@@ -1136,8 +1546,18 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   // Creates containers to render hosted inputs with labels and error messages,
   // a card holder input with label and error, and a submit button.
   private async getDefaultSkinCheckoutOptions() {
-    const skinFactory = (await import('./skins/default'))
-      .default as SkinFactory;
+    const { template } = this.checkoutConfig;
+    if (template && template !== 'classic' && !isTemplateSkin(template)) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `Unknown checkout template "${String(template)}", using 'classic'`
+      );
+    }
+    const skinFactory = (
+      isTemplateSkin(this.checkoutConfig.template)
+        ? (await import('./skins/templates')).default
+        : (await import('./skins/default')).default
+    ) as SkinFactory;
     const skin: Skin = await skinFactory(
       this.checkoutConfig,
       this.cardSessionFieldConfig
@@ -1154,6 +1574,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.on(EVENTS.PURCHASE_COMPLETED, skin.onPurchaseCompleted);
     this.on(EVENTS.METHODS_AVAILABLE, skin.onMethodsAvailable);
     this.on(EVENTS.METHODS_AVAILABLE, this.hideInitializingLoader);
+    if (skin.onMethodRenderError) {
+      this.on(EVENTS.METHOD_RENDER_ERROR, skin.onMethodRenderError);
+    }
+    if (skin.onAmountChange) {
+      // Only template skins show the amount. Fed with fresh amounts only (session, price switch,
+      // tax recalculation): TAX_CHANGE also replays the last tax info, which after a price switch
+      // belongs to the old price.
+      this.onAmountChange = skin.onAmountChange;
+      this.onAmountChange(this.getSessionAmount());
+    }
     return skin.getCheckoutOptions();
   }
   private async getCardDefaultSkinCheckoutOptions(node: HTMLElement) {
@@ -1176,7 +1606,15 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.emit(EVENTS.LOADER_CHANGE, isLoading);
   };
   showInitializingLoader() {
-    renderLoader(this.checkoutConfig.container);
+    renderLoader(this.checkoutConfig.container, {
+      keepContent: this.hasCustomSelectors(),
+    });
+  }
+  private hasCustomSelectors() {
+    return Boolean(
+      this.checkoutConfig.cardSelectors &&
+      this.checkoutConfig.paymentButtonSelectors
+    );
   }
   hideInitializingLoader() {
     hideLoader();
@@ -1188,6 +1626,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     callbacks: InitMethodCallbacks
   ) {
     this._ensureNotDestroyed();
+    this.loadPendingMethod = method;
     if (!this.isReady()) {
       await this.createSession();
     }
@@ -1203,6 +1642,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     }
     if (callbacks.onPaymentSuccess) {
       this.on(EVENTS.SUCCESS, callbacks.onPaymentSuccess);
+    }
+    if (callbacks.onPaymentPending) {
+      this.on(EVENTS.PURCHASE_PENDING, callbacks.onPaymentPending);
     }
     if (callbacks.onPaymentFail) {
       this.on(EVENTS.PURCHASE_FAILURE, callbacks.onPaymentFail);
@@ -1269,6 +1711,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         clientMetadata?: MetadataType,
         displayLocale?: DisplayLocaleOptions
       ) => this.updatePrice(newPriceId, clientMetadata, displayLocale),
+      checkOrderStatus: () => this.checkOrderStatus(),
     };
   }
 

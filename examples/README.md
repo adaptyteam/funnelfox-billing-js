@@ -23,6 +23,18 @@ A clean, minimal example showing how to accept payments:
 
 ---
 
+### `templates/`
+
+Checkout templates (`template: 'express' | 'wallet-first' | 'tiles'`) and their `theme`:
+
+- `index.html` - a live checkout against a sandbox org. Query params: `template`, `mode=light|dark`, `accent=%23ff6a13`, `radius`, `price`, `order=APPLE_PAY,PAYPAL,PAYMENT_CARD`, and `org` / `base` to point it elsewhere
+- `mock.html` - the three layouts on a mocked Primer, no network: for checking markup and styles
+- `playground.html` - the page behind the hosted playground; it reads price points from its own `/api/price_points` backend, so opened from a plain static server it shows no plans
+
+Run from the repo root after `npm run build`: `npx http-server -p 8080 .`, then open `http://localhost:8080/examples/templates/?template=express`.
+
+---
+
 ## 🚀 Running the Examples
 
 ### Option 1: Build and View Locally

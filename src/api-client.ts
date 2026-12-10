@@ -2,7 +2,12 @@
  * @fileoverview API client for Funnefox backend integration
  */
 
-import { API_ENDPOINTS, DEFAULTS, SDK_VERSION } from './constants';
+import {
+  API_ENDPOINTS,
+  APPROVE_PAYMENT_TIMEOUT_MS,
+  DEFAULTS,
+  SDK_VERSION,
+} from './constants';
 import { APIError, NetworkError } from './errors';
 import {
   CreateClientSessionOptions,
@@ -18,6 +23,7 @@ import {
   TaxRecalculationResponse,
 } from './types';
 import { retry, withTimeout } from './utils/helpers';
+import { createIdempotencyKey } from './utils/idempotency-key';
 import {
   normalizeDisplayCountry,
   normalizeDisplayCurrency,
@@ -246,9 +252,61 @@ class APIClient {
     if (params.taxCalculationId !== undefined) {
       payload.tax_calculation_id = params.taxCalculationId;
     }
+    // One key per Pay press, so the retries below are answered with the first result instead of a second charge.
+    const idempotencyKey = createIdempotencyKey();
+    if (idempotencyKey) {
+      payload.idempotency_key = idempotencyKey;
+    }
     return (await this.request(API_ENDPOINTS.CREATE_PAYMENT, {
       method: 'POST',
       body: JSON.stringify(payload),
+    })) as CreatePaymentResponse;
+  }
+
+  /** Primer Checkout: approve the payment attempt Primer opened after tokenizing. */
+  async approvePayment(params: {
+    orderId: string;
+    paymentAttemptId: string;
+    clientToken: string;
+    email?: string;
+    countryCode?: string;
+    postalCode?: string;
+    clientMetadata?: MetadataType;
+  }): Promise<CreatePaymentResponse> {
+    const payload: Record<string, unknown> = {
+      order_id: params.orderId,
+      payment_attempt_id: params.paymentAttemptId,
+      client_token: params.clientToken,
+      client_metadata: params.clientMetadata || {},
+    };
+    if (params.email !== undefined) {
+      payload.email_address = params.email;
+    }
+    if (params.countryCode !== undefined) {
+      payload.country_code = params.countryCode;
+    }
+    if (params.postalCode !== undefined) {
+      payload.postal_code = params.postalCode;
+    }
+    // Once: a refusal (double purchase, attempt expired) is final, and a resend only aborts the attempt again.
+    // Bounded well inside Primer's fixed 90 s approval window, so the checkout is unlocked before the attempt expires.
+    return (await withTimeout(
+      this.requestOnce(API_ENDPOINTS.APPROVE_PAYMENT, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+      APPROVE_PAYMENT_TIMEOUT_MS,
+      'approve_payment timed out'
+    )) as CreatePaymentResponse;
+  }
+
+  /** Primer Checkout: the order's payment outcome and decline reason, which the browser SDK does not get. */
+  async orderStatus(params: {
+    orderId: string;
+  }): Promise<CreatePaymentResponse> {
+    return (await this.request(API_ENDPOINTS.ORDER_STATUS, {
+      method: 'POST',
+      body: JSON.stringify({ order_id: params.orderId }),
     })) as CreatePaymentResponse;
   }
 
@@ -436,14 +494,17 @@ class APIClient {
     })) as CreatePaymentResponse;
   }
 
-  async createSimpleClientSession(payload: { countryCode?: string }) {
+  async createSimpleClientSession(params: { countryCode?: string }) {
+    const payload: Record<string, string> = {
+      region: 'default',
+      integration_type: 'primer',
+    };
+    if (params.countryCode) {
+      payload.country_code = params.countryCode;
+    }
     return (await this.request(API_ENDPOINTS.CREATE_SIMPLE_CLIENT_SESSION, {
       method: 'POST',
-      body: JSON.stringify({
-        region: 'default',
-        integration_type: 'primer',
-        ...payload,
-      }),
+      body: JSON.stringify(payload),
     })) as CreateClientSessionResponse;
   }
 }

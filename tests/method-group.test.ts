@@ -155,6 +155,42 @@ describe('createMethodGroup', () => {
     );
   });
 
+  test('a payment in progress on any method of the group locks the price for all', async () => {
+    const orderId = respondByEndpoint();
+    const respond = fetchMock().getMockImplementation()!;
+    let releasePayment = () => {};
+    fetchMock().mockImplementation((url, init) =>
+      String(url).includes('create_payment')
+        ? new Promise<Response>(resolve => {
+            releasePayment = () =>
+              resolve(
+                json({
+                  status: 'success',
+                  data: { order_id: orderId, checkout_status: 'succeeded' },
+                })
+              );
+          })
+        : respond(url, init)
+    );
+    (PrimerWrapper as unknown as jest.Mock).mockClear();
+    const { group } = await mountGroup();
+    const paypal = primerOptionsFor(PaymentMethod.PAYPAL);
+    paypal.onTokenizeShouldStart({ paymentMethodType: PaymentMethod.PAYPAL });
+    const paying = paypal.onTokenizeSuccess(
+      { token: 'pm_paypal' },
+      primerHandler()
+    );
+    await jest.advanceTimersByTimeAsync(0);
+
+    await expect(group.updatePrice('price_a')).rejects.toThrow(
+      'Cannot update price while payment is processing'
+    );
+    expect(callsTo('update_client_session')).toHaveLength(0);
+
+    releasePayment();
+    await paying;
+  });
+
   test('the group updatePrice is the same as calling it on one handle', async () => {
     respondByEndpoint();
     const { group } = await mountGroup();
@@ -191,6 +227,43 @@ describe('createMethodGroup', () => {
     expect(onTaxChange).not.toHaveBeenCalled();
 
     await jest.advanceTimersByTimeAsync(1000);
+    expect(onTaxChange).toHaveBeenCalledTimes(WALLETS.length);
+  });
+
+  test('an address change while a plan switch is pending recalculates only after the switch', async () => {
+    let releaseSwitch: () => void = () => undefined;
+    let switchStarted = false;
+    let switched = false;
+    const recalcAfterSwitch: boolean[] = [];
+    respondByEndpoint(() => {
+      recalcAfterSwitch.push(switched);
+      return json(recalcBody);
+    });
+    const createSession = fetchMock().getMockImplementation();
+    fetchMock().mockImplementation(async (url, init) => {
+      if (String(url).includes('update_client_session')) {
+        switchStarted = true;
+        await new Promise<void>(resolve => (releaseSwitch = resolve));
+        switched = true;
+        return json({ status: 'success', data: {} });
+      }
+      return createSession!(url, init);
+    });
+    const { group, onTaxChange } = await mountGroup();
+    onTaxChange.mockClear();
+
+    const priceUpdate = group.updatePrice('price_a');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(switchStarted).toBe(true);
+    group.scheduleTaxRecalc();
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(recalcAfterSwitch).toEqual([]);
+
+    releaseSwitch();
+    await priceUpdate;
+    await jest.advanceTimersByTimeAsync(2000);
+
+    expect(recalcAfterSwitch).toEqual([true]);
     expect(onTaxChange).toHaveBeenCalledTimes(WALLETS.length);
   });
 

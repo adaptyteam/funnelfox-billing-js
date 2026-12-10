@@ -122,6 +122,27 @@ export interface PrimerCheckoutConfig extends Pick<
   cardSelectors?: CardInputSelectors;
   paymentButtonSelectors?: PaymentButtonSelectors;
 }
+/**
+ * Layout of the built-in checkout UI (used when no cardSelectors/paymentButtonSelectors are given).
+ * - 'classic' (default): the original accordion of radio cards, unchanged.
+ * - 'express': wallet buttons on top, "or pay with card", card form always open.
+ * - 'wallet-first': like 'express', but the card form is collapsed behind a "Pay with card" toggle.
+ * - 'tiles': payment methods as a row of tiles; the selected method's form or button shows below.
+ */
+export type CheckoutTemplate = 'classic' | 'express' | 'wallet-first' | 'tiles';
+
+/** Visual tokens for the 'express', 'wallet-first' and 'tiles' templates. Ignored by 'classic'. */
+export interface CheckoutTheme {
+  /** Primary color: pay button, selected tile, focus ring. Hex (#rgb or #rrggbb); anything else falls back to the default accent with a warning. */
+  accentColor?: string;
+  /** Light or dark surfaces. Default 'light'. */
+  mode?: 'light' | 'dark';
+  /** Corner radius in px for fields, tiles and buttons. Default 12. */
+  borderRadius?: number;
+  /** Show the amount due today on the pay button ("Pay $9.99") instead of "Continue". Default false. */
+  showAmount?: boolean;
+}
+
 export interface CheckoutConfig
   extends PrimerCheckoutConfig, DisplayLocaleOptions {
   customer: Customer;
@@ -130,6 +151,10 @@ export interface CheckoutConfig
   clientMetadata?: MetadataType;
   sessionScope?: string;
   paymentMethodOrder?: PaymentMethod[];
+  /** Built-in checkout layout. Omit (or 'classic') to keep the original default skin. */
+  template?: CheckoutTemplate;
+  /** Theme tokens for non-classic templates. */
+  theme?: CheckoutTheme;
   // When true, recalculates tax live as the buyer edits the country/postal code in the card form,
   // updating the provider client session amount and reporting the new total via onTaxChange.
   enableTax?: boolean;
@@ -148,6 +173,10 @@ export interface TaxInfo {
   taxRate?: number;
   taxBreakdown?: TaxBreakdownEntry[];
   updateTotalInFunnel?: boolean;
+  /** Minor units; the regular charge after any trial or intro, with tax added on top. */
+  recurringAmountTotal?: number;
+  /** Minor units; the tax added on top of the regular charge. */
+  recurringTaxAmount?: number;
 }
 
 export type TaxBehavior = 'inclusive' | 'exclusive';
@@ -206,11 +235,20 @@ export interface CheckoutRenderOptions {
   onMethodRender?: (method: PaymentMethod) => void;
   onMethodRenderError?: (method: PaymentMethod) => void;
   onMethodsAvailable?: (methods: PaymentMethod[]) => void;
+  /** Style for Primer hosted card inputs. Defaults to the classic input style. */
+  cardInputStyle?: CheckoutStyle;
 }
 
 export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
   onInitialized?: () => void;
   onSuccess?: (result: PaymentResult) => void;
+  /**
+   * The payment went through on Primer but Billing has not confirmed the order yet. It can still succeed or fail:
+   * `onSuccess` or `onPaymentFail` follows once it settles. Until then the checkout keeps its loader and takes no
+   * new payment. The SDK watches the order for 15 minutes; after that it stays pending until `checkOrderStatus`
+   * finds it settled.
+   */
+  onPending?: (info: PaymentPendingInfo) => void;
   onError?: (error: Error) => void;
   onStatusChange?: (newState: CheckoutState, oldState?: CheckoutState) => void;
   onDestroy?: () => void;
@@ -219,6 +257,12 @@ export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
 export interface CreateCheckoutOptions extends CheckoutConfigWithCallbacks {
   orgId: string;
   apiConfig?: APIConfig;
+}
+
+export type OrderCheckResult = 'succeeded' | 'failed' | 'processing';
+
+export interface PaymentPendingInfo {
+  orderId: string;
 }
 
 export interface PaymentResult {
@@ -286,6 +330,11 @@ export interface CheckoutInstance {
   isInState(state: CheckoutState): boolean;
   isReady(): boolean;
   isProcessing(): boolean;
+  /**
+   * Asks Billing once more about a payment reported through `onPending`. A settled order goes to `onSuccess` or
+   * the failure callback as usual; `'processing'` means it is still pending. Throws when no payment is pending.
+   */
+  checkOrderStatus(): Promise<OrderCheckResult>;
 
   on(eventName: 'success', handler: (result: PaymentResult) => void): this;
   on(eventName: 'error', handler: (error: Error) => void): this;
@@ -489,6 +538,8 @@ export interface InitMethodCallbacks {
   onRenderSuccess?: () => void;
   onRenderError?: (err: PaymentMethod) => void;
   onPaymentSuccess?: () => void;
+  /** See `onPending` in `CheckoutConfigWithCallbacks`. */
+  onPaymentPending?: (info: PaymentPendingInfo) => void;
   onPaymentFail?: (err: PaymentFailure) => void;
   onPaymentCancel?: () => void;
   onErrorMessageChange?: (msg: string) => void;
@@ -852,6 +903,8 @@ export interface CreateClientSessionResponse {
     country_field_overrides?: Record<string, CountryFieldOverride>;
     airwallex_risk_enabled?: boolean;
     sdk_telemetry_enabled?: boolean;
+    // Which Primer web SDK pays this session; `checkout` sessions are in manual approval mode.
+    primer_sdk?: 'legacy' | 'checkout';
     // The tenant's tax setting is on (provider != none); the SDK renders the tax flow off this.
     tax_enabled?: boolean;
     // Session tax estimate (detected-country) in minor units — for showing tax on mount and in the
@@ -860,10 +913,14 @@ export interface CreateClientSessionResponse {
     tax_inclusive_amount?: number;
     tax_behavior?: TaxBehavior;
     tax_breakdown?: TaxBreakdownEntryResponse[];
+    /** Minor units; price charged today before any tax recalculation. */
+    amount?: number;
     amount_total?: number;
     currency?: string;
     tax_calculation_id?: string;
     update_total_in_funnel?: boolean;
+    recurring_amount_total?: number | null;
+    recurring_tax_amount?: number | null;
   };
   error?: {
     code: string;
@@ -882,6 +939,7 @@ export interface CreatePaymentRequest {
   subdivision?: string;
   tax_calculation_id?: string;
   client_metadata?: MetadataType;
+  idempotency_key?: string;
 }
 
 export interface TaxRecalculationData {
@@ -893,6 +951,8 @@ export interface TaxRecalculationData {
   tax_breakdown?: TaxBreakdownEntryResponse[];
   currency: string;
   update_total_in_funnel?: boolean;
+  recurring_amount_total?: number | null;
+  recurring_tax_amount?: number | null;
 }
 
 export interface TaxRecalculationResponse {
@@ -946,6 +1006,8 @@ export interface InitializedPaymentMethod extends PaymentMethodInterface {
     clientMetadata?: MetadataType,
     displayLocale?: DisplayLocaleOptions
   ) => Promise<void>;
+  /** See `checkOrderStatus` on `CheckoutInstance`. */
+  checkOrderStatus: () => Promise<OrderCheckResult>;
 }
 
 export interface PrimerWrapperInterface {

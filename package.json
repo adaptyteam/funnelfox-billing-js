@@ -15,6 +15,14 @@
       "require": "./dist/funnelfox-billing.cjs.js",
       "default": "./dist/funnelfox-billing.js"
     },
+    "./cdn": {
+      "types": "./src/types.d.ts",
+      "node": {
+        "import": "./dist/funnelfox-billing.esm.js",
+        "require": "./dist/funnelfox-billing.cjs.js"
+      },
+      "default": "./dist/funnelfox-billing.cdn.esm.js"
+    },
     "./types": {
       "types": "./src/types.d.ts"
     }
@@ -24,7 +32,7 @@
     "src/types.d.ts"
   ],
   "scripts": {
-    "build": "rm -rf dist && rollup -c",
+    "build": "rm -rf dist dist-cdn && rollup -c",
     "build:watch": "rollup -c -w",
     "build:examples": "npm run build && npm pack && npm i ./funnelfox-billing-0.8.0.tgz --prefix examples/basic && npm run build --prefix examples/basic",
     "version": "node scripts/sync-version.js",
@@ -41,7 +49,8 @@
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "validate": "npm run lint && npm run format:check && npm run typecheck && npm run test",
-    "prepublishOnly": "npm run validate && npm run build"
+    "check:umd": "node scripts/check-umd-assets.js",
+    "prepublishOnly": "npm run validate && npm run build && npm run check:umd"
   },
   "keywords": [
     "payments",
@@ -55,6 +64,7 @@
   ],
   "dependencies": {
     "@primer-io/checkout-web": "^2.57.3",
+    "@primer-io/primer-js": "1.13.2",
     "@stripe/stripe-js": "^4.0.0"
   },
   "devDependencies": {

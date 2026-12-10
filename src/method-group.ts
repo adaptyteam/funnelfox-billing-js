@@ -4,12 +4,14 @@ import CheckoutInstance, {
 } from './checkout';
 import APIClient from './api-client';
 import { DEFAULTS } from './constants';
+import { CheckoutError } from './errors';
 import sessionService, {
   type SessionParams,
 } from './shared/services/session-service';
 import { methodCheckoutConfig } from './method-config';
 import { generateId, resolveTaxDisplay } from './utils/helpers';
 import { getErrorImage } from './utils/error-image';
+import { loadReportNow } from './utils/load-report';
 import type { PaymentMethod } from './enums';
 import type {
   CreateClientSessionResponse,
@@ -36,6 +38,8 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
   private priceUpdate: Promise<void> = Promise.resolve();
   private recalcTimer?: ReturnType<typeof setTimeout>;
   private recalcSeq = 0;
+  private isSwitchingPrice = false;
+  private recalcDeferred = false;
   private isDestroyed = false;
 
   constructor(private readonly options: MethodGroupOptions) {
@@ -57,6 +61,7 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     htmlNode: HTMLElement,
     options: MethodGroupMethodOptions = {}
   ): Promise<InitializedPaymentMethod> {
+    const startedAt = loadReportNow();
     const { style, card, applePay, googlePay, paypal, ...callbacks } = options;
     const checkout = new CheckoutInstance({
       orgId: this.options.orgId,
@@ -74,12 +79,14 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
           .join(':'),
       }),
       group: this,
+      loadReport: { entry: 'methodGroup', startedAt },
     });
     this.members.add(checkout);
     try {
       return await checkout.initMethod(method, htmlNode, callbacks);
     } catch (error) {
       this.members.delete(checkout);
+      checkout.reportLoadFailure(error);
       getErrorImage(this.options.orgId, {
         baseUrl: this.options.baseUrl,
         message: error.message,
@@ -148,19 +155,31 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     if (!lead || signature === this.appliedPrice) {
       return;
     }
-    this.cancelTaxRecalc();
-    const locale = { displayCurrency, displayCountry };
-    await lead.applyGroupPrice(newPriceId, clientMetadata, locale, true);
-    this.appliedPrice = signature;
-    this.current = { priceId: newPriceId, displayCurrency, displayCountry };
-    const results = await Promise.allSettled(
-      others.map(member =>
-        member.applyGroupPrice(newPriceId, clientMetadata, locale, false)
-      )
-    );
-    if ([...this.members].some(member => member.taxEnabled())) {
-      this.scheduleTaxRecalc();
+    // Members share one session, so a payment any of them started fixes the amount for all.
+    if ([...this.members].some(member => member.isPriceLocked())) {
+      throw new CheckoutError(
+        'Cannot update price while payment is processing'
+      );
     }
+    this.cancelTaxRecalc();
+    this.isSwitchingPrice = true;
+    this.recalcDeferred = false;
+    const locale = { displayCurrency, displayCountry };
+    let results: PromiseSettledResult<void>[];
+    try {
+      await lead.applyGroupPrice(newPriceId, clientMetadata, locale, true);
+      this.appliedPrice = signature;
+      this.current = { priceId: newPriceId, displayCurrency, displayCountry };
+      results = await Promise.allSettled(
+        others.map(member =>
+          member.applyGroupPrice(newPriceId, clientMetadata, locale, false)
+        )
+      );
+    } catch (error) {
+      this.finishPriceSwitch(false);
+      throw error;
+    }
+    this.finishPriceSwitch(true);
     const failure = results.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected'
     );
@@ -170,6 +189,10 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
   }
 
   scheduleTaxRecalc(): void {
+    if (this.isSwitchingPrice) {
+      this.recalcDeferred = true;
+      return;
+    }
     const hadPending = this.cancelTaxRecalc();
     if (!this.taxAddress()) {
       if (hadPending) {
@@ -207,6 +230,18 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
       sessionService.invalidate({ ...this.sessionKey, integration: 'primer' });
     }
     this.sessionRequest = undefined;
+  }
+
+  private finishPriceSwitch(priceApplied: boolean): void {
+    this.isSwitchingPrice = false;
+    const recalcDeferred = this.recalcDeferred;
+    this.recalcDeferred = false;
+    if (!priceApplied && !recalcDeferred) {
+      return;
+    }
+    if ([...this.members].some(member => member.taxEnabled())) {
+      this.scheduleTaxRecalc();
+    }
   }
 
   private cancelTaxRecalc(): boolean {

@@ -25,3 +25,8 @@ jobs:
 
       - name: Test
         run: npm run test
+
+      - name: Build
+        run: npm run build
+        env:
+          CDN_BASE_URL: ${{ vars.CDN_BASE_URL }}
