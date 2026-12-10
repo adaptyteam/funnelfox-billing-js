@@ -4,15 +4,54 @@ import type {
   CheckoutTemplatePreviewOptions,
 } from '../../types';
 import { resolveTexts } from '../../texts';
+import { DEFAULT_BUTTONS_OPTIONS } from '../../constants';
 import { isTemplateSkin } from '../template-names';
 import { TemplateSkin } from './index';
 import { methodKey } from './markup';
 
-const WALLET_NAMES: Record<string, string> = {
-  [PaymentMethod.APPLE_PAY]: 'Apple Pay',
-  [PaymentMethod.GOOGLE_PAY]: 'Google Pay',
-  [PaymentMethod.PAYPAL]: 'PayPal',
+const APPLE_PAY_LABELS: Record<string, string> = {
+  plain: 'Apple Pay',
+  continue: 'Continue with Apple Pay',
+  buy: 'Buy with Apple Pay',
+  'check-out': 'Check out with Apple Pay',
+  checkout: 'Check out with Apple Pay',
+  subscribe: 'Subscribe with Apple Pay',
+  order: 'Order with Apple Pay',
+  pay: 'Pay with Apple Pay',
 };
+
+const GOOGLE_PAY_LABELS: Record<string, string> = {
+  plain: 'Google Pay',
+  pay: 'Pay with Google Pay',
+  buy: 'Buy with Google Pay',
+  checkout: 'Checkout with Google Pay',
+  order: 'Order with Google Pay',
+  subscribe: 'Subscribe with Google Pay',
+  book: 'Book with Google Pay',
+  donate: 'Donate with Google Pay',
+};
+
+/** The stand-in shows the text the real button would, from the same defaults the checkout uses. */
+function walletLabel(
+  method: PaymentMethod,
+  options: CheckoutTemplatePreviewOptions
+): string {
+  if (method === PaymentMethod.APPLE_PAY) {
+    const type =
+      options.applePay?.buttonType ??
+      DEFAULT_BUTTONS_OPTIONS[PaymentMethod.APPLE_PAY].buttonType ??
+      'plain';
+    return APPLE_PAY_LABELS[type] ?? APPLE_PAY_LABELS.plain;
+  }
+  if (method === PaymentMethod.GOOGLE_PAY) {
+    const type =
+      options.googlePay?.buttonType ??
+      DEFAULT_BUTTONS_OPTIONS[PaymentMethod.GOOGLE_PAY]?.buttonType ??
+      'plain';
+    return GOOGLE_PAY_LABELS[type] ?? GOOGLE_PAY_LABELS.plain;
+  }
+  return 'Pay with PayPal';
+}
 
 let previewCount = 0;
 
@@ -67,7 +106,7 @@ export async function renderCheckoutTemplatePreview(
       );
       const button = document.createElement('div');
       button.className = `ff-tpl-preview-wallet ff-tpl-preview-wallet--${methodKey(method)}`;
-      button.textContent = WALLET_NAMES[method];
+      button.textContent = walletLabel(method, options);
       slot?.appendChild(button);
     });
   skin.onMethodsAvailable(options.methods);

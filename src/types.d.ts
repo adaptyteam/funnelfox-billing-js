@@ -822,6 +822,10 @@ export interface CheckoutTemplatePreviewOptions {
   texts?: Partial<CheckoutTexts>;
   locale?: string;
   card?: BillingCardOptions;
+  /** The Apple Pay button type the checkout gets, so the stand-in shows the same text. */
+  applePay?: Pick<BillingApplePayOptions, 'buttonType'>;
+  /** The Google Pay button type the checkout gets, so the stand-in shows the same text. */
+  googlePay?: { buttonType?: string };
 }
 
 /**

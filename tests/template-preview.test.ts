@@ -39,6 +39,9 @@ test('tiles: a tile per method in order, the first selected, theme on the root, 
   );
   expect(tiles).toEqual(['Karte', 'PayPal']);
   expect(
+    root.querySelectorAll('.ff-tpl-tile.is-visible svg.ff-tpl-icon')
+  ).toHaveLength(2);
+  expect(
     root
       .querySelector('.ff-tpl-tile--payment-card')
       .getAttribute('aria-selected')
@@ -62,7 +65,7 @@ test('express: drawn wallet buttons and card fields with translated texts', asyn
   const root = canvas().querySelector<HTMLElement>('.ff-tpl');
   expect(
     root.querySelector('.ff-tpl-preview-wallet--apple-pay').textContent
-  ).toBe('Apple Pay');
+  ).toBe('Continue with Apple Pay');
   expect(
     root.querySelector('.ff-tpl-method--google-pay').classList
   ).not.toContain('is-visible');
@@ -74,6 +77,21 @@ test('express: drawn wallet buttons and card fields with translated texts', asyn
   expect(root.querySelectorAll('.ff-tpl-preview-input')).toHaveLength(3);
   expect(root.querySelector('iframe')).toBeNull();
   expect(global.fetch as jest.Mock).not.toHaveBeenCalled();
+});
+
+test('wallet stand-ins show the text of the button type the checkout gets', async () => {
+  await renderCheckoutTemplatePreview(canvas(), {
+    template: 'express',
+    methods: [APPLE_PAY, GOOGLE_PAY, PAYPAL, PAYMENT_CARD],
+    applePay: { buttonType: 'plain' },
+    googlePay: { buttonType: 'buy' },
+  });
+  const root = canvas().querySelector<HTMLElement>('.ff-tpl');
+  const label = (key: string) =>
+    root.querySelector(`.ff-tpl-preview-wallet--${key}`).textContent;
+  expect(label('apple-pay')).toBe('Apple Pay');
+  expect(label('google-pay')).toBe('Buy with Google Pay');
+  expect(label('paypal')).toBe('Pay with PayPal');
 });
 
 test('the cleanup removes the preview and two previews do not collide', async () => {
