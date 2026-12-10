@@ -599,8 +599,8 @@ By default, payment methods are shown in the order: Card, PayPal, Google Pay, Ap
 ### Local Currencies
 
 A price point can carry local prices: fixed amounts in other currencies, set in the Billing dashboard (Price
-point, Local prices). The buyer's country decides which one the page shows, and the checkout charges exactly
-what the page showed. The feature is an org setting that the FunnelFox team turns on; without it every call
+point, Local prices). The buyer's country decides which one the page shows, and the checkout charges in the
+currency the page showed (exclusive tax is added on top, and a free trial's card check differs from the price). The feature is an org setting that the FunnelFox team turns on; without it every call
 below answers with the price point's own currency, so the same code works either way.
 
 **1. Get the prices for the buyer's country.** `POST {baseUrl}/{orgId}/v1/price_points/resolve` is public
@@ -624,13 +624,17 @@ const { data } = await response.json();
 // data.page_currency_code: 'EUR' when every plan resolved to one currency, null otherwise
 ```
 
-- Without `country_code` every price is the default one; the request's own location is never used.
+- Without `country_code` and `currency_code` every price is the default one; the request's own location is never
+  used.
 - `currency_code` in the request asks for a specific currency instead (for example an upsell page quoting the
   currency the buyer already paid in).
 - The plans of one call are kept in one currency: when they can't all show the same local currency and share
   a default currency, they all show the default. When their defaults differ, each plan keeps its own currency
   and `page_currency_code` is `null`; then charge each plan in its own `currency_code`.
-- Show the default price you already have if the call fails. Cache by org, price points and country.
+- Show the default price you already have if the call fails. Cache by org, price points and country, for a short
+  time: a stale page shows an old amount.
+- Amounts here are decimal strings (`'9.99'`), while `onTaxChange` reports ISO 4217 minor units (`999`). HUF and
+  IDR have 2 minor units although they are priced in whole numbers.
 
 **2. Open the checkout in that currency.** Pass what the page showed:
 
@@ -653,8 +657,10 @@ currency it was opened in.
 
 What to expect:
 
-- Billing never fails a checkout over the currency. A currency the price point doesn't offer, or one the
-  payment provider refuses for the account, is charged in the price point's own currency instead.
+- When the checkout opens and on the first payment, a currency the price point doesn't offer, or one the
+  payment provider refuses for the account, is charged in the price point's own currency instead. Later
+  charges with a currency (`updatePrice` with a new currency, `silentPurchase({ displayCurrency })`) are made
+  in the requested currency, and a provider refusal fails them like any other provider error.
 - With taxes on, `onTaxChange` reports the amounts in the charged currency.
 - A subscription keeps renewing in the currency it was bought in, also when the local prices change later.
 - Some currencies need the payment provider to enable them on the account first (Primer gates, for example,
