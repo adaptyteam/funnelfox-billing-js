@@ -225,8 +225,14 @@ async function silentPurchaseLegacy(options: SilentPurchaseOptions) {
     );
   }
 
+  const payload = buildOneClickRequest(options);
+  const idempotencyKey = createIdempotencyKey();
+  if (idempotencyKey) {
+    payload.idempotency_key = idempotencyKey;
+  }
+
   try {
-    const response = await apiClient.oneClick(buildOneClickRequest(options));
+    const response = await apiClient.oneClick(payload);
     if (
       response.status !== 'success' &&
       response.error.some(({ code }) => code === 'double_purchase')
