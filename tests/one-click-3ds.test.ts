@@ -403,6 +403,8 @@ describe('runOneClickThreeDS', () => {
         document.body.appendChild(root);
         return root.firstElementChild as HTMLElement;
       };
+      const nativeParams = (extra: Record<string, unknown> = {}) =>
+        params({ actionToken: primerToken('3DS_AUTHENTICATION'), ...extra });
       const withOwnScene =
         (scenario: PrimerScenario): PrimerScenario =>
         (cb, log) => {
@@ -422,7 +424,11 @@ describe('runOneClickThreeDS', () => {
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
         jest.useFakeTimers();
         void runOneClickThreeDS(
-          params({ revealDelayMs: 6000, onChallengeShown, timeoutMs: 60000 })
+          nativeParams({
+            revealDelayMs: 6000,
+            onChallengeShown,
+            timeoutMs: 60000,
+          })
         );
         await jest.advanceTimersByTimeAsync(1000);
         expect(onChallengeShown).not.toHaveBeenCalled();
@@ -445,7 +451,11 @@ describe('runOneClickThreeDS', () => {
         const onChallengeShown = jest.fn();
         jest.useFakeTimers();
         const promise = runOneClickThreeDS(
-          params({ revealDelayMs: 6000, onChallengeShown, timeoutMs: 60000 })
+          nativeParams({
+            revealDelayMs: 6000,
+            onChallengeShown,
+            timeoutMs: 60000,
+          })
         );
         await jest.advanceTimersByTimeAsync(9000);
         await expect(promise).resolves.toMatchObject({ kind: 'resumed' });
@@ -457,7 +467,7 @@ describe('runOneClickThreeDS', () => {
         routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
         jest.useFakeTimers();
         const promise = runOneClickThreeDS(
-          params({ revealDelayMs: 6000, timeoutMs: 20000 })
+          nativeParams({ revealDelayMs: 6000, timeoutMs: 20000 })
         );
         await jest.advanceTimersByTimeAsync(20100);
         const run = await promise;
@@ -467,6 +477,47 @@ describe('runOneClickThreeDS', () => {
         );
       });
 
+      test('a timeout shorter than revealDelayMs ends in an error when the scene never opens', async () => {
+        installPrimer({ scenario: withOwnScene(challengeNeverEnds) });
+        routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
+        const onChallengeShown = jest.fn();
+        jest.useFakeTimers();
+        let settled = false;
+        const promise = runOneClickThreeDS(
+          nativeParams({
+            revealDelayMs: 6000,
+            onChallengeShown,
+            timeoutMs: 3000,
+          })
+        ).then(run => {
+          settled = true;
+          return run;
+        });
+        await jest.advanceTimersByTimeAsync(3000);
+        expect(settled).toBe(false);
+        await jest.advanceTimersByTimeAsync(3000);
+        const run = await promise;
+        expect(run.kind).toBe('error');
+        expect(run.kind === 'error' && run.error.message).toContain(
+          'Timed out before the 3DS challenge was shown'
+        );
+        expect(onChallengeShown).not.toHaveBeenCalled();
+      });
+
+      test('a processor 3DS run is not native even when its roots hold a hidden native scene', async () => {
+        installPrimer({ scenario: withOwnScene(challengeNeverEnds) });
+        routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
+        const onChallengeShown = jest.fn();
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        jest.useFakeTimers();
+        void runOneClickThreeDS(
+          params({ revealDelayMs: 6000, onChallengeShown, timeoutMs: 60000 })
+        );
+        await jest.advanceTimersByTimeAsync(6000);
+        expect(onChallengeShown).toHaveBeenCalledTimes(1);
+        warn.mockRestore();
+      });
+
       test("another instance's open scene is not this run's challenge", async () => {
         const otherScene = appendSceneRoot('false');
         installPrimer({ scenario: withOwnScene(challengeNeverEnds) });
@@ -474,7 +525,11 @@ describe('runOneClickThreeDS', () => {
         const onChallengeShown = jest.fn();
         jest.useFakeTimers();
         void runOneClickThreeDS(
-          params({ revealDelayMs: 6000, onChallengeShown, timeoutMs: 60000 })
+          nativeParams({
+            revealDelayMs: 6000,
+            onChallengeShown,
+            timeoutMs: 60000,
+          })
         );
         await jest.advanceTimersByTimeAsync(1000);
         otherScene.setAttribute('aria-hidden', 'true');

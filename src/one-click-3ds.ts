@@ -237,12 +237,14 @@ export function warnIfOverlayNotFound(): void {
 }
 
 /**
- * The native 3DS flow: this run's roots hold Primer's native scene and no legacy overlay. Its
- * challenge is reported when the scene opens; there is nothing to hide, since a frictionless check
- * never opens it. Only this run's roots count: another instance on the page must not decide it.
+ * The native 3DS flow: a `3DS_AUTHENTICATION` action whose run roots hold Primer's native scene
+ * and no legacy overlay. Its challenge is reported when the scene opens; there is nothing to hide,
+ * since a frictionless check never opens it. Only this run's roots count: another instance on the
+ * page must not decide it. A processor 3DS action never counts as native, whatever its roots hold.
  */
-function isNativeThreeDS(roots: HTMLElement[]): boolean {
+function isNativeThreeDS(intent: string, roots: HTMLElement[]): boolean {
   return (
+    intent === '3DS_AUTHENTICATION' &&
     !findInRoots(roots, PRIMER_OVERLAY_SELECTOR) &&
     findInRoots(roots, PRIMER_NATIVE_3DS_SCENE_SELECTOR)
   );
@@ -428,7 +430,11 @@ export async function runOneClickThreeDS(
         revealTimer = null;
         // A native check reveals itself by opening its scene; one that has not by now is
         // frictionless so far, not a challenge.
-        if (isNativeThreeDS(currentRoots())) {
+        if (isNativeThreeDS(intent, currentRoots())) {
+          // The timeout ran out while the reveal was pending and left the end to it.
+          if (!timer) {
+            onTimeout();
+          }
           return;
         }
         warnIfOverlayNotFound();
