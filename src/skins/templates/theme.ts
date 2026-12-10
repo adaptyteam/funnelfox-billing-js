@@ -141,6 +141,18 @@ export function themeCardInputStyle(t: ResolvedTheme): CheckoutStyle {
   };
 }
 
+/** Text tokens Primer Checkout reads inside its secure card inputs (set on the checkout element). */
+export function themePrimerCheckoutTokens(
+  t: ResolvedTheme
+): Record<string, string> {
+  return {
+    '--primer-color-text-outlined-default': t.fg,
+    '--primer-color-text-placeholder': t.muted,
+    '--primer-color-text-negative': t.error,
+    '--primer-typography-body-large-size': '16px',
+  };
+}
+
 /** Wallet button looks that match the theme; client-provided options are merged on top later. */
 export function themeWalletOptions(t: ResolvedTheme): {
   applePay: BillingApplePayOptions;

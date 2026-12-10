@@ -131,6 +131,41 @@ export interface PrimerCheckoutConfig extends Pick<
  */
 export type CheckoutTemplate = 'classic' | 'express' | 'wallet-first' | 'tiles';
 
+/** Texts of the built-in checkout and the card form. `{amount}` and `{country}` are filled in by the SDK. */
+export interface CheckoutTexts {
+  submit: string;
+  payAmount: string;
+  orPayWithCard: string;
+  or: string;
+  payWithCard: string;
+  secure: string;
+  paymentMethod: string;
+  methodCard: string;
+  success: string;
+  cardNumber: string;
+  cardNumberPlaceholder: string;
+  expiry: string;
+  expiryPlaceholder: string;
+  expiryAria: string;
+  cvv: string;
+  cvvPlaceholder: string;
+  cvvAria: string;
+  cardholderName: string;
+  cardholderNamePlaceholder: string;
+  email: string;
+  emailPlaceholder: string;
+  country: string;
+  selectCountry: string;
+  detectedCountry: string;
+  countryUnavailable: string;
+  postalCode: string;
+  postalCodePlaceholder: string;
+  emailInvalid: string;
+  postalCodeRequired: string;
+  /** Primer Checkout sessions only; on checkout-web v2 this message comes from Primer. */
+  cardholderNameRequired: string;
+}
+
 /** Visual tokens for the 'express', 'wallet-first' and 'tiles' templates. Ignored by 'classic'. */
 export interface CheckoutTheme {
   /** Primary color: pay button, selected tile, focus ring. Hex (#rgb or #rrggbb); anything else falls back to the default accent with a warning. */
@@ -155,6 +190,10 @@ export interface CheckoutConfig
   template?: CheckoutTemplate;
   /** Theme tokens for non-classic templates. */
   theme?: CheckoutTheme;
+  /** Texts shown by the built-in checkout and the card form; each one left out keeps its English default. */
+  texts?: Partial<CheckoutTexts>;
+  /** BCP 47 language (e.g. 'de', 'pt-BR') for amounts, country names and Primer's own texts. */
+  locale?: string;
   // When true, recalculates tax live as the buyer edits the country/postal code in the card form,
   // updating the provider client session amount and reporting the new total via onTaxChange.
   enableTax?: boolean;
@@ -237,6 +276,13 @@ export interface CheckoutRenderOptions {
   onMethodsAvailable?: (methods: PaymentMethod[]) => void;
   /** Style for Primer hosted card inputs. Defaults to the classic input style. */
   cardInputStyle?: CheckoutStyle;
+  /** Card form texts (placeholders, aria labels, validation messages); English when omitted. */
+  texts?: CheckoutTexts;
+  /**
+   * Primer Checkout CSS tokens a template sets on the session's checkout element: the secure card inputs read the
+   * text colours from there, not from the card form around them.
+   */
+  primerCheckoutTokens?: Record<string, string>;
 }
 
 export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
@@ -252,6 +298,18 @@ export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
   onError?: (error: Error) => void;
   onStatusChange?: (newState: CheckoutState, oldState?: CheckoutState) => void;
   onDestroy?: () => void;
+  /** Same as in `initMethod`: the shopper started a payment with this method. */
+  onPaymentStarted?: (method: PaymentMethod, info: PaymentStartedInfo) => void;
+  /** A payment failed or was declined. */
+  onPaymentFail?: (error: PaymentFailure) => void;
+  /** The shopper closed a wallet sheet without paying. */
+  onPaymentCancel?: () => void;
+  /** The checkout started or finished work the shopper waits for. */
+  onLoaderChange?: (isLoading: boolean) => void;
+  /** The payment methods Primer offers for this session. */
+  onMethodsAvailable?: (methods: PaymentMethod[]) => void;
+  /** A payment method failed to render. */
+  onRenderError?: (method: PaymentMethod) => void;
 }
 
 export interface CreateCheckoutOptions extends CheckoutConfigWithCallbacks {
@@ -287,7 +345,13 @@ export type CheckoutEventName =
   | 'success'
   | 'error'
   | 'status-change'
-  | 'destroy';
+  | 'destroy'
+  | 'start-purchase'
+  | 'purchase-failure'
+  | 'purchase-cancelled'
+  | 'loader-change'
+  | 'methods-available'
+  | 'method-render-error';
 
 export interface CheckoutStatus {
   id: string;
@@ -331,6 +395,13 @@ export interface CheckoutInstance {
   isReady(): boolean;
   isProcessing(): boolean;
   /**
+   * Replaces texts of a template checkout while it is shown, e.g. a pay button text with a price that changed.
+   * Keys left out keep their value; the classic checkout keeps the texts it was created with.
+   */
+  setTexts(texts: Partial<CheckoutTexts>): void;
+  /** Blocks or unblocks every payment method, e.g. while the host moves the checkout to another price. */
+  setDisabled(disabled: boolean): void;
+  /**
    * Asks Billing once more about a payment reported through `onPending`. A settled order goes to `onSuccess` or
    * the failure callback as usual; `'processing'` means it is still pending. Throws when no payment is pending.
    */
@@ -343,6 +414,24 @@ export interface CheckoutInstance {
     handler: (newState: CheckoutState, oldState?: CheckoutState) => void
   ): this;
   on(eventName: 'destroy', handler: () => void): this;
+  on(
+    eventName: 'start-purchase',
+    handler: (method: PaymentMethod, info: PaymentStartedInfo) => void
+  ): this;
+  on(
+    eventName: 'purchase-failure',
+    handler: (error: PaymentFailure) => void
+  ): this;
+  on(eventName: 'purchase-cancelled', handler: () => void): this;
+  on(eventName: 'loader-change', handler: (isLoading: boolean) => void): this;
+  on(
+    eventName: 'methods-available',
+    handler: (methods: PaymentMethod[]) => void
+  ): this;
+  on(
+    eventName: 'method-render-error',
+    handler: (method: PaymentMethod) => void
+  ): this;
   on(eventName: CheckoutEventName, handler: (...args: unknown[]) => void): this;
 
   off(eventName: CheckoutEventName, handler?: Function): this;
@@ -520,6 +609,10 @@ export interface InitMethodOptions
   email?: string;
   meta?: MetadataType;
   sessionScope?: string;
+  /** See `texts` in `CheckoutConfig`; the card form uses its labels, placeholders and errors. */
+  texts?: Partial<CheckoutTexts>;
+  /** See `locale` in `CheckoutConfig`. */
+  locale?: string;
 }
 
 export type DeclineCodeSource = ('primer' | 'stripe' | 'adyen') | (string & {});
@@ -726,6 +819,30 @@ export type WalletUpsellMount =
 export type WalletUpsellResult = Omit<OneClickResult, 'outcome'> & {
   outcome: OneClickOutcome | 'cancelled';
 };
+
+export interface CheckoutTemplatePreviewOptions {
+  template: Exclude<CheckoutTemplate, 'classic'>;
+  /** The methods to show, in this order. */
+  methods: PaymentMethod[];
+  theme?: CheckoutTheme;
+  texts?: Partial<CheckoutTexts>;
+  locale?: string;
+  card?: BillingCardOptions;
+  /** The Apple Pay button type the checkout gets, so the stand-in shows the same text. */
+  applePay?: Pick<BillingApplePayOptions, 'buttonType'>;
+  /** The Google Pay button type the checkout gets, so the stand-in shows the same text. */
+  googlePay?: { buttonType?: string };
+}
+
+/**
+ * Draws a template as the checkout shows it, without a session, Primer or any request, for builders that
+ * preview a layout. Card fields and wallet buttons are drawn stand-ins and nothing can be clicked.
+ * Resolves to a function that removes the preview.
+ */
+export declare function renderCheckoutTemplatePreview(
+  container: HTMLElement,
+  options: CheckoutTemplatePreviewOptions
+): Promise<() => void>;
 
 /**
  * One-click upsell confirmed in the Apple Pay / Google Pay sheet (wallet re-authentication):

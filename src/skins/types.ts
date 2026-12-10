@@ -10,6 +10,7 @@ import type {
   CountryFieldOverride,
   CountryOption,
   CheckoutStyle,
+  CheckoutTexts,
 } from '../types';
 
 export interface CardSessionFieldConfig {
@@ -38,6 +39,8 @@ export interface Skin {
     googlePay?: CheckoutOptions['googlePay'];
     /** Style for Primer hosted card inputs; omitted by the classic skin. */
     cardInputStyle?: CheckoutStyle;
+    /** Primer Checkout CSS tokens for the secure card inputs; omitted by the classic skin. */
+    primerCheckoutTokens?: Record<string, string>;
   };
 
   /**
@@ -72,6 +75,9 @@ export interface Skin {
 
   /** Amount due today in minor units, or null while unknown (e.g. during a price update). */
   onAmountChange?(amount: { value: number; currency: string } | null): void;
+
+  /** New texts from `checkout.setTexts`, already merged over the current ones. */
+  onTextsChange?(texts: CheckoutTexts): void;
 }
 
 export type SkinFactory = (

@@ -356,8 +356,10 @@ describe('Callback Pattern Tests', () => {
         container: '#test-container',
       });
 
-      const primerWrapperInstances = (PrimerWrapper as unknown as jest.Mock).mock
-        .results.map(result => result.value)
+      const primerWrapperInstances = (
+        PrimerWrapper as unknown as jest.Mock
+      ).mock.results
+        .map(result => result.value)
         .filter(instance => instance?.renderCheckout);
       const renderCheckout = primerWrapperInstances.find(
         instance => (instance.renderCheckout as jest.Mock).mock.calls.length > 0
@@ -373,7 +375,10 @@ describe('Callback Pattern Tests', () => {
 
       expect(renderOptions.isCardholderNameRequired()).toBe(false);
       renderOptions.onCardInputValueChange('postalCode', '10001');
-      await checkoutOptions.onTokenizeSuccess({ token: 'pm-token-us' }, primerHandler);
+      await checkoutOptions.onTokenizeSuccess(
+        { token: 'pm-token-us' },
+        primerHandler
+      );
 
       let requestBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
       expect(requestBody).toMatchObject({
@@ -386,7 +391,10 @@ describe('Callback Pattern Tests', () => {
 
       renderOptions.onCardInputValueChange('countryCode', 'DE');
       expect(renderOptions.isCardholderNameRequired()).toBe(false);
-      await checkoutOptions.onTokenizeSuccess({ token: 'pm-token-de' }, primerHandler);
+      await checkoutOptions.onTokenizeSuccess(
+        { token: 'pm-token-de' },
+        primerHandler
+      );
 
       requestBody = JSON.parse(String(fetchMock.mock.calls[2][1]?.body));
       expect(requestBody).toMatchObject({
@@ -434,8 +442,10 @@ describe('Callback Pattern Tests', () => {
         },
       });
 
-      const primerWrapperInstances = (PrimerWrapper as unknown as jest.Mock).mock
-        .results.map(result => result.value)
+      const primerWrapperInstances = (
+        PrimerWrapper as unknown as jest.Mock
+      ).mock.results
+        .map(result => result.value)
         .filter(instance => instance?.renderCheckout);
       const renderCheckout = primerWrapperInstances.find(
         instance => (instance.renderCheckout as jest.Mock).mock.calls.length > 0
@@ -547,6 +557,80 @@ describe('Callback Pattern Tests', () => {
         status: 'succeeded',
       });
       expect(onError).not.toHaveBeenCalled();
+    });
+
+    test('createCheckout calls the payment callbacks of initMethod', async () => {
+      configure({
+        baseUrl: 'https://api.example.com',
+        orgId: 'test-org',
+      });
+      const callbacks = {
+        onPaymentStarted: jest.fn(),
+        onPaymentFail: jest.fn(),
+        onPaymentCancel: jest.fn(),
+        onLoaderChange: jest.fn(),
+        onMethodsAvailable: jest.fn(),
+        onRenderError: jest.fn(),
+      };
+
+      const checkout = await createCheckout({
+        priceId: 'price-123',
+        customer: { externalId: 'user-456', email: 'test@example.com' },
+        container: '#test-container',
+        ...callbacks,
+      });
+      for (const callback of Object.values(callbacks)) {
+        callback.mockClear();
+      }
+
+      const failure = new Error('Declined');
+      checkout.emit('start-purchase', 'PAYMENT_CARD', { orderId: 'order-1' });
+      checkout.emit('purchase-failure', failure);
+      checkout.emit('purchase-cancelled');
+      checkout.emit('loader-change', true);
+      checkout.emit('methods-available', ['PAYMENT_CARD']);
+      checkout.emit('method-render-error', 'PAYPAL');
+
+      expect(callbacks.onPaymentStarted).toHaveBeenCalledWith('PAYMENT_CARD', {
+        orderId: 'order-1',
+      });
+      expect(callbacks.onPaymentFail).toHaveBeenCalledWith(failure);
+      expect(callbacks.onPaymentCancel).toHaveBeenCalledTimes(1);
+      expect(callbacks.onLoaderChange).toHaveBeenCalledWith(true);
+      expect(callbacks.onMethodsAvailable).toHaveBeenCalledWith([
+        'PAYMENT_CARD',
+      ]);
+      expect(callbacks.onRenderError).toHaveBeenCalledWith('PAYPAL');
+      expect(
+        (checkout as unknown as { checkoutConfig: object }).checkoutConfig
+      ).not.toHaveProperty('onPaymentFail');
+    });
+
+    test('setDisabled blocks the payment methods and a finished loader does not unblock them', async () => {
+      configure({ baseUrl: 'https://api.example.com', orgId: 'test-org' });
+      const checkout = await createCheckout({
+        priceId: 'price-123',
+        customer: { externalId: 'user-456', email: 'test@example.com' },
+        container: '#test-container',
+      });
+      const wrapper = (
+        checkout as unknown as {
+          primerWrapper: { disableButtons: jest.Mock };
+        }
+      ).primerWrapper;
+      wrapper.disableButtons.mockClear();
+
+      checkout.setDisabled(true);
+      expect(wrapper.disableButtons).toHaveBeenLastCalledWith(true);
+      (
+        checkout as unknown as { onLoaderChangeWithRace: (s: boolean) => void }
+      ).onLoaderChangeWithRace(true);
+      (
+        checkout as unknown as { onLoaderChangeWithRace: (s: boolean) => void }
+      ).onLoaderChangeWithRace(false);
+      expect(wrapper.disableButtons).toHaveBeenLastCalledWith(true);
+      checkout.setDisabled(false);
+      expect(wrapper.disableButtons).toHaveBeenLastCalledWith(false);
     });
 
     test('createCheckout should call onError callback', async () => {

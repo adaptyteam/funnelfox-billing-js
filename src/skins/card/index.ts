@@ -2,8 +2,10 @@ import template from './template.html';
 import './styles.css';
 import type { Skin } from '../types';
 import type { CardSessionFieldConfig } from '../types';
+import { fillText, resolveTexts } from '../../texts';
 import {
   CardInputSelectors,
+  CheckoutTexts,
   CheckoutConfig,
   CardInputElements,
   PaymentMethod,
@@ -15,6 +17,8 @@ class CardSkin implements Skin {
   currentPurchaseMethod: PaymentMethod;
   checkoutConfig: CheckoutConfig;
   cardSessionFieldConfig?: CardSessionFieldConfig;
+  private texts: CheckoutTexts;
+  private regionNames?: Intl.DisplayNames | null;
 
   constructor(
     containerEl: HTMLElement,
@@ -29,6 +33,61 @@ class CardSkin implements Skin {
     this.checkoutConfig = checkoutConfig;
     this.cardSessionFieldConfig = cardSessionFieldConfig;
     this.containerEl.style.display = 'none';
+    this.texts = resolveTexts(checkoutConfig.texts);
+  }
+
+  private get countryNames(): Intl.DisplayNames | null {
+    if (this.regionNames === undefined) {
+      this.regionNames = null;
+      const locale = this.checkoutConfig.locale;
+      if (locale) {
+        try {
+          this.regionNames = new Intl.DisplayNames([locale], {
+            type: 'region',
+          });
+        } catch {
+          this.regionNames = null;
+        }
+      }
+    }
+    return this.regionNames;
+  }
+
+  private countryName(code: string, fallback: string): string {
+    try {
+      return this.countryNames?.of(code) || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  private applyTexts() {
+    const labels: Record<string, keyof CheckoutTexts> = {
+      cardNumberInput: 'cardNumber',
+      expiryInput: 'expiry',
+      cvvInput: 'cvv',
+      cardHolderInput: 'cardholderName',
+      emailAddressInput: 'email',
+      countrySelectorInput: 'country',
+      postalCodeInput: 'postalCode',
+    };
+    Object.entries(labels).forEach(([id, key]) => {
+      const label = this.containerEl.querySelector(`label[for="${id}"]`);
+      if (label) {
+        label.textContent = this.texts[key];
+      }
+    });
+    const placeholders: Record<string, keyof CheckoutTexts> = {
+      cardHolderInput: 'cardholderNamePlaceholder',
+      emailAddressInput: 'emailPlaceholder',
+      postalCodeInput: 'postalCodePlaceholder',
+    };
+    Object.entries(placeholders).forEach(([id, key]) => {
+      this.field<HTMLInputElement>(id)?.setAttribute(
+        'placeholder',
+        this.texts[key]
+      );
+    });
   }
 
   // A template checkout renames ids to keep them unique on the page and keeps the original in
@@ -110,8 +169,10 @@ class CardSkin implements Skin {
       const fallbackOption = document.createElement('option');
       fallbackOption.value = selectedCountryCode || '';
       fallbackOption.textContent = selectedCountryCode
-        ? `Detected country: ${selectedCountryCode}`
-        : 'Country unavailable';
+        ? fillText(this.texts.detectedCountry, {
+            country: selectedCountryCode,
+          })
+        : this.texts.countryUnavailable;
       selectEl.appendChild(fallbackOption);
       selectEl.disabled = true;
       return;
@@ -119,13 +180,13 @@ class CardSkin implements Skin {
 
     const placeholderOption = document.createElement('option');
     placeholderOption.value = '';
-    placeholderOption.textContent = 'Select country';
+    placeholderOption.textContent = this.texts.selectCountry;
     selectEl.appendChild(placeholderOption);
 
     validCountries.forEach(country => {
       const option = document.createElement('option');
       option.value = country.code;
-      option.textContent = country.name;
+      option.textContent = this.countryName(country.code, country.name);
       selectEl.appendChild(option);
     });
 
@@ -213,6 +274,7 @@ class CardSkin implements Skin {
 
   async init() {
     this.containerEl.insertAdjacentHTML('afterbegin', template);
+    this.applyTexts();
     this.wireCardInputs();
   }
 
