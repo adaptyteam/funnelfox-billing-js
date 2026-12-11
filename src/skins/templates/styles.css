@@ -376,6 +376,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   height: 48px;
   border-radius: var(--ff-radius);
   background: #000;
@@ -385,6 +386,13 @@
 .ff-tpl .ff-tpl-preview-wallet--paypal {
   background: #ffc439;
   color: #003087;
+}
+.ff-tpl .ff-tpl-wallet-logo {
+  height: 22px;
+  width: auto;
+}
+.ff-tpl .ff-tpl-preview-wallet--paypal .ff-tpl-wallet-logo {
+  height: 24px;
 }
 
 /* Primer Checkout's secure card inputs, sized and coloured like the template's own fields (48 px: 20 px line +
