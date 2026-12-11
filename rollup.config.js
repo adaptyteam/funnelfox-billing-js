@@ -36,10 +36,10 @@ const primerCheckoutModule = path.resolve(
   'src/utils/primer-checkout-module.ts'
 );
 
-// The UMD build runs without a bundler, so it imports primer-js from files shipped next to the SDK script.
-function umdPrimerCheckoutSource() {
+// The UMD and CDN builds run without the integrator's bundler, so they import primer-js from files shipped next to the SDK.
+function primerCheckoutSource(variant) {
   return {
-    name: 'umd-primer-checkout-source',
+    name: `${variant}-primer-checkout-source`,
     async resolveId(source, importer, options) {
       if (!source.endsWith('/primer-checkout-module')) {
         return null;
@@ -51,17 +51,17 @@ function umdPrimerCheckoutSource() {
       if (resolved?.id !== primerCheckoutModule) {
         return null;
       }
-      return primerCheckoutModule.replace(/\.ts$/, '.umd.ts');
+      return primerCheckoutModule.replace(/\.ts$/, `.${variant}.ts`);
     },
   };
 }
 
-function copyPrimerCheckout() {
+function copyPrimerCheckout(outDir) {
   const source = path.resolve('node_modules/@primer-io/primer-js');
   return {
     name: 'copy-primer-checkout',
     writeBundle() {
-      const target = path.resolve('dist/primer-js');
+      const target = path.resolve(outDir, 'primer-js');
       fs.cpSync(
         path.join(source, 'dist/primer-loader.js'),
         path.join(target, 'primer-loader.js')
@@ -118,9 +118,9 @@ const builds = [
   {
     ...commonConfig,
     plugins: [
-      umdPrimerCheckoutSource(),
+      primerCheckoutSource('umd'),
       ...commonConfig.plugins,
-      copyPrimerCheckout(),
+      copyPrimerCheckout('dist'),
     ],
     output: {
       file: 'dist/funnelfox-billing.js',
@@ -148,7 +148,7 @@ const builds = [
       },
     },
     plugins: [
-      umdPrimerCheckoutSource(),
+      primerCheckoutSource('umd'),
       ...commonConfig.plugins,
       terser({
         format: {
@@ -197,6 +197,7 @@ const cdnBuilds = [
       banner,
     },
     plugins: [
+      primerCheckoutSource('cdn'),
       typescript({
         tsconfig: './tsconfig.json',
         outDir: 'dist-cdn',
@@ -210,6 +211,7 @@ const cdnBuilds = [
           comments: /^!/,
         },
       }),
+      copyPrimerCheckout('dist-cdn'),
     ],
   },
 

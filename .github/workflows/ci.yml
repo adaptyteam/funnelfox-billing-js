@@ -30,3 +30,6 @@ jobs:
         run: npm run build
         env:
           CDN_BASE_URL: ${{ vars.CDN_BASE_URL }}
+
+      - name: Check Primer Checkout assets
+        run: npm run check:assets

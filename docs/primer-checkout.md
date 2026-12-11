@@ -31,6 +31,8 @@ Under the hood, on a `checkout` session:
     the SDK file. The SDK must be loaded with `<script src>`: without a script URL it cannot locate the module. If
     the script comes from a public CDN such as unpkg, the module comes from the same CDN path, so pin the SDK
     version in the URL instead of `@latest`; the server must send CORS headers for module scripts.
+  - with `@funnelfox/billing/cdn` (funnels), the SDK runs from the FunnelFox CDN, and the CDN build ships it in
+    `primer-js/` next to its chunks: the SDK imports `primer-js/primer-loader.js` relative to its own chunk URL.
 
   If the module does not load, `createCheckout` fails with `Failed to load Primer Checkout from <url>`; there is no
   fallback to a third-party CDN. The checkout-web v2 script is not loaded, except for one-click 3DS (see below).
