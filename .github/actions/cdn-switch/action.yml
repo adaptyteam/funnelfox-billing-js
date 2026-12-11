@@ -1,5 +1,5 @@
 name: Switch CDN version
-description: Point funnelfox-billing/<major>/ on the CDN to a version already uploaded to funnelfox-billing/<version>/ (chunks first, index.js and meta.json last), and check the CDN serves it. Needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY of the R2 token in env.
+description: Point funnelfox-billing/<major>/ on the CDN to a version already uploaded to funnelfox-billing/<version>/ (chunks and primer-js/ first, index.js and meta.json last), and check the CDN serves it. Needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY of the R2 token in env.
 
 inputs:
   version:
@@ -56,6 +56,12 @@ runs:
         aws s3 cp "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/" "s3://${R2_BUCKET}/funnelfox-billing/${MAJOR}/" --recursive \
           --exclude '*' --include 'chunk-*.js' \
           --endpoint-url "$R2_ENDPOINT" --only-show-errors
+        aws s3 cp "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/primer-js/" "s3://${R2_BUCKET}/funnelfox-billing/${MAJOR}/primer-js/" --recursive \
+          --exclude '*' --include 'chunks/*.js' \
+          --endpoint-url "$R2_ENDPOINT" --only-show-errors
+        aws s3 cp "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/primer-js/primer-loader.js" "s3://${R2_BUCKET}/funnelfox-billing/${MAJOR}/primer-js/primer-loader.js" \
+          --endpoint-url "$R2_ENDPOINT" --metadata-directive REPLACE \
+          --cache-control "$SHORT_CACHE" --content-type "application/javascript; charset=utf-8" --only-show-errors
         aws s3 cp "s3://${R2_BUCKET}/funnelfox-billing/${VERSION}/index.js" "s3://${R2_BUCKET}/funnelfox-billing/${MAJOR}/index.js" \
           --endpoint-url "$R2_ENDPOINT" --metadata-directive REPLACE \
           --cache-control "$SHORT_CACHE" --content-type "application/javascript; charset=utf-8" --only-show-errors
