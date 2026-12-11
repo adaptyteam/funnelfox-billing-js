@@ -5,14 +5,17 @@
 import APIClient from '../src/api-client';
 import { APIError } from '../src/errors';
 
-const rateLimited = (retryAfter?: string) =>
+const refused = (status: number, retryAfter?: string) =>
   ({
     ok: false,
-    status: 429,
+    status,
     headers: new Headers(retryAfter ? { 'Retry-After': retryAfter } : {}),
     json: () =>
       Promise.resolve({ status: 'error', error: [{ msg: 'Rate limit' }] }),
   }) as Response;
+
+const rateLimited = (retryAfter?: string) => refused(429, retryAfter);
+const conflict = (retryAfter?: string) => refused(409, retryAfter);
 
 const success = {
   ok: true,
@@ -39,6 +42,38 @@ describe('retry after a 429', () => {
     await jest.advanceTimersByTimeAsync(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await expect(request).resolves.toEqual({ status: 'success', data: {} });
+  });
+
+  test('waits for Retry-After on a 409 too', async () => {
+    fetchMock.mockResolvedValueOnce(conflict('3'));
+    fetchMock.mockResolvedValueOnce(success);
+    const request = client.request('/v1/checkout/create_client_session');
+
+    await jest.advanceTimersByTimeAsync(2999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await expect(request).resolves.toEqual({ status: 'success', data: {} });
+  });
+
+  test('caps the 409 wait at 10 s', async () => {
+    fetchMock.mockResolvedValueOnce(conflict('3600'));
+    fetchMock.mockResolvedValueOnce(success);
+    const request = client.request('/v1/checkout/create_client_session');
+
+    await jest.advanceTimersByTimeAsync(10000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await request;
+  });
+
+  test('a 409 without the header keeps the usual backoff', async () => {
+    fetchMock.mockResolvedValueOnce(conflict());
+    fetchMock.mockResolvedValueOnce(success);
+    const request = client.request('/v1/checkout/create_client_session');
+
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await request;
   });
 
   test('never waits longer than 10 s', async () => {
