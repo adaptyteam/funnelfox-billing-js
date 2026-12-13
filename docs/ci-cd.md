@@ -33,7 +33,8 @@ appears in PR status checks and never runs accidentally on push.
 
 Triggered when you push a tag matching `v*.*.*` to the repo. Runs checks, verifies the
 tagged commit is on `main` (so you can't accidentally release from a feature branch), then
-publishes to npm as the `latest` dist-tag.
+publishes to npm as the `latest` dist-tag and uploads the build to the CDN (see
+[CDN and funnels](#cdn-and-funnels)).
 
 ### `cleanup.yml` — runs when a PR is closed (merged or abandoned)
 
@@ -131,6 +132,28 @@ npm view @funnelfox/billing dist-tags
 
 The workflow fails if the tag doesn't point to a commit that's on `main` — this prevents
 accidental releases from feature branches.
+
+## CDN and funnels
+
+Funnels do not bundle the SDK. They import `@funnelfox/billing/cdn`, a thin entry that loads the SDK at runtime
+from `<CDN_BASE_URL>/funnelfox-billing/<major>/index.js` (major `0` today). Whatever release sits in that folder is
+what every funnel on production runs, within about a minute, with no funnels release.
+
+- `publish-release.yml` uploads each release to `funnelfox-billing/<version>/` (for example `0.19.0/`), but does not
+  touch the major folder. A stable release on npm does not reach funnels by itself.
+- To roll a release out to funnels: **Actions -> Switch CDN version**, enter the version (for example `0.19.0`).
+  Rolling back is the same workflow with the previous version.
+- What funnels run now: `curl <CDN_BASE_URL>/funnelfox-billing/0/meta.json` (`version`, `gitSha`, `builtAt`).
+- Dev builds from `publish-dev.yml` go to `funnelfox-billing/<base>-<branch>/` and never reach funnels.
+- Funnels bump the npm package only when the `/cdn` entry or the types change (for example a new method funnels
+  call). A fix or a feature that needs no new types reaches funnels with the CDN switch alone.
+
+### Semver is mandatory
+
+Every `0.x` release shares the `0` folder, so `0.x` is treated as if it were `1.x`: a minor or a patch must be
+backward compatible with the version on the CDN now. A breaking change needs a new major, which funnels have to
+opt into. Before switching, read `CHANGELOG.md` for everything between the CDN version and the new one, and make
+sure QA has checked it: the switch is a production rollout for every funnel.
 
 ## Note on availability
 
