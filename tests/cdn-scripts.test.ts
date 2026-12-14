@@ -37,7 +37,8 @@ if (service === 's3' && command === 'cp') {
   fs.mkdirSync(path.dirname(toLocal(to)), { recursive: true });
   fs.copyFileSync(toLocal(from), toLocal(to));
   if (to.startsWith('s3://')) {
-    fs.appendFileSync(process.env.FAKE_LOG, to.slice('s3://'.length) + '\\n');
+    const kind = flags['--cache-control'] && !flags['--cache-control'].includes('immutable') ? 'mutable' : 'immutable';
+    fs.appendFileSync(process.env.FAKE_LOG, to.slice('s3://'.length) + ' ' + kind + '\\n');
   }
   process.exit(0);
 }
@@ -95,14 +96,15 @@ const readTree = (dir: string): Record<string, string> => {
   return tree;
 };
 
-const uploadRelease = (version: string) => {
+const uploadRelease = (version: string, primerVersion = '1.13.2') => {
+  const primerDir = `primer-js-${primerVersion}`;
   const dist = path.join(work, `dist-${version}`);
   writeFiles(dist, {
     'index.js': `index ${version}`,
     [`chunk-card-${version}.js`]: `chunk ${version}`,
-    'primer-js/primer-loader.js': `loader ${version}`,
-    [`primer-js/chunks/primer-${version}.js`]: `primer chunk ${version}`,
-    'primer-js/LICENSE.md': 'license',
+    [`${primerDir}/primer-loader.js`]: `loader ${primerVersion}`,
+    [`${primerDir}/chunks/primer-${primerVersion}.js`]: `primer chunk ${primerVersion}`,
+    [`${primerDir}/LICENSE.md`]: 'license',
   });
   const result = run(
     'upload.sh',
@@ -118,11 +120,20 @@ const switchTo = (version: string) => {
   return run('switch.sh', [version]);
 };
 
-const writesTo = (key: string) =>
+const switchWrites = (key: string) =>
   fs
     .readFileSync(log, 'utf8')
     .split('\n')
-    .filter(line => line.startsWith(`${bucket}/funnelfox-billing/${key}/`));
+    .filter(line => line.startsWith(`${bucket}/funnelfox-billing/${key}/`))
+    .map(line => {
+      const [file, kind] = line.split(' ');
+      return {
+        file: file.slice(`${bucket}/funnelfox-billing/${key}/`.length),
+        kind,
+      };
+    });
+
+const writesTo = (key: string) => switchWrites(key).map(write => write.file);
 
 beforeEach(() => {
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'cdn-scripts-'));
@@ -156,13 +167,13 @@ describe('CDN upload and switch', () => {
     expect(meta.files).toEqual([
       'chunk-card-0.19.0.js',
       'index.js',
-      'primer-js/LICENSE.md',
-      'primer-js/chunks/primer-0.19.0.js',
-      'primer-js/primer-loader.js',
+      'primer-js-1.13.2/LICENSE.md',
+      'primer-js-1.13.2/chunks/primer-1.13.2.js',
+      'primer-js-1.13.2/primer-loader.js',
     ]);
   });
 
-  it('switches the major to a new release with primer-js, index.js and meta.json last', () => {
+  it('switches the major to a new release, index.js and meta.json last and the only files overwritten in place', () => {
     uploadRelease('0.19.0');
 
     const result = switchTo('0.19.0');
@@ -170,15 +181,33 @@ describe('CDN upload and switch', () => {
     expect(result.status).toBe(0);
     const major = readTree(releaseDir('0'));
     expect(major['index.js']).toBe('index 0.19.0');
-    expect(major['primer-js/primer-loader.js']).toBe('loader 0.19.0');
-    expect(major['primer-js/chunks/primer-0.19.0.js']).toBe(
-      'primer chunk 0.19.0'
+    expect(major['primer-js-1.13.2/primer-loader.js']).toBe('loader 1.13.2');
+    expect(major['primer-js-1.13.2/chunks/primer-1.13.2.js']).toBe(
+      'primer chunk 1.13.2'
     );
     expect(JSON.parse(major['meta.json']).version).toBe('0.19.0');
-    expect(writesTo('0').slice(-2)).toEqual([
-      `${bucket}/funnelfox-billing/0/index.js`,
-      `${bucket}/funnelfox-billing/0/meta.json`,
-    ]);
+    expect(writesTo('0').slice(-2)).toEqual(['index.js', 'meta.json']);
+    expect(
+      switchWrites('0')
+        .filter(write => write.kind === 'mutable')
+        .map(write => write.file)
+    ).toEqual(['index.js', 'meta.json']);
+  });
+
+  it('keeps the Primer Checkout of the previous release in place when the Primer version changes', () => {
+    uploadRelease('0.19.0', '1.13.2');
+    uploadRelease('0.20.0', '1.14.0');
+    expect(switchTo('0.19.0').status).toBe(0);
+
+    const result = switchTo('0.20.0');
+
+    expect(result.status).toBe(0);
+    const major = readTree(releaseDir('0'));
+    expect(major['primer-js-1.13.2/primer-loader.js']).toBe('loader 1.13.2');
+    expect(major['primer-js-1.14.0/primer-loader.js']).toBe('loader 1.14.0');
+    expect(
+      writesTo('0').some(file => file.startsWith('primer-js-1.13.2/'))
+    ).toBe(false);
   });
 
   it('rolls the major back to a release published before meta.json listed its files', () => {
@@ -248,14 +277,16 @@ describe('CDN upload and switch', () => {
     uploadRelease('0.19.0');
     expect(switchTo('0.19.0').status).toBe(0);
     uploadRelease('0.19.1');
-    fs.rmSync(path.join(releaseDir('0.19.1'), 'primer-js', 'primer-loader.js'));
+    fs.rmSync(
+      path.join(releaseDir('0.19.1'), 'primer-js-1.13.2', 'primer-loader.js')
+    );
     const before = readTree(releaseDir('0'));
 
     const result = switchTo('0.19.1');
 
     expect(result.status).not.toBe(0);
     expect(result.stdout).toContain(
-      'funnelfox-billing/0.19.1/primer-js/primer-loader.js'
+      'funnelfox-billing/0.19.1/primer-js-1.13.2/primer-loader.js'
     );
     expect(writesTo('0')).toEqual([]);
     expect(readTree(releaseDir('0'))).toEqual(before);

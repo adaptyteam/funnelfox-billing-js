@@ -56,12 +56,12 @@ function primerCheckoutSource(variant) {
   };
 }
 
-function copyPrimerCheckout(outDir) {
+function copyPrimerCheckout(outDir, dirName) {
   const source = path.resolve('node_modules/@primer-io/primer-js');
   return {
     name: 'copy-primer-checkout',
     writeBundle() {
-      const target = path.resolve(outDir, 'primer-js');
+      const target = path.resolve(outDir, dirName);
       fs.cpSync(
         path.join(source, 'dist/primer-loader.js'),
         path.join(target, 'primer-loader.js')
@@ -120,7 +120,7 @@ const builds = [
     plugins: [
       primerCheckoutSource('umd'),
       ...commonConfig.plugins,
-      copyPrimerCheckout('dist'),
+      copyPrimerCheckout('dist', 'primer-js'),
     ],
     output: {
       file: 'dist/funnelfox-billing.js',
@@ -211,7 +211,10 @@ const cdnBuilds = [
           comments: /^!/,
         },
       }),
-      copyPrimerCheckout('dist-cdn'),
+      copyPrimerCheckout(
+        'dist-cdn',
+        `primer-js-${packageJson.dependencies['@primer-io/primer-js']}`
+      ),
     ],
   },
 

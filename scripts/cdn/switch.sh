@@ -36,7 +36,7 @@ fi
 if [ "$KIND" = listed ]; then
   FILES=$(jq -r '.files[]' "${WORK}/meta.json")
 else
-  # Released before meta.json listed its files: index.js and its chunks, no primer-js/.
+  # Released before meta.json listed its files: index.js and its chunks, no Primer Checkout.
   echo "${VERSION} predates the file list in meta.json, switching index.js and its chunks"
   if ! LISTING=$(s3 s3 ls "s3://${R2_BUCKET}/${SRC}/"); then
     echo "Could not list ${SRC}/ to find its chunks, ${DST}/ is left as it was"

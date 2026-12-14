@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..');
 const problems = [];
 const checked = [];
 
-const bundlesLoadingPrimer = (outDir, bundles) => {
+const bundlesLoadingPrimer = (outDir, bundles, loaderPath) => {
   const loading = [];
   for (const bundle of bundles) {
     const source = fs.readFileSync(path.join(root, outDir, bundle), 'utf8');
@@ -14,15 +14,15 @@ const bundlesLoadingPrimer = (outDir, bundles) => {
         `${outDir}/${bundle} imports @primer-io/primer-js by package name`
       );
     }
-    if (source.includes('primer-loader.js')) {
+    if (source.includes(loaderPath)) {
       loading.push(bundle);
     }
   }
   return loading;
 };
 
-const resolvesFromPrimerDir = outDir => {
-  const primerDir = path.join(root, outDir, 'primer-js');
+const resolvesFromPrimerDir = (outDir, dirName) => {
+  const primerDir = path.join(root, outDir, dirName);
   const pending = ['primer-loader.js'];
   const seen = new Set();
   while (pending.length > 0) {
@@ -33,7 +33,7 @@ const resolvesFromPrimerDir = outDir => {
     seen.add(file);
     const fullPath = path.join(primerDir, file);
     if (!fs.existsSync(fullPath)) {
-      problems.push(`${outDir}/primer-js/${file} is missing`);
+      problems.push(`${outDir}/${dirName}/${file} is missing`);
       continue;
     }
     const source = fs.readFileSync(fullPath, 'utf8');
@@ -43,31 +43,8 @@ const resolvesFromPrimerDir = outDir => {
       pending.push(path.join(path.dirname(file), match[1]));
     }
   }
-  checked.push(`${seen.size} files resolve from ${outDir}/primer-js`);
+  checked.push(`${seen.size} files resolve from ${outDir}/${dirName}`);
 };
-
-const umdBundles = ['funnelfox-billing.js', 'funnelfox-billing.min.js'];
-const umdLoaders = bundlesLoadingPrimer('dist', umdBundles);
-for (const missing of umdBundles.filter(
-  bundle => !umdLoaders.includes(bundle)
-)) {
-  problems.push(
-    `dist/${missing} does not load Primer Checkout from dist/primer-js`
-  );
-}
-resolvesFromPrimerDir('dist');
-
-if (fs.existsSync(path.join(root, 'dist-cdn'))) {
-  const cdnBundles = fs
-    .readdirSync(path.join(root, 'dist-cdn'))
-    .filter(file => file.endsWith('.js'));
-  if (bundlesLoadingPrimer('dist-cdn', cdnBundles).length === 0) {
-    problems.push(
-      'dist-cdn does not load Primer Checkout from dist-cdn/primer-js'
-    );
-  }
-  resolvesFromPrimerDir('dist-cdn');
-}
 
 const shipped = JSON.parse(
   fs.readFileSync(
@@ -76,6 +53,40 @@ const shipped = JSON.parse(
   )
 ).version;
 const pinned = require('../package.json').dependencies['@primer-io/primer-js'];
+const cdnPrimerDir = `primer-js-${pinned}`;
+const constants = fs.readFileSync(path.join(root, 'src/constants.ts'), 'utf8');
+if (!constants.includes(`PRIMER_CHECKOUT_VERSION = '${pinned}'`)) {
+  problems.push(
+    `PRIMER_CHECKOUT_VERSION in src/constants.ts is not the pinned @primer-io/primer-js ${pinned}`
+  );
+}
+
+const umdBundles = ['funnelfox-billing.js', 'funnelfox-billing.min.js'];
+const umdLoaders = bundlesLoadingPrimer('dist', umdBundles, 'primer-loader.js');
+for (const missing of umdBundles.filter(
+  bundle => !umdLoaders.includes(bundle)
+)) {
+  problems.push(
+    `dist/${missing} does not load Primer Checkout from dist/primer-js`
+  );
+}
+resolvesFromPrimerDir('dist', 'primer-js');
+
+if (fs.existsSync(path.join(root, 'dist-cdn'))) {
+  const cdnBundles = fs
+    .readdirSync(path.join(root, 'dist-cdn'))
+    .filter(file => file.endsWith('.js'));
+  const cdnLoaderPath = `${cdnPrimerDir}/primer-loader.js`;
+  if (
+    bundlesLoadingPrimer('dist-cdn', cdnBundles, cdnLoaderPath).length === 0
+  ) {
+    problems.push(
+      `dist-cdn does not load Primer Checkout from dist-cdn/${cdnPrimerDir}`
+    );
+  }
+  resolvesFromPrimerDir('dist-cdn', cdnPrimerDir);
+}
+
 if (shipped !== pinned) {
   problems.push(
     `dist/primer-js comes from @primer-io/primer-js ${shipped}, the package pins ${pinned}`

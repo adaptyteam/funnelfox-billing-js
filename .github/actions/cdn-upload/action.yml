@@ -1,5 +1,5 @@
 name: Upload to CDN
-description: Write meta.json with the file list of the build in dist-cdn/ and upload it to funnelfox-billing/<key>/ in R2, chunks and primer-js/ first, index.js and meta.json last. Needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY of the R2 token in env.
+description: Write meta.json with the file list of the build in dist-cdn/ and upload it to funnelfox-billing/<key>/ in R2, chunks and Primer Checkout first, index.js and meta.json last. Needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY of the R2 token in env.
 
 inputs:
   version:

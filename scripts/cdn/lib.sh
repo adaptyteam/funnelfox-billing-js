@@ -16,7 +16,7 @@ content_type() {
 
 is_immutable() {
   case "$1" in
-    chunk-*.js | primer-js/chunks/*) return 0 ;;
+    chunk-*.js | primer-js-*/*) return 0 ;;
     *) return 1 ;;
   esac
 }
