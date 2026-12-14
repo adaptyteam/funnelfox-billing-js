@@ -20,7 +20,20 @@ if ! s3 s3 cp "s3://${R2_BUCKET}/${SRC}/meta.json" "${WORK}/meta.json" --only-sh
   exit 1
 fi
 
-if jq -e 'has("files")' "${WORK}/meta.json" >/dev/null; then
+if ! KIND=$(jq -r --arg version "$VERSION" '
+  if type != "object" or .version != $version then "wrong"
+  elif has("files") | not then "legacy"
+  elif (.files | type) == "array" and all(.files[]; type == "string" and test("^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$") and (split("/") | index("..") | not) and . != "meta.json") then "listed"
+  else "wrong" end' "${WORK}/meta.json" 2>/dev/null); then
+  KIND=wrong
+fi
+
+if [ "$KIND" = wrong ]; then
+  echo "${SRC}/meta.json is not the meta.json of ${VERSION} with a valid file list, ${DST}/ is left as it was"
+  exit 1
+fi
+
+if [ "$KIND" = listed ]; then
   FILES=$(jq -r '.files[]' "${WORK}/meta.json")
 else
   # Released before meta.json listed its files: index.js and its chunks, no primer-js/.

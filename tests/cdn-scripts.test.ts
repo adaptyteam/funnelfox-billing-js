@@ -217,6 +217,33 @@ describe('CDN upload and switch', () => {
     expect(readTree(releaseDir('0'))).toEqual(before);
   });
 
+  it.each([
+    ['is not JSON', '{"version": "0.19.1", "files": ['],
+    [
+      'belongs to another version',
+      JSON.stringify({ version: '0.19.0', files: ['index.js'] }),
+    ],
+    [
+      'lists a path outside the release',
+      JSON.stringify({
+        version: '0.19.1',
+        files: ['index.js', '../0/index.js'],
+      }),
+    ],
+  ])('leaves the major as it was when meta.json %s', (_case, meta) => {
+    uploadRelease('0.19.0');
+    expect(switchTo('0.19.0').status).toBe(0);
+    uploadRelease('0.19.1');
+    fs.writeFileSync(path.join(releaseDir('0.19.1'), 'meta.json'), meta);
+    const before = readTree(releaseDir('0'));
+
+    const result = switchTo('0.19.1');
+
+    expect(result.status).not.toBe(0);
+    expect(writesTo('0')).toEqual([]);
+    expect(readTree(releaseDir('0'))).toEqual(before);
+  });
+
   it('leaves the major as it was when a new release misses a file', () => {
     uploadRelease('0.19.0');
     expect(switchTo('0.19.0').status).toBe(0);
