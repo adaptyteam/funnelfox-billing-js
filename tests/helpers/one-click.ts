@@ -23,10 +23,15 @@ export function primerToken(intent: string): string {
 
 export const ACTION_TOKEN = primerToken('PROCESSOR_3DS');
 
-export function jsonResponse(status: number, body: unknown): Response {
+export function jsonResponse(
+  status: number,
+  body: unknown,
+  headers: Record<string, string> = {}
+): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
+    headers: new Headers(headers),
     json: () => Promise.resolve(body),
   } as Response;
 }

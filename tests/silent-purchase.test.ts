@@ -16,7 +16,7 @@ jest.mock('../src/one-click-3ds', () => {
   };
 });
 
-import { createIdempotencyKey, silentPurchase } from '../src/api';
+import { createIdempotencyKey, postOneClick, silentPurchase } from '../src/api';
 import Billing, * as entry from '../src';
 import {
   APIError,
@@ -1340,6 +1340,11 @@ describe('one_click idempotency key and retry (FFB-758)', () => {
       '400 idempotency_key_in_progress',
       jsonResponse(400, errorBody('idempotency_key_in_progress')),
     ],
+    [
+      '409 idempotency_key_in_progress',
+      jsonResponse(409, errorBody('idempotency_key_in_progress')),
+    ],
+    ['409 lock_busy', jsonResponse(409, errorBody('lock_busy'))],
   ])('%s is retried with the same key', async (_name, failure) => {
     routeFetch({
       [ENDPOINT.ONE_CLICK]: [failure, jsonResponse(200, paymentBody({}))],
@@ -1395,6 +1400,10 @@ describe('one_click idempotency key and retry (FFB-758)', () => {
       '400 idempotency_key_in_progress',
       () => jsonResponse(400, errorBody('idempotency_key_in_progress')),
     ],
+    [
+      '409 idempotency_key_in_progress',
+      () => jsonResponse(409, errorBody('idempotency_key_in_progress')),
+    ],
   ])('%s on every attempt ends as processing', async (_name, failure) => {
     routeFetch({
       [ENDPOINT.ONE_CLICK]: [failure(), failure(), failure(), failure()],
@@ -1406,6 +1415,107 @@ describe('one_click idempotency key and retry (FFB-758)', () => {
     expect(result.orderId).toBeNull();
     expect(result.failedRequest).toBe('one_click');
     expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(4);
+  });
+
+  const busy = (retryAfter = '1') =>
+    jsonResponse(409, errorBody('lock_busy'), { 'Retry-After': retryAfter });
+
+  test('Retry-After shorter than the schedule keeps the 1/2/4 s pauses', async () => {
+    routeFetch({ [ENDPOINT.ONE_CLICK]: [busy('1')] });
+    jest.useFakeTimers();
+    const promise = silentPurchase({ ...base, handle3DS: true });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(999);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(2);
+    await jest.advanceTimersByTimeAsync(1999);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(2);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(3);
+    await jest.advanceTimersByTimeAsync(4000);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(4);
+    await promise;
+  });
+
+  test('Retry-After longer than the schedule lengthens the pause', async () => {
+    routeFetch({
+      [ENDPOINT.ONE_CLICK]: [busy('5'), jsonResponse(200, paymentBody({}))],
+    });
+    jest.useFakeTimers();
+    const promise = silentPurchase({ ...base, handle3DS: true });
+    await jest.advanceTimersByTimeAsync(4999);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(2);
+    await expect(promise).resolves.toMatchObject({ outcome: 'succeeded' });
+    expect(new Set(keysSent()).size).toBe(1);
+  });
+
+  test('every attempt refused with 409 lock_busy ends as error: nothing was charged', async () => {
+    routeFetch({ [ENDPOINT.ONE_CLICK]: [busy(), busy(), busy(), busy()] });
+    const result = await withRetryTimers(
+      silentPurchase({ ...base, handle3DS: true })
+    );
+    expect(result.outcome).toBe('error');
+    expect(result.orderId).toBeNull();
+    expect(result.failedRequest).toBe('one_click');
+    expect((result.error as APIError).statusCode).toBe(409);
+    expect((result.error as APIError).errorCode).toBe('lock_busy');
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(4);
+  });
+
+  test.each([
+    ['network error', new TypeError('Failed to fetch')],
+    ['5xx', jsonResponse(502, errorBody('bad_gateway'))],
+    ['empty 2xx object', jsonResponse(200, {})],
+    [
+      '409 idempotency_key_in_progress',
+      jsonResponse(409, errorBody('idempotency_key_in_progress')),
+    ],
+  ])(
+    '409 lock_busy followed by a %s on the first attempt stays processing',
+    async (_name, ambiguous) => {
+      routeFetch({
+        [ENDPOINT.ONE_CLICK]: [ambiguous, busy(), busy(), busy()],
+      });
+      const result = await withRetryTimers(
+        silentPurchase({ ...base, handle3DS: true })
+      );
+      expect(result.outcome).toBe('processing');
+      expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(4);
+    }
+  );
+
+  test('an ambiguous last attempt after lock_busy stays processing', async () => {
+    routeFetch({
+      [ENDPOINT.ONE_CLICK]: [
+        busy(),
+        busy(),
+        busy(),
+        jsonResponse(502, errorBody('bad_gateway')),
+      ],
+    });
+    const result = await withRetryTimers(
+      silentPurchase({ ...base, handle3DS: true })
+    );
+    expect(result.outcome).toBe('processing');
+  });
+
+  test('postOneClick without a key sends once and does not retry a 409 lock_busy', async () => {
+    const error = new APIError('busy', 409, {
+      response: errorBody('lock_busy'),
+      retryAfterMs: 1000,
+    });
+    error.errorCode = 'lock_busy';
+    const oneClickOnce = jest.fn().mockRejectedValue(error);
+    await expect(
+      postOneClick({ oneClickOnce } as never, {
+        pp_ident: 'pp',
+      } as never)
+    ).rejects.toBe(error);
+    expect(oneClickOnce).toHaveBeenCalledTimes(1);
   });
 
   test('a hung one_click is given up after 25 s and retried with the same key', async () => {
@@ -1486,6 +1596,13 @@ describe('one_click idempotency key and retry (FFB-758)', () => {
       }),
     ],
     ['429 one-click limit', jsonResponse(429, errorBody('rate_limit'))],
+    ['409 other code', jsonResponse(409, errorBody('something_else'))],
+    [
+      '409 three_ds_in_progress',
+      jsonResponse(409, errorBody('three_ds_in_progress'), {
+        'Retry-After': '5',
+      }),
+    ],
   ])('%s is not retried', async (_name, response) => {
     routeFetch({ [ENDPOINT.ONE_CLICK]: [response] });
     const result = await withRetryTimers(

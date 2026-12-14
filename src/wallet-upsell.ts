@@ -26,6 +26,7 @@ import {
   callHook,
   createIdempotencyKey,
   defaultBaseUrl,
+  isLockBusyRefusal,
   isRetryableOneClickError,
   mapOneClickResponse,
   mapResumeResponse,
@@ -718,7 +719,7 @@ class WalletUpsell {
         threeDSChallenged: false,
       };
     }
-    if (keyed && isRetryableOneClickError(error)) {
+    if (keyed && isRetryableOneClickError(error) && !isLockBusyRefusal(error)) {
       // The charge may have gone through: the caller must not start a new payment.
       return {
         outcome: 'processing',
