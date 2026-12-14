@@ -42,6 +42,10 @@ if (service === 's3' && command === 'cp') {
   process.exit(0);
 }
 if (service === 's3' && command === 'ls') {
+  if (process.env.FAKE_LS_FAILS) {
+    console.error('An error occurred (AccessDenied) when calling the ListObjectsV2 operation');
+    process.exit(1);
+  }
   const dir = toLocal(rest[0]);
   if (fs.existsSync(dir)) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -193,6 +197,24 @@ describe('CDN upload and switch', () => {
     expect(major['index.js']).toBe('index 0.17.1');
     expect(major['chunk-old.js']).toBe('chunk 0.17.1');
     expect(JSON.parse(major['meta.json']).version).toBe('0.17.1');
+  });
+
+  it('leaves the major as it was when the chunks of a legacy release cannot be listed', () => {
+    writeFiles(releaseDir('0.17.1'), {
+      'index.js': 'index 0.17.1',
+      'chunk-old.js': 'chunk 0.17.1',
+      'meta.json': JSON.stringify({ version: '0.17.1', gitSha: 'abc' }),
+    });
+    uploadRelease('0.19.0');
+    expect(switchTo('0.19.0').status).toBe(0);
+    const before = readTree(releaseDir('0'));
+    fs.writeFileSync(log, '');
+
+    const result = run('switch.sh', ['0.17.1'], { FAKE_LS_FAILS: '1' });
+
+    expect(result.status).not.toBe(0);
+    expect(writesTo('0')).toEqual([]);
+    expect(readTree(releaseDir('0'))).toEqual(before);
   });
 
   it('leaves the major as it was when a new release misses a file', () => {
