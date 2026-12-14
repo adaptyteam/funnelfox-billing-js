@@ -1,8 +1,14 @@
 SHORT_CACHE="public, max-age=60, s-maxage=60, must-revalidate"
 IMMUTABLE_CACHE="public, max-age=31536000, immutable"
+RELEASE_PATH_PATTERN='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
 
+# stdin closed: the calls run inside while-read loops over file lists.
 s3() {
-  aws "$@" --endpoint-url "$R2_ENDPOINT"
+  aws "$@" --endpoint-url "$R2_ENDPOINT" < /dev/null
+}
+
+is_release_path() {
+  [[ "$1" =~ $RELEASE_PATH_PATTERN ]] && [[ "/$1/" != */../* ]] && [ "$1" != meta.json ]
 }
 
 content_type() {

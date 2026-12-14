@@ -24,6 +24,9 @@ for (let i = 0; i < argv.length; i++) {
   }
 }
 const toLocal = uri => uri.startsWith('s3://') ? path.join(root, uri.slice('s3://'.length)) : uri;
+if (process.env.FAKE_AWS_READS_STDIN) {
+  fs.readFileSync(0);
+}
 const [service, command, ...rest] = positional;
 if (service === 's3api' && command === 'head-object') {
   process.exit(fs.existsSync(path.join(root, flags['--bucket'], flags['--key'])) ? 0 : 254);
@@ -173,25 +176,39 @@ describe('CDN upload and switch', () => {
     ]);
   });
 
-  it('switches the major to a new release, index.js and meta.json last and the only files overwritten in place', () => {
+  it('switches the major between releases rewriting only index.js and meta.json in place, last', () => {
     uploadRelease('0.19.0');
+    uploadRelease('0.19.1');
+    expect(switchTo('0.19.0').status).toBe(0);
 
-    const result = switchTo('0.19.0');
+    const result = switchTo('0.19.1');
 
     expect(result.status).toBe(0);
     const major = readTree(releaseDir('0'));
-    expect(major['index.js']).toBe('index 0.19.0');
+    expect(major['index.js']).toBe('index 0.19.1');
+    expect(major['chunk-card-0.19.1.js']).toBe('chunk 0.19.1');
     expect(major['primer-js-1.13.2/primer-loader.js']).toBe('loader 1.13.2');
     expect(major['primer-js-1.13.2/chunks/primer-1.13.2.js']).toBe(
       'primer chunk 1.13.2'
     );
-    expect(JSON.parse(major['meta.json']).version).toBe('0.19.0');
+    expect(JSON.parse(major['meta.json']).version).toBe('0.19.1');
     expect(writesTo('0').slice(-2)).toEqual(['index.js', 'meta.json']);
     expect(
       switchWrites('0')
         .filter(write => write.kind === 'mutable')
         .map(write => write.file)
     ).toEqual(['index.js', 'meta.json']);
+  });
+
+  it('switches every file even if the aws CLI reads stdin', () => {
+    uploadRelease('0.19.0');
+    fs.writeFileSync(log, '');
+
+    const result = run('switch.sh', ['0.19.0'], { FAKE_AWS_READS_STDIN: '1' });
+
+    expect(result.status).toBe(0);
+    expect(writesTo('0').slice(-2)).toEqual(['index.js', 'meta.json']);
+    expect(readTree(releaseDir('0'))['index.js']).toBe('index 0.19.0');
   });
 
   it('keeps the Primer Checkout of the previous release in place when the Primer version changes', () => {
@@ -226,6 +243,39 @@ describe('CDN upload and switch', () => {
     expect(major['index.js']).toBe('index 0.17.1');
     expect(major['chunk-old.js']).toBe('chunk 0.17.1');
     expect(JSON.parse(major['meta.json']).version).toBe('0.17.1');
+    expect(major['primer-js-1.13.2/primer-loader.js']).toBe('loader 1.13.2');
+  });
+
+  it('leaves the major as it was when a legacy release has no index.js', () => {
+    writeFiles(releaseDir('0.17.1'), {
+      'chunk-old.js': 'chunk 0.17.1',
+      'meta.json': JSON.stringify({ version: '0.17.1', gitSha: 'abc' }),
+    });
+    uploadRelease('0.19.0');
+    expect(switchTo('0.19.0').status).toBe(0);
+    const before = readTree(releaseDir('0'));
+
+    const result = switchTo('0.17.1');
+
+    expect(result.status).not.toBe(0);
+    expect(writesTo('0')).toEqual([]);
+    expect(readTree(releaseDir('0'))).toEqual(before);
+  });
+
+  it('refuses to upload a file the switch would not accept', () => {
+    const dist = path.join(work, 'dist-bad');
+    writeFiles(dist, {
+      'index.js': 'index',
+      'primer-js-1.13.2/chunks/a+b.js': 'chunk',
+    });
+
+    const result = run('upload.sh', ['0.19.2', '0.19.2', 'no-cache'], {
+      DIST: dist,
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toContain('primer-js-1.13.2/chunks/a+b.js');
+    expect(fs.existsSync(releaseDir('0.19.2'))).toBe(false);
   });
 
   it('leaves the major as it was when the chunks of a legacy release cannot be listed', () => {

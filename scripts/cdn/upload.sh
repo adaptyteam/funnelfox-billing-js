@@ -15,6 +15,12 @@ if ! grep -qx index.js <<< "$FILES"; then
   echo "${DIST}/index.js is missing"
   exit 1
 fi
+while read -r file; do
+  if ! is_release_path "$file"; then
+    echo "${DIST}/${file}: the switch only accepts file names of letters, digits, '.', '_' and '-'"
+    exit 1
+  fi
+done <<< "$FILES"
 
 jq -n \
   --arg version "$VERSION" \

@@ -20,10 +20,10 @@ if ! s3 s3 cp "s3://${R2_BUCKET}/${SRC}/meta.json" "${WORK}/meta.json" --only-sh
   exit 1
 fi
 
-if ! KIND=$(jq -r --arg version "$VERSION" '
+if ! KIND=$(jq -r --arg version "$VERSION" --arg pattern "$RELEASE_PATH_PATTERN" '
   if type != "object" or .version != $version then "wrong"
   elif has("files") | not then "legacy"
-  elif (.files | type) == "array" and all(.files[]; type == "string" and test("^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$") and (split("/") | index("..") | not) and . != "meta.json") then "listed"
+  elif (.files | type) == "array" and all(.files[]; type == "string" and test($pattern) and (split("/") | index("..") | not) and . != "meta.json") then "listed"
   else "wrong" end' "${WORK}/meta.json" 2>/dev/null); then
   KIND=wrong
 fi

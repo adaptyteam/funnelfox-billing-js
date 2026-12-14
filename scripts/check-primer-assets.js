@@ -72,6 +72,11 @@ for (const missing of umdBundles.filter(
 }
 resolvesFromPrimerDir('dist', 'primer-js');
 
+if (process.env.CDN_BASE_URL && !fs.existsSync(path.join(root, 'dist-cdn'))) {
+  problems.push(
+    'CDN_BASE_URL is set but dist-cdn is missing: run npm run build'
+  );
+}
 if (fs.existsSync(path.join(root, 'dist-cdn'))) {
   const cdnBundles = fs
     .readdirSync(path.join(root, 'dist-cdn'))
