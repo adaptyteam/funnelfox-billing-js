@@ -614,8 +614,13 @@ const checkout = await createCheckout({
 - `'PAYPAL'` - PayPal payment
 - `'GOOGLE_PAY'` - Google Pay payment
 - `'APPLE_PAY'` - Apple Pay payment
+- `'ADYEN_IDEAL'` - iDEAL (see [iDEAL](#ideal))
 
 By default, payment methods are shown in the order: Card, PayPal, Google Pay, Apple Pay. You can reorder them to match your business priorities or regional preferences.
+
+### iDEAL
+
+iDEAL is offered when the org's Primer checkout has `ADYEN_IDEAL` for the session (Adyen processor, EUR). The built-in checkout shows it on its own; with `paymentButtonSelectors` pass an `ideal` container, otherwise iDEAL stays hidden so an existing page does not change when Primer starts offering it. The button opens the bank's page in a popup (or redirects where popups are blocked); the payment arrives as `pending` and settles by webhook. Its text is `texts.payWithIdeal`. Only one-off payments: iDEAL does not renew a subscription.
 
 ### Local Currencies
 
@@ -750,6 +755,7 @@ const checkout = await createCheckout({
 | `secure`                                      | Secure, encrypted payment                                                       |
 | `paymentMethod`                               | Payment method (tiles, for screen readers)                                      |
 | `methodCard`                                  | Card (tiles)                                                                    |
+| `payWithIdeal`                                | Pay with iDEAL                                                                  |
 | `success`                                     | Payment completed successfully                                                  |
 | `cardNumber`, `cardNumberPlaceholder`         | Card number, 1234 1234 1234 1234                                                |
 | `expiry`, `expiryPlaceholder`, `expiryAria`   | Expiration date, MM/YY, Expiry date                                             |
