@@ -74,7 +74,10 @@ export const ORDER_STATUS_POLL_ATTEMPTS = 15;
 export const PENDING_ORDER_POLL_INTERVAL_MS = 10000;
 export const PENDING_ORDER_POLL_ATTEMPTS = 90;
 
-export const APPROVE_PAYMENT_TIMEOUT_MS = 60000;
+// Primer holds a payment attempt for 90 s and refuses a new one (409) until then. An approval our backend does not
+// answer is given up only after that, so the customer's next try goes through, and a late approval still pays.
+export const PRIMER_APPROVAL_WINDOW_MS = 90000;
+export const APPROVE_PAYMENT_TIMEOUT_MS = PRIMER_APPROVAL_WINDOW_MS + 5000;
 
 export const PRIMER_CHECKOUT_DIR = 'primer-js';
 

@@ -402,10 +402,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this._setState('processing');
       }
     };
+    const holdCardFormSize = (hold: boolean) => {
+      if (this.primerWrapper instanceof PrimerCheckoutWrapper) {
+        this.primerWrapper.holdCardFormSize(hold);
+      }
+    };
     const releaseLoader = () => {
       if (paymentInFlight) {
         paymentInFlight = false;
         this.onLoaderChangeWithRace(false);
+        holdCardFormSize(false);
       }
     };
     const finish = () => {
@@ -442,6 +448,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       },
       approve: async paymentAttemptId => {
         takeLoader();
+        // Measured now, while the form still shows: once the payment succeeds, Primer hides it, and the loader keeps
+        // its place until Billing confirms the order.
+        if (this.activePaymentMethodType === PaymentMethod.PAYMENT_CARD) {
+          holdCardFormSize(true);
+        }
         const [radarSessionId, airwallexDeviceId] = await Promise.all([
           this.cachedSessionResponse?.radarSessionId,
           this.cachedSessionResponse?.airwallexDeviceId,

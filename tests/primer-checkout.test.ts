@@ -28,6 +28,7 @@ jest.mock('../src/constants', () => {
     ORDER_STATUS_POLL_ATTEMPTS: 3,
     PENDING_ORDER_POLL_INTERVAL_MS: 1,
     PENDING_ORDER_POLL_ATTEMPTS: 5,
+    APPROVE_PAYMENT_TIMEOUT_MS: 20,
   };
 });
 
@@ -762,6 +763,51 @@ test('when our backend refuses the attempt, Primer is resumed and the refusal is
   expect(requests.map(r => r.endpoint)).not.toContain(
     '/v1/checkout/order_status'
   );
+});
+
+test('an approval our backend does not answer resumes Primer with a message for the customer', async () => {
+  (global.fetch as jest.Mock).mockImplementation(
+    async (url: string, options: RequestInit) => {
+      const endpoint = new URL(url).pathname.replace(/^\/org/, '');
+      if (endpoint === '/v1/checkout/approve_payment') {
+        return new Promise(() => {});
+      }
+      const json =
+        endpoint === '/v1/checkout/create_client_session'
+          ? {
+              status: 'success',
+              data: {
+                order_id: 'order-1',
+                primer_sdk: 'checkout',
+                client_token: `token-${++tokens}`,
+              },
+            }
+          : replies[endpoint]?.body || {};
+      requests.push({
+        endpoint,
+        body: JSON.parse((options.body as string) || '{}'),
+      });
+      return { ok: true, status: 200, json: async () => json } as Response;
+    }
+  );
+  const onPaymentFail = jest.fn();
+  await renderCard({ onPaymentFail });
+
+  const { continueFlow } = await pay();
+  expect(continueFlow).toHaveBeenCalledTimes(1);
+  dispatch('primer:payment-failure', { error: { code: 'PAYMENT_FAILED' } });
+  await until(() => onPaymentFail.mock.calls.length > 0);
+
+  expect(onPaymentFail.mock.calls[0][0].message).toBe(
+    'The payment could not be completed. Please try again.'
+  );
+});
+
+test('the checkout waits for an unanswered approval until Primer has closed the attempt', () => {
+  const { APPROVE_PAYMENT_TIMEOUT_MS, PRIMER_APPROVAL_WINDOW_MS } =
+    jest.requireActual('../src/constants');
+  expect(PRIMER_APPROVAL_WINDOW_MS).toBe(90000);
+  expect(APPROVE_PAYMENT_TIMEOUT_MS).toBeGreaterThan(PRIMER_APPROVAL_WINDOW_MS);
 });
 
 test('a closed wallet sheet is a cancel, and destroying the last method removes the checkout', async () => {

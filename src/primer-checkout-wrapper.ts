@@ -14,6 +14,7 @@ import { PRIMER_CHECKOUT_SOURCE } from './utils/primer-checkout-module';
 import {
   ensureTokens,
   renderPrimerCardForm,
+  type PrimerCardForm,
 } from './primer-checkout-card-form';
 import type {
   CheckoutOptions,
@@ -408,8 +409,14 @@ class PrimerCheckoutWrapper {
   private checkout: SharedCheckout | null = null;
   private availableMethods: PaymentMethod[] = [];
   private methodInterfaces: PaymentMethodInterface[] = [];
+  private cardForm?: PrimerCardForm;
 
   constructor(private readonly hooks: PrimerCheckoutHooks) {}
+
+  /** While a card payment is under way: after its success Primer hides the paid form until the order settles. */
+  holdCardFormSize(hold: boolean) {
+    this.cardForm?.holdSize(hold);
+  }
 
   async initializeHeadlessCheckout(
     clientToken: string,
@@ -479,11 +486,15 @@ class PrimerCheckoutWrapper {
         cardholderName => checkout.setCardholderName(cardholderName)
       );
       checkout.register(method, this.hooks, cardForm.ownFieldsValid);
+      this.cardForm = cardForm;
       methodInterface = {
         setDisabled: cardForm.setDisabled,
         submit: cardForm.submit,
         destroy: () => {
           cardForm.destroy();
+          if (this.cardForm === cardForm) {
+            this.cardForm = undefined;
+          }
           removeMethod();
         },
       };

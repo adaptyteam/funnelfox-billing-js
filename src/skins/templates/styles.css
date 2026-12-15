@@ -389,7 +389,9 @@
 
 /* Primer Checkout's secure card inputs, sized and coloured like the template's own fields (48 px: 20 px line +
    2 x 13 px inset + 2 x 1 px border). Their text colours come from the checkout element, see themePrimerCheckoutTokens. */
-.ff-tpl .ff-primer-card primer-card-form {
+.ff-tpl .ff-primer-card primer-card-form,
+.ff-tpl .ff-primer-card primer-input-card-expiry,
+.ff-tpl .ff-primer-card primer-input-cvv {
   --primer-typography-body-large-size: 16px;
   --primer-typography-body-large-line-height: 20px;
   --primer-space-medium: 13px;

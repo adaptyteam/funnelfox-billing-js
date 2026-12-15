@@ -24,6 +24,7 @@ jest.mock('../src/skins/default', () => ({
     container.innerHTML = `
       <div id="wallets"><div id="googlePayButton"></div><div id="paypalButton"></div><div id="applePayButton"></div></div>
       <div class="ff-card-form-container" id="cardForm">
+        <div class="loader-container"><div class="loader"></div></div>
         <label for="cardNumberInput">Card number</label><div id="cardNumberInput"></div>
         <div id="expiryInput"></div><div id="cvvInput"></div>
         <input id="cardHolderInput" />
@@ -134,6 +135,108 @@ test('createCheckout on a Primer Checkout session never loads the legacy SDK and
     document.querySelector('#paypalButton primer-payment-method[type="PAYPAL"]')
   ).not.toBeNull();
 
+  await checkout.destroy();
+});
+
+async function payByCard(outcome: 'success' | 'failure') {
+  configure({ orgId: 'org', baseUrl: 'https://billing.test' });
+  const creating = createCheckout({
+    priceId: 'price-1',
+    customer: {
+      externalId: `user-${Math.random()}`,
+      email: 'buyer@example.com',
+    },
+    container: '#checkout',
+  });
+  while (!document.querySelector('primer-checkout')) {
+    await flush();
+  }
+  dispatch('primer:ready', {
+    refreshSession: jest.fn(),
+    setCardholderName: jest.fn(),
+  });
+  dispatch('primer:methods-update', [{ type: 'PAYMENT_CARD' }]);
+  const checkout = await creating;
+
+  const formRoot = document.querySelector('#cardForm') as HTMLElement;
+  // Primer renders the provider's content only while no payment is done; the loader must not go with it.
+  expect(formRoot.querySelector(':scope > .loader-container')).not.toBeNull();
+  expect(
+    formRoot.querySelector('primer-card-form .loader-container')
+  ).toBeNull();
+
+  jest
+    .spyOn(formRoot, 'getBoundingClientRect')
+    .mockReturnValue({ height: 320 } as DOMRect);
+  const continuePaymentCreation = jest.fn();
+  dispatch('primer:payment-start', {
+    paymentMethodType: 'PAYMENT_CARD',
+    continuePaymentCreation,
+    abortPaymentCreation: jest.fn(),
+  });
+  while (!continuePaymentCreation.mock.calls.length) {
+    await flush();
+  }
+  expect(formRoot.style.minHeight).toBe('');
+  const continueFlow = jest.fn().mockResolvedValue(undefined);
+  dispatch('primer:payment-approval-required', {
+    paymentAttemptId: 'att-1',
+    continueFlow,
+  });
+  while (!continueFlow.mock.calls.length) {
+    await flush();
+  }
+  expect(formRoot.style.minHeight).toBe('320px');
+
+  if (outcome === 'success') {
+    dispatch('primer:payment-success', {
+      paymentMethodType: 'PAYMENT_CARD',
+      payment: { id: 'pay-1' },
+    });
+  } else {
+    dispatch('primer:payment-failure', {
+      paymentMethodType: 'PAYMENT_CARD',
+      error: { code: 'PAYMENT_FAILED' },
+    });
+  }
+  return { checkout, formRoot };
+}
+
+test('the card form keeps its size and its loader while Billing confirms a payment Primer already hid, then lets go', async () => {
+  const checkoutStatus: { value: string } = { value: 'processing' };
+  (global.fetch as jest.Mock).mockImplementation(async (url: string) => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      status: 'success',
+      data: {
+        client_token: 'token-cc',
+        order_id: 'order-cc',
+        primer_sdk: 'checkout',
+        ...(url.includes('order_status')
+          ? { checkout_status: checkoutStatus.value }
+          : {}),
+      },
+    }),
+  }));
+  const { checkout, formRoot } = await payByCard('success');
+  for (let i = 0; i < 20; i += 1) {
+    await flush();
+  }
+  expect(formRoot.style.minHeight).toBe('320px');
+
+  checkoutStatus.value = 'succeeded';
+  while (formRoot.style.minHeight) {
+    await flush();
+  }
+  await checkout.destroy();
+});
+
+test('the card form lets go of its size after a failed payment, so the form takes another card', async () => {
+  const { checkout, formRoot } = await payByCard('failure');
+  while (formRoot.style.minHeight) {
+    await flush();
+  }
   await checkout.destroy();
 });
 

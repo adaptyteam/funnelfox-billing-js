@@ -58,9 +58,29 @@ primer-portal-dialog {
   left: 0;
   z-index: 100000;
 }
-/* Primer sizes a wallet button as 20 px + 2 x --primer-space-medium: 54 px, as in the legacy skin. */
+/* Primer sizes a wallet button as 20 px + 2 x --primer-space-medium: 54 px with a 28 px radius, as in the legacy skin. The width
+   follows the container, also one that centres its content (the default skin's wallet blocks), as the legacy
+   buttons with buttonSizeMode fill did. */
 .ff-primer-wallet {
   --primer-space-medium: 17px;
+  --apple-pay-button-border-radius: 28px;
+  width: 100%;
+}
+/* The Apple Pay button takes its height from the token on the document element, not from its host, and Primer
+   declares the token on :root, so a more specific selector is needed. The 3DS dialog keeps Primer's default. */
+html:root {
+  --primer-space-medium: 17px;
+}
+primer-portal-dialog {
+  --primer-space-medium: 12px;
+}
+/* The expiry and CVV iframes are 20 px tall, but Primer aligns them to the top of a line-height tall slot, while the
+   number field centres its iframe. A 20 px line keeps their 36 px field and puts the text in the middle, 3 px
+   closer to the left border than in the number field. */
+.ff-primer-card primer-input-card-expiry,
+.ff-primer-card primer-input-cvv {
+  --primer-typography-body-large-line-height: 20px;
+  --primer-space-medium: 7px;
 }
 /* The legacy hosted-input container is 3 px taller than its field: the gap under its inline iframe. */
 .ff-primer-card primer-input-card-number,
@@ -96,7 +116,15 @@ export interface PrimerCardForm {
    */
   ownFieldsValid(): boolean | ConfigurationError;
   setDisabled(disabled: boolean): void;
+  /** Keeps the form's current height while a payment is under way, for the time Primer hides the paid form. */
+  holdSize(hold: boolean): void;
   destroy(): void;
+}
+
+function isLoader(node: ChildNode) {
+  return (
+    node instanceof HTMLElement && node.classList.contains('loader-container')
+  );
 }
 
 function cardFormNodes(
@@ -160,8 +188,10 @@ export function renderPrimerCardForm(
   );
   const cardNodes = cardFormNodes(elements);
   const formRoot = skinRoot || closestCommonAncestor(cardNodes, htmlNode);
+  // Primer stops rendering the provider's content once its payment succeeds, while Billing may still be confirming
+  // the order: the skin's loader stays outside, over the form root.
   const movedNodes = skinRoot
-    ? Array.from(formRoot.childNodes)
+    ? Array.from(formRoot.childNodes).filter(node => !isLoader(node))
     : cardFormRange(formRoot, cardNodes);
 
   const form = document.createElement('primer-card-form');
@@ -334,7 +364,13 @@ export function renderPrimerCardForm(
         }
       }
     },
+    holdSize: (hold: boolean) => {
+      formRoot.style.minHeight = hold
+        ? `${formRoot.getBoundingClientRect().height}px`
+        : '';
+    },
     destroy: () => {
+      formRoot.style.minHeight = '';
       elements.cardholderName?.removeEventListener('input', onCardholderInput);
       elements.emailAddress?.removeEventListener('input', onEmailInput);
       elements.countrySelector?.removeEventListener('change', onCountryChange);
