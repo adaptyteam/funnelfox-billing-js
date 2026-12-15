@@ -28,10 +28,13 @@ if ! KIND=$(jq -r --arg version "$VERSION" --arg pattern "$RELEASE_PATH_PATTERN"
   KIND=wrong
 fi
 
-if [ "$KIND" = wrong ]; then
-  echo "${SRC}/meta.json is not the meta.json of ${VERSION} with a valid file list, ${DST}/ is left as it was"
-  exit 1
-fi
+case "$KIND" in
+  listed | legacy) ;;
+  *)
+    echo "${SRC}/meta.json is not the meta.json of ${VERSION} with a valid file list, ${DST}/ is left as it was"
+    exit 1
+    ;;
+esac
 
 if [ "$KIND" = listed ]; then
   FILES=$(jq -r '.files[]' "${WORK}/meta.json")
