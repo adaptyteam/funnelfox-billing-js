@@ -297,6 +297,7 @@ describe('CDN upload and switch', () => {
   });
 
   it.each([
+    ['is empty', ''],
     ['is not JSON', '{"version": "0.19.1", "files": ['],
     [
       'belongs to another version',
