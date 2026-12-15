@@ -27,6 +27,13 @@ const STYLES = `
   height: 28px;
   flex-shrink: 0;
 }
+.ff-redirect-method-button img {
+  width: auto;
+  height: 24px;
+  max-width: 96px;
+  flex-shrink: 0;
+  object-fit: contain;
+}
 `;
 
 const IDEAL_LOGO =
@@ -64,4 +71,22 @@ export function renderRedirectMethodButton(
   button.appendChild(label);
   container.appendChild(button);
   return button;
+}
+
+export function replaceRedirectMethodLogo(
+  button: HTMLButtonElement,
+  logoUrl: string
+) {
+  const builtInLogo = button.querySelector('svg');
+  if (!builtInLogo) {
+    return;
+  }
+  const logo = document.createElement('img');
+  logo.src = logoUrl;
+  logo.alt = '';
+  logo.setAttribute('aria-hidden', 'true');
+  logo.addEventListener('error', () => logo.replaceWith(builtInLogo), {
+    once: true,
+  });
+  builtInLogo.replaceWith(logo);
 }

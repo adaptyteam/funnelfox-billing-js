@@ -32,7 +32,10 @@ import {
 } from './types';
 import { PaymentMethod } from './enums';
 import { generateId, getVisibleHostedInputError } from './utils/helpers';
-import { renderRedirectMethodButton } from './utils/redirect-method-button';
+import {
+  renderRedirectMethodButton,
+  replaceRedirectMethodLogo,
+} from './utils/redirect-method-button';
 import {
   isNativeOnlyApplePayButtonType,
   overlayNativeApplePayButton,
@@ -260,6 +263,15 @@ class PrimerWrapper implements PrimerWrapperInterface {
         throw new Error('Payment method manager is not available');
       }
       const button = renderRedirectMethodButton(htmlNode, method, text);
+      headless
+        .getAssetsManager()
+        .getPaymentMethodAsset(method)
+        .then(asset => {
+          if (asset?.iconUrl.colored) {
+            replaceRedirectMethodLogo(button, asset.iconUrl.colored);
+          }
+        })
+        .catch(() => {});
       const onClick = () => {
         if (button.disabled) {
           return;

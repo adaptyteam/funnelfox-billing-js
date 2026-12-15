@@ -5,17 +5,24 @@ import { ALLOWED_PAYMENT_METHODS } from '../src/constants';
 import type { PaymentButtonElements } from '../src/types';
 import { DEFAULT_TEXTS } from '../src/texts';
 
-function redirectHeadless(start = jest.fn().mockResolvedValue(undefined)) {
+function redirectHeadless(
+  start = jest.fn().mockResolvedValue(undefined),
+  getPaymentMethodAsset = jest.fn().mockResolvedValue(null)
+) {
   return {
     headless: {
       createPaymentMethodManager: jest.fn().mockResolvedValue({
         start,
         addEventListener: jest.fn(),
       }),
+      getAssetsManager: () => ({ getPaymentMethodAsset }),
     },
     start,
+    getPaymentMethodAsset,
   };
 }
+
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function host() {
   const node = document.createElement('div');
@@ -59,6 +66,58 @@ describe('iDEAL', () => {
     button!.click();
     expect(start).toHaveBeenCalledTimes(1);
   });
+
+  it('swaps in the iDEAL logo Primer serves for the method', async () => {
+    const wrapper = new PrimerWrapper();
+    const { headless, getPaymentMethodAsset } = redirectHeadless(
+      undefined,
+      jest.fn().mockResolvedValue({
+        backgroundColor: {},
+        iconUrl: {
+          colored: 'https://assets.example/ideal-colored.svg',
+          light: 'https://assets.example/ideal-light.svg',
+          dark: 'https://assets.example/ideal-dark.svg',
+        },
+      })
+    );
+    (wrapper as any).currentHeadless = Promise.resolve(headless);
+    const node = host();
+
+    await wrapper.initMethod(PaymentMethod.ADYEN_IDEAL, node, {
+      onMethodRender: noop,
+      onMethodRenderError: noop,
+    } as any);
+    await flush();
+
+    expect(getPaymentMethodAsset).toHaveBeenCalledWith(
+      PaymentMethod.ADYEN_IDEAL
+    );
+    const logo = node.querySelector<HTMLImageElement>('button img');
+    expect(logo?.src).toBe('https://assets.example/ideal-colored.svg');
+    expect(node.querySelector('button svg')).toBeNull();
+  });
+
+  it.each([
+    ['has no asset', jest.fn().mockResolvedValue(null)],
+    ['fails to load the asset', jest.fn().mockRejectedValue(new Error('x'))],
+  ])(
+    'keeps the built-in logo when Primer %s',
+    async (_case, getPaymentMethodAsset) => {
+      const wrapper = new PrimerWrapper();
+      const { headless } = redirectHeadless(undefined, getPaymentMethodAsset);
+      (wrapper as any).currentHeadless = Promise.resolve(headless);
+      const node = host();
+
+      await wrapper.initMethod(PaymentMethod.ADYEN_IDEAL, node, {
+        onMethodRender: noop,
+        onMethodRenderError: noop,
+      } as any);
+      await flush();
+
+      expect(node.querySelector('button svg')).not.toBeNull();
+      expect(node.querySelector('button img')).toBeNull();
+    }
+  );
 
   it('takes the button text from the checkout texts', async () => {
     const wrapper = new PrimerWrapper();
