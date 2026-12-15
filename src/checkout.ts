@@ -35,6 +35,7 @@ import {
   ORDER_STATUS_POLL_INTERVAL_MS,
   PENDING_ORDER_POLL_ATTEMPTS,
   PENDING_ORDER_POLL_INTERVAL_MS,
+  APPROVAL_UNANSWERED_MESSAGE,
 } from './constants';
 import { CheckoutError, ConfigurationError } from './errors';
 import {
@@ -42,6 +43,7 @@ import {
   type PaymentPendingInfo,
   type PaymentResult,
   type CheckoutState,
+  type CreatePaymentResponse,
   type BillingCardOptions,
   CardInputSelectors,
   CardInputElementsWithButton,
@@ -416,6 +418,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
     const finish = () => {
       this.isPaymentAttemptOpen = false;
+      attemptOrder = undefined;
       if (this.isDestroyed) {
         return;
       }
@@ -424,6 +427,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
     // Destroying this instance clears its order, while Primer still asks it to approve the payment it started.
     let attemptOrder: { orderId: string; clientToken: string } | undefined;
+    // The attempt whose approval our backend has not answered yet. Primer gives up on it after 90 s, before the
+    // request times out, and the customer may already be paying again when the answer comes.
+    let unansweredApproval: typeof attemptOrder;
     return {
       beforePayment: async method => {
         if (this.isOrderPending) {
@@ -447,6 +453,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         }
       },
       approve: async paymentAttemptId => {
+        const attempt = attemptOrder;
         takeLoader();
         // Measured now, while the form still shows: once the payment succeeds, Primer hides it, and the loader keeps
         // its place until Billing confirms the order.
@@ -457,16 +464,27 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           this.cachedSessionResponse?.radarSessionId,
           this.cachedSessionResponse?.airwallexDeviceId,
         ]);
-        const response = await this.apiClient.approvePayment({
-          orderId: attemptOrder?.orderId ?? (this.orderId as string),
-          paymentAttemptId,
-          clientToken:
-            attemptOrder?.clientToken ?? (this.clientToken as string),
-          email: this.getPaymentEmailAddress(),
-          countryCode: this.getPaymentCountryCode(),
-          postalCode: this.getPaymentPostalCode(),
-          clientMetadata: { radarSessionId, airwallexDeviceId },
-        });
+        unansweredApproval = attempt;
+        let response: CreatePaymentResponse;
+        try {
+          response = await this.apiClient.approvePayment({
+            orderId: attempt?.orderId ?? (this.orderId as string),
+            paymentAttemptId,
+            clientToken: attempt?.clientToken ?? (this.clientToken as string),
+            email: this.getPaymentEmailAddress(),
+            countryCode: this.getPaymentCountryCode(),
+            postalCode: this.getPaymentPostalCode(),
+            clientMetadata: { radarSessionId, airwallexDeviceId },
+          });
+        } finally {
+          if (unansweredApproval === attempt) {
+            unansweredApproval = undefined;
+          }
+        }
+        // An answer for an attempt Primer has already ended must not repoint the checkout to its order.
+        if (attempt !== attemptOrder) {
+          return;
+        }
         // A retry after a decline pays a new order.
         if (response.data?.order_id) {
           this.orderId = response.data.order_id;
@@ -495,6 +513,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           return;
         }
         let failure = approvalError;
+        if (!failure && attemptOrder && unansweredApproval === attemptOrder) {
+          failure = new Error(APPROVAL_UNANSWERED_MESSAGE);
+        }
         if (!failure) {
           try {
             this.apiClient.processPaymentResponse(await this.syncOrderStatus());

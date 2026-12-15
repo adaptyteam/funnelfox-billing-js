@@ -67,18 +67,22 @@ primer-portal-dialog {
   width: 100%;
 }
 /* The Apple Pay button takes its height from the token on the document element, not from its host, and Primer
-   declares the token on :root, so a more specific selector is needed. The 3DS dialog keeps Primer's default. */
+   declares the token on :root, so a more specific selector is needed. Everything else Primer renders outside
+   <primer-checkout> (the method providers, the 3DS dialog) keeps Primer's default, 12 px in the pinned version,
+   unless a rule above or below sets its own. */
 html:root {
   --primer-space-medium: 17px;
 }
+primer-provider,
 primer-portal-dialog {
   --primer-space-medium: 12px;
 }
 /* The expiry and CVV iframes are 20 px tall, but Primer aligns them to the top of a line-height tall slot, while the
    number field centres its iframe. A 20 px line keeps their 36 px field and puts the text in the middle, 3 px
-   closer to the left border than in the number field. */
-.ff-primer-card primer-input-card-expiry,
-.ff-primer-card primer-input-cvv {
+   closer to the left border than in the number field. Only in the SDK's card markup: a host's own markup keeps
+   the tokens it sets on its card form. */
+.ff-primer-card .card-form-row primer-input-card-expiry,
+.ff-primer-card .card-form-row primer-input-cvv {
   --primer-typography-body-large-line-height: 20px;
   --primer-space-medium: 7px;
 }
@@ -353,6 +357,7 @@ export function renderPrimerCardForm(
     button,
   ];
 
+  let heldMinHeight: string | undefined;
   return {
     submit,
     ownFieldsValid: () => getMissingFieldsError() ?? validateOwnFields(),
@@ -365,12 +370,20 @@ export function renderPrimerCardForm(
       }
     },
     holdSize: (hold: boolean) => {
-      formRoot.style.minHeight = hold
-        ? `${formRoot.getBoundingClientRect().height}px`
-        : '';
+      if (hold && heldMinHeight === undefined) {
+        heldMinHeight = formRoot.style.minHeight;
+        // The computed height is the box min-height applies to, whatever the box-sizing and transforms.
+        formRoot.style.minHeight = getComputedStyle(formRoot).height;
+      } else if (!hold && heldMinHeight !== undefined) {
+        formRoot.style.minHeight = heldMinHeight;
+        heldMinHeight = undefined;
+      }
     },
     destroy: () => {
-      formRoot.style.minHeight = '';
+      if (heldMinHeight !== undefined) {
+        formRoot.style.minHeight = heldMinHeight;
+        heldMinHeight = undefined;
+      }
       elements.cardholderName?.removeEventListener('input', onCardholderInput);
       elements.emailAddress?.removeEventListener('input', onEmailInput);
       elements.countrySelector?.removeEventListener('change', onCountryChange);

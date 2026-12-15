@@ -52,9 +52,9 @@ Under the hood, on a `checkout` session:
   settled. The legacy flow is unchanged and still reports a failure after 30 seconds.
 - **Approval.** Primer holds a payment attempt for 90 seconds and refuses a new one until then. The SDK waits for
   `/v1/checkout/approve_payment` for 95 seconds, so an approval that answers late still pays, and the customer's next
-  try after a timeout is not refused by Primer. Usually Primer fails the attempt itself at 90 seconds; if the SDK
-  gives up first, the customer sees "The payment could not be completed. Please try again." instead of a technical
-  message.
+  try is not refused by Primer. When the attempt ends unanswered (Primer gives up at 90 seconds, or the request
+  times out), the customer sees "The payment could not be completed. Please try again.", and an answer that comes
+  after that is ignored, so it cannot point the next attempt to its order.
 - **Card form while the order settles.** After a success Primer hides the paid form. The SDK keeps the form's size
   and its loader in place until Billing settles the order, so the customer does not see an empty block.
 - **Failures.** Primer Checkout gives the browser only a generic failure. The SDK reads the decline from

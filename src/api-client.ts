@@ -5,6 +5,7 @@
 import {
   API_ENDPOINTS,
   APPROVE_PAYMENT_TIMEOUT_MS,
+  APPROVAL_UNANSWERED_MESSAGE,
   DEFAULTS,
   SDK_VERSION,
 } from './constants';
@@ -299,7 +300,7 @@ class APIClient {
         body: JSON.stringify(payload),
       }),
       APPROVE_PAYMENT_TIMEOUT_MS,
-      'The payment could not be completed. Please try again.'
+      APPROVAL_UNANSWERED_MESSAGE
     )) as CreatePaymentResponse;
   }
 

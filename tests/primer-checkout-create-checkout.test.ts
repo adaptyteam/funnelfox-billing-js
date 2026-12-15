@@ -138,6 +138,13 @@ test('createCheckout on a Primer Checkout session never loads the legacy SDK and
   await checkout.destroy();
 });
 
+async function flushUntil(check: () => boolean) {
+  const deadline = Date.now() + 2000;
+  while (!check() && Date.now() < deadline) {
+    await flush();
+  }
+}
+
 async function payByCard(outcome: 'success' | 'failure') {
   configure({ orgId: 'org', baseUrl: 'https://billing.test' });
   const creating = createCheckout({
@@ -165,9 +172,15 @@ async function payByCard(outcome: 'success' | 'failure') {
     formRoot.querySelector('primer-card-form .loader-container')
   ).toBeNull();
 
+  formRoot.style.minHeight = '40px';
+  const realGetComputedStyle = window.getComputedStyle;
   jest
-    .spyOn(formRoot, 'getBoundingClientRect')
-    .mockReturnValue({ height: 320 } as DOMRect);
+    .spyOn(window, 'getComputedStyle')
+    .mockImplementation((element, pseudo) =>
+      element === formRoot
+        ? ({ height: '320px' } as CSSStyleDeclaration)
+        : realGetComputedStyle(element, pseudo)
+    );
   const continuePaymentCreation = jest.fn();
   dispatch('primer:payment-start', {
     paymentMethodType: 'PAYMENT_CARD',
@@ -177,7 +190,7 @@ async function payByCard(outcome: 'success' | 'failure') {
   while (!continuePaymentCreation.mock.calls.length) {
     await flush();
   }
-  expect(formRoot.style.minHeight).toBe('');
+  expect(formRoot.style.minHeight).toBe('40px');
   const continueFlow = jest.fn().mockResolvedValue(undefined);
   dispatch('primer:payment-approval-required', {
     paymentAttemptId: 'att-1',
@@ -202,7 +215,7 @@ async function payByCard(outcome: 'success' | 'failure') {
   return { checkout, formRoot };
 }
 
-test('the card form keeps its size and its loader while Billing confirms a payment Primer already hid, then lets go', async () => {
+test('the card form keeps its size and its loader while Billing confirms a payment Primer already hid, then gives back its own min-height', async () => {
   const checkoutStatus: { value: string } = { value: 'processing' };
   (global.fetch as jest.Mock).mockImplementation(async (url: string) => ({
     ok: true,
@@ -226,17 +239,15 @@ test('the card form keeps its size and its loader while Billing confirms a payme
   expect(formRoot.style.minHeight).toBe('320px');
 
   checkoutStatus.value = 'succeeded';
-  while (formRoot.style.minHeight) {
-    await flush();
-  }
+  await flushUntil(() => formRoot.style.minHeight !== '320px');
+  expect(formRoot.style.minHeight).toBe('40px');
   await checkout.destroy();
 });
 
 test('the card form lets go of its size after a failed payment, so the form takes another card', async () => {
   const { checkout, formRoot } = await payByCard('failure');
-  while (formRoot.style.minHeight) {
-    await flush();
-  }
+  await flushUntil(() => formRoot.style.minHeight !== '320px');
+  expect(formRoot.style.minHeight).toBe('40px');
   await checkout.destroy();
 });
 

@@ -78,6 +78,8 @@ export const PENDING_ORDER_POLL_ATTEMPTS = 90;
 // answer is given up only after that, so the customer's next try goes through, and a late approval still pays.
 export const PRIMER_APPROVAL_WINDOW_MS = 90000;
 export const APPROVE_PAYMENT_TIMEOUT_MS = PRIMER_APPROVAL_WINDOW_MS + 5000;
+export const APPROVAL_UNANSWERED_MESSAGE =
+  'The payment could not be completed. Please try again.';
 
 export const PRIMER_CHECKOUT_DIR = 'primer-js';
 
