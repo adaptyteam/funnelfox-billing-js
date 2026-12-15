@@ -55,6 +55,9 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Check Primer Checkout assets
+        run: npm run check:assets
+
       - name: Release version
         id: release
         run: |
