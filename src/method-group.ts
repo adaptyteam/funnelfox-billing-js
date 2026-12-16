@@ -212,6 +212,15 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     await this.runTaxRecalc();
   }
 
+  /** Another method started paying the group's order: a closed-page check of an iDEAL member no longer applies. */
+  endRedirectAttempts(starter: CheckoutInstance): void {
+    for (const member of this.members) {
+      if (member !== starter) {
+        member.endRedirectAttempt();
+      }
+    }
+  }
+
   release(checkout: CheckoutInstance): void {
     this.members.delete(checkout);
     if (!this.members.size) {

@@ -144,6 +144,8 @@ export interface CheckoutTexts {
   methodCard: string;
   payWithIdeal: string;
   success: string;
+  /** Shown when the buyer closed the bank's page (iDEAL) without paying. */
+  paymentNotCompleted: string;
   cardNumber: string;
   cardNumberPlaceholder: string;
   expiry: string;

@@ -37,9 +37,8 @@ import {
   PENDING_ORDER_POLL_INTERVAL_MS,
   REDIRECT_CLOSED_POLL_ATTEMPTS,
   REDIRECT_CLOSED_POLL_INTERVAL_MS,
-  REDIRECT_NOT_COMPLETED_MESSAGE,
 } from './constants';
-import { CheckoutError, ConfigurationError } from './errors';
+import { APIError, CheckoutError, ConfigurationError } from './errors';
 import {
   type CheckoutConfigWithCallbacks,
   type PaymentPendingInfo,
@@ -118,6 +117,7 @@ export interface CheckoutGroup {
   scheduleTaxRecalc(): void;
   flushTaxRecalc(): Promise<void>;
   release(checkout: CheckoutInstance): void;
+  endRedirectAttempts(starter: CheckoutInstance): void;
 }
 
 const PAYMENT_CALLBACK_EVENTS = {
@@ -137,6 +137,16 @@ type OrderSettlementHandlers = {
   finish: () => void;
   releaseLoader: () => void;
 };
+
+/** The order the closed-page check polls was cancelled: for the buyer that is a payment not completed. */
+function isCancelledOrder(error: unknown): boolean {
+  const response = (error as APIError | undefined)?.response as
+    | { data?: { checkout_status?: string } }
+    | undefined;
+  return (
+    error instanceof APIError && response?.data?.checkout_status === 'cancelled'
+  );
+}
 
 class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   id: string;
@@ -185,6 +195,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private activePaymentMethodType?: PaymentMethod;
   // The buyer was sent to a bank's page (iDEAL) and has not come back through it yet.
   private isAwaitingRedirect = false;
+  // Bumped whenever the redirect attempt ends another way (return through the bank's page, a new attempt, a
+  // failure, destroy): a closed-page check started before then must not report on it.
+  private redirectAttempt = 0;
+  // The order a closed-page check found paid: a return through the bank's page arriving later must not pay it again.
+  private redirectPaidOrderId?: string;
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
   private isApplePaySheetOpen = false;
@@ -598,35 +613,69 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
    * so Billing is asked briefly; an unpaid attempt ends as not completed and the buyer can pay again.
    */
   private async handleRedirectClosed() {
+    const attempt = this.redirectAttempt;
+    const isSuperseded = () =>
+      this.isDestroyed || attempt !== this.redirectAttempt;
     this.onLoaderChangeWithRace(true);
     this._setState('processing');
     try {
       const status = await this.waitForOrder(
         REDIRECT_CLOSED_POLL_ATTEMPTS,
-        REDIRECT_CLOSED_POLL_INTERVAL_MS
+        REDIRECT_CLOSED_POLL_INTERVAL_MS,
+        isSuperseded
       );
-      if (this.isDestroyed) {
+      if (isSuperseded()) {
         return;
       }
       if (status === 'succeeded') {
+        this.redirectPaidOrderId = this.orderId ?? undefined;
         this.completeOrder();
         return;
       }
-      this.emit(
-        EVENTS.PURCHASE_FAILURE,
-        toPaymentFailure(
-          new Error(REDIRECT_NOT_COMPLETED_MESSAGE),
-          this.orderId
-        )
-      );
+      this.emitPaymentNotCompleted();
     } catch (error: unknown) {
-      this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error, this.orderId));
+      if (isSuperseded()) {
+        return;
+      }
+      if (isCancelledOrder(error)) {
+        this.emitPaymentNotCompleted();
+      } else {
+        this.emit(
+          EVENTS.PURCHASE_FAILURE,
+          toPaymentFailure(error, this.orderId)
+        );
+      }
     } finally {
       this.onLoaderChangeWithRace(false);
-      if (!this.isDestroyed && this.state !== 'completed') {
+      // Also when superseded by a failure callback, which leaves the state alone; a resume that took over holds the
+      // loader and sets the state itself.
+      if (
+        !this.isDestroyed &&
+        this.counter === 0 &&
+        this.state === 'processing'
+      ) {
         this._setState('ready');
       }
     }
+  }
+
+  private emitPaymentNotCompleted() {
+    this.emit(
+      EVENTS.PURCHASE_FAILURE,
+      toPaymentFailure(
+        new Error(resolveTexts(this.checkoutConfig.texts).paymentNotCompleted),
+        this.orderId
+      )
+    );
+  }
+
+  /**
+   * The redirect attempt ended some other way: forget it and drop a closed-page check still running for it.
+   * @internal Also called by the method group when another of its methods starts paying the shared order.
+   */
+  endRedirectAttempt() {
+    this.isAwaitingRedirect = false;
+    this.redirectAttempt += 1;
   }
 
   private completeOrder() {
@@ -653,14 +702,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   /** Polls the order; a failed or cancelled order throws its decline. */
   private async waitForOrder(
     attempts: number,
-    intervalMs: number
+    intervalMs: number,
+    isSuperseded: () => boolean = () => false
   ): Promise<OrderSettlement> {
     const wasPending = this.isOrderPending;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       if (attempt > 1) {
         await new Promise(resolve => setTimeout(resolve, intervalMs));
       }
-      if (this.isDestroyed || (wasPending && !this.isOrderPending)) {
+      if (
+        this.isDestroyed ||
+        isSuperseded() ||
+        (wasPending && !this.isOrderPending)
+      ) {
         return 'processing';
       }
       let response;
@@ -1247,7 +1301,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     resumeTokenData,
     primerHandler
   ) => {
-    this.isAwaitingRedirect = false;
+    this.endRedirectAttempt();
+    if (this.redirectPaidOrderId && this.redirectPaidOrderId === this.orderId) {
+      primerHandler.handleSuccess();
+      return;
+    }
     if (!this.orderId) {
       primerHandler.handleFailure(
         'Order ID not found or checkout has been destroyed'
@@ -1345,6 +1403,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       onResumeSuccess: this.handleResumeSuccess,
       onResumeError: error => {
         this.isApplePaySheetOpen = false;
+        this.endRedirectAttempt();
         if (
           error.stack?.includes('PROCESSOR_3DS') &&
           error.code === 'RESUME_ERROR' &&
@@ -1357,10 +1416,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       },
       onCheckoutFail: error => {
         this.isApplePaySheetOpen = false;
+        this.endRedirectAttempt();
         this.emit(EVENTS.PURCHASE_FAILURE, error);
       },
       onTokenizeError: error => {
         this.isApplePaySheetOpen = false;
+        this.endRedirectAttempt();
         this.emit(EVENTS.PURCHASE_FAILURE, error);
       },
       onTokenizeStart: () => {
@@ -1373,6 +1434,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           }
           this.isApplePaySheetOpen = true;
         }
+        this.endRedirectAttempt();
+        this.group?.endRedirectAttempts(this);
         this.activePaymentMethodType = data.paymentMethodType as PaymentMethod;
         this.emit(EVENTS.ERROR, undefined);
         this.emit(
@@ -1516,6 +1579,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       } else {
         sessionService.invalidate(this.sessionParams());
       }
+      this.endRedirectAttempt();
       await this.primerWrapper.destroy();
       this._setState('destroyed');
       this.orderId = null;

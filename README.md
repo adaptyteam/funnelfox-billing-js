@@ -622,6 +622,8 @@ By default, payment methods are shown in the order: Card, PayPal, Google Pay, Ap
 
 iDEAL is offered when the org's Primer checkout has `ADYEN_IDEAL` for the session (Adyen processor, EUR). The built-in checkout shows it on its own; with `paymentButtonSelectors` pass an `ideal` container, otherwise iDEAL stays hidden so an existing page does not change when Primer starts offering it. The button opens the bank's page in a popup (or redirects where popups are blocked); the payment arrives as `pending` and settles by webhook. Its text is `texts.payWithIdeal`. Only one-off payments: iDEAL does not renew a subscription.
 
+On checkout-web v2, a buyer who closes the bank's popup without paying gets `purchase-failure` with `texts.paymentNotCompleted` after the SDK asks Billing about the order for about 8 s (a payment finished just before the close ends as `success`, a declined one with its decline), and can pay again with any method. The retry needs `redirect_payment_retry` on in Billing for the org; without it Billing answers 409 while the first payment is still waiting at the bank.
+
 ### Local Currencies
 
 A price point can carry local prices: fixed amounts in other currencies, set in the Billing dashboard (Price
@@ -757,6 +759,7 @@ const checkout = await createCheckout({
 | `methodCard`                                  | Card (tiles)                                                                    |
 | `payWithIdeal`                                | Pay with iDEAL                                                                  |
 | `success`                                     | Payment completed successfully                                                  |
+| `paymentNotCompleted`                         | The payment was not completed. Please try again. (bank's page closed, iDEAL)    |
 | `cardNumber`, `cardNumberPlaceholder`         | Card number, 1234 1234 1234 1234                                                |
 | `expiry`, `expiryPlaceholder`, `expiryAria`   | Expiration date, MM/YY, Expiry date                                             |
 | `cvv`, `cvvPlaceholder`, `cvvAria`            | Security code, 123, CVV                                                         |
