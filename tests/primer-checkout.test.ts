@@ -6,6 +6,7 @@ import { Billing, configure, createCheckout } from '../src';
 import { PaymentMethod } from '../src/enums';
 import PrimerCheckoutWrapper from '../src/primer-checkout-wrapper';
 import type { InitializedPaymentMethod, PaymentFailure } from '../src/types';
+import { loadStripe } from '@stripe/stripe-js/pure';
 
 jest.mock('../src/skins/card/template.html', () => ({
   __esModule: true,
@@ -39,6 +40,8 @@ jest.mock('../src/utils/primer-loader', () => ({
 jest.mock('../src/utils/primer-checkout-loader', () => ({
   loadPrimerCheckout: jest.fn().mockResolvedValue(undefined),
 }));
+
+jest.mock('@stripe/stripe-js/pure', () => ({ loadStripe: jest.fn() }));
 
 const mockSkin = {
   onSuccess: jest.fn(),
@@ -803,15 +806,13 @@ test('an approval our backend does not answer resumes Primer with a message for 
   );
 });
 
-function holdApprovals() {
+function holdApprovals(orderStatuses: Record<string, unknown> = {}) {
   const pending: Array<(order: string) => void> = [];
   (global.fetch as jest.Mock).mockImplementation(
     async (url: string, options: RequestInit) => {
       const endpoint = new URL(url).pathname.replace(/^\/org/, '');
-      requests.push({
-        endpoint,
-        body: JSON.parse((options.body as string) || '{}'),
-      });
+      const body = JSON.parse((options.body as string) || '{}');
+      requests.push({ endpoint, body });
       if (endpoint === '/v1/checkout/approve_payment') {
         return new Promise<Response>(resolve => {
           pending.push(order =>
@@ -834,7 +835,10 @@ function holdApprovals() {
                 client_token: `token-${++tokens}`,
               },
             }
-          : replies[endpoint]?.body || {};
+          : endpoint === '/v1/checkout/order_status' &&
+              orderStatuses[body.order_id]
+            ? orderStatuses[body.order_id]
+            : replies[endpoint]?.body || {};
       return { ok: true, status: 200, json: async () => json } as Response;
     }
   );
@@ -890,6 +894,97 @@ test('a late answer for an attempt Primer has ended does not repoint the next at
     r => r.endpoint === '/v1/checkout/approve_payment'
   );
   expect(approvalsSent[1].body.order_id).toBe('order-1');
+});
+
+test('a retry settles a payment Primer created against the order its approval answer names, not the declined one', async () => {
+  const approvals = holdApprovals({
+    'order-1': paymentData({
+      order_id: 'order-1',
+      checkout_status: 'failed',
+      failed_message_for_user: 'Your card was declined.',
+    }),
+    'order-2': paymentData({
+      order_id: 'order-2',
+      checkout_status: 'succeeded',
+    }),
+  });
+  const onPaymentSuccess = jest.fn();
+  const onPaymentFail = jest.fn();
+  await renderCard({ onPaymentSuccess, onPaymentFail });
+
+  await beginPayment();
+  const firstContinueFlow = jest.fn().mockResolvedValue(undefined);
+  dispatch('primer:payment-approval-required', {
+    paymentAttemptId: 'att-1',
+    continueFlow: firstContinueFlow,
+  });
+  await until(() => approvals.length === 1);
+  approvals[0]('order-1');
+  await until(() => firstContinueFlow.mock.calls.length > 0);
+  dispatch('primer:payment-failure', { error: { code: 'PAYMENT_FAILED' } });
+  await until(() => onPaymentFail.mock.calls.length > 0);
+
+  await beginPayment();
+  dispatch('primer:payment-approval-required', {
+    paymentAttemptId: 'att-2',
+    continueFlow: jest.fn().mockResolvedValue(undefined),
+  });
+  await until(() => approvals.length === 2);
+  const retryStart = requests.length;
+  dispatch('primer:payment-failure', {
+    error: { code: 'PAYMENT_FAILED' },
+    payment: { id: 'pay-2' },
+  });
+  await flush();
+  approvals[1]('order-2');
+  await until(() => onPaymentSuccess.mock.calls.length > 0);
+
+  expect(onPaymentFail).toHaveBeenCalledTimes(1);
+  expect(onPaymentSuccess.mock.calls).toEqual([
+    [{ orderId: 'order-2', status: 'succeeded' }],
+  ]);
+  const polledOrders = requests
+    .slice(retryStart)
+    .filter(r => r.endpoint === '/v1/checkout/order_status')
+    .map(r => r.body.order_id);
+  expect(polledOrders).toEqual(['order-2']);
+});
+
+test('an attempt that ends while the fraud signals load sends no approval', async () => {
+  let loadRadar: (stripe: unknown) => void = () => {};
+  (loadStripe as jest.Mock).mockReturnValue(
+    new Promise(resolve => {
+      loadRadar = resolve;
+    })
+  );
+  reply('/v1/checkout/create_client_session', {
+    status: 'success',
+    data: {
+      order_id: 'order-1',
+      primer_sdk: 'checkout',
+      stripe_public_key: 'pk_test',
+    },
+  });
+  const onPaymentFail = jest.fn();
+  await renderCard({ onPaymentFail });
+
+  await beginPayment();
+  const continueFlow = jest.fn().mockResolvedValue(undefined);
+  dispatch('primer:payment-approval-required', {
+    paymentAttemptId: 'att-1',
+    continueFlow,
+  });
+  await flush();
+  dispatch('primer:payment-failure', { error: { code: 'PAYMENT_FAILED' } });
+  await until(() => onPaymentFail.mock.calls.length > 0);
+  loadRadar({
+    createRadarSession: async () => ({ radarSession: { id: 'radar-1' } }),
+  });
+  await until(() => continueFlow.mock.calls.length > 0);
+
+  expect(requests.map(r => r.endpoint)).not.toContain(
+    '/v1/checkout/approve_payment'
+  );
 });
 
 test('the checkout waits for an unanswered approval until Primer has closed the attempt', () => {

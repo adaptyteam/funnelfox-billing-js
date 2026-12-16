@@ -426,10 +426,67 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this._setState('ready');
     };
     // Destroying this instance clears its order, while Primer still asks it to approve the payment it started.
-    let attemptOrder: { orderId: string; clientToken: string } | undefined;
+    let attemptOrder:
+      | { orderId: string; clientToken: string; approval?: Promise<void> }
+      | undefined;
     // The attempt whose approval our backend has not answered yet. Primer gives up on it after 90 s, before the
     // request times out, and the customer may already be paying again when the answer comes.
     let unansweredApproval: typeof attemptOrder;
+    const approveAttempt = async (
+      attempt: typeof attemptOrder,
+      paymentAttemptId: string
+    ) => {
+      takeLoader();
+      // Measured now, while the form still shows: once the payment succeeds, Primer hides it, and the loader keeps
+      // its place until Billing confirms the order.
+      if (this.activePaymentMethodType === PaymentMethod.PAYMENT_CARD) {
+        holdCardFormSize(true);
+      }
+      unansweredApproval = attempt;
+      let response: CreatePaymentResponse;
+      try {
+        const [radarSessionId, airwallexDeviceId] = await Promise.all([
+          this.cachedSessionResponse?.radarSessionId,
+          this.cachedSessionResponse?.airwallexDeviceId,
+        ]);
+        // Primer may end the attempt while the fraud signals load, and nobody would wait for this approval's payment.
+        if (attempt !== attemptOrder) {
+          throw new CheckoutError('The payment attempt has already ended');
+        }
+        response = await this.apiClient.approvePayment({
+          orderId: attempt?.orderId ?? (this.orderId as string),
+          paymentAttemptId,
+          clientToken: attempt?.clientToken ?? (this.clientToken as string),
+          email: this.getPaymentEmailAddress(),
+          countryCode: this.getPaymentCountryCode(),
+          postalCode: this.getPaymentPostalCode(),
+          clientMetadata: { radarSessionId, airwallexDeviceId },
+        });
+      } finally {
+        if (unansweredApproval === attempt) {
+          unansweredApproval = undefined;
+        }
+      }
+      // An answer for an attempt Primer has already ended must not repoint the checkout to its order.
+      if (attempt !== attemptOrder) {
+        return;
+      }
+      // A retry after a decline pays a new order.
+      if (response.data?.order_id) {
+        this.orderId = response.data.order_id;
+      }
+      this.apiClient.processPaymentResponse(response);
+    };
+    // Primer may report a payment before our backend answers its approval. On a retry that answer names the new
+    // order the payment belongs to, and polling before it would read the previous order's decline.
+    const awaitApproval = async (): Promise<unknown> => {
+      try {
+        await attemptOrder?.approval;
+        return undefined;
+      } catch (error) {
+        return error;
+      }
+    };
     return {
       beforePayment: async method => {
         if (this.isOrderPending) {
@@ -452,47 +509,18 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           await this.flushTaxRecalc();
         }
       },
-      approve: async paymentAttemptId => {
+      approve: paymentAttemptId => {
         const attempt = attemptOrder;
-        takeLoader();
-        // Measured now, while the form still shows: once the payment succeeds, Primer hides it, and the loader keeps
-        // its place until Billing confirms the order.
-        if (this.activePaymentMethodType === PaymentMethod.PAYMENT_CARD) {
-          holdCardFormSize(true);
+        const approval = approveAttempt(attempt, paymentAttemptId);
+        if (attempt) {
+          attempt.approval = approval;
         }
-        const [radarSessionId, airwallexDeviceId] = await Promise.all([
-          this.cachedSessionResponse?.radarSessionId,
-          this.cachedSessionResponse?.airwallexDeviceId,
-        ]);
-        unansweredApproval = attempt;
-        let response: CreatePaymentResponse;
-        try {
-          response = await this.apiClient.approvePayment({
-            orderId: attempt?.orderId ?? (this.orderId as string),
-            paymentAttemptId,
-            clientToken: attempt?.clientToken ?? (this.clientToken as string),
-            email: this.getPaymentEmailAddress(),
-            countryCode: this.getPaymentCountryCode(),
-            postalCode: this.getPaymentPostalCode(),
-            clientMetadata: { radarSessionId, airwallexDeviceId },
-          });
-        } finally {
-          if (unansweredApproval === attempt) {
-            unansweredApproval = undefined;
-          }
-        }
-        // An answer for an attempt Primer has already ended must not repoint the checkout to its order.
-        if (attempt !== attemptOrder) {
-          return;
-        }
-        // A retry after a decline pays a new order.
-        if (response.data?.order_id) {
-          this.orderId = response.data.order_id;
-        }
-        this.apiClient.processPaymentResponse(response);
+        return approval;
       },
       onSuccess: () => {
-        void this.settleOrder(finish, releaseLoader);
+        void awaitApproval().then(() =>
+          this.settleOrder(finish, releaseLoader)
+        );
       },
       onFailure: async (approvalError, paymentCreated) => {
         if (this.isDestroyed) {
@@ -508,11 +536,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         // Primer tells the browser only a generic failure. A payment it created is settled by Billing, which may
         // still report it as processing, so its outcome comes from our order, as after a success. Without a payment
         // nothing can settle, and our order only adds the decline reason when it has one.
-        if (!approvalError && paymentCreated) {
-          await this.settleOrder(finish, releaseLoader);
-          return;
-        }
         let failure = approvalError;
+        if (!failure && paymentCreated) {
+          failure = await awaitApproval();
+          if (!failure) {
+            await this.settleOrder(finish, releaseLoader);
+            return;
+          }
+        }
         if (!failure && attemptOrder && unansweredApproval === attemptOrder) {
           failure = new Error(APPROVAL_UNANSWERED_MESSAGE);
         }
