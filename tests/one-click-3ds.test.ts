@@ -5,6 +5,7 @@
  */
 
 import APIClient from '../src/api-client';
+import { mapResumeResponse } from '../src/api';
 
 jest.mock('../src/one-click-3ds', () => ({
   ...jest.requireActual('../src/one-click-3ds'),
@@ -518,7 +519,7 @@ describe('runOneClickThreeDS', () => {
         warn.mockRestore();
       });
 
-      test("another instance's open scene is not this run's challenge", async () => {
+      test("a scene already open before the run is another instance's challenge, not this run's", async () => {
         const otherScene = appendSceneRoot('false');
         installPrimer({ scenario: withOwnScene(challengeNeverEnds) });
         routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
@@ -531,14 +532,110 @@ describe('runOneClickThreeDS', () => {
             timeoutMs: 60000,
           })
         );
-        await jest.advanceTimersByTimeAsync(1000);
-        otherScene.setAttribute('aria-hidden', 'true');
-        otherScene.setAttribute('aria-hidden', 'false');
         await jest.advanceTimersByTimeAsync(10000);
+        expect(otherScene.getAttribute('aria-hidden')).toBe('false');
         expect(onChallengeShown).not.toHaveBeenCalled();
         scene.setAttribute('aria-hidden', 'false');
         await jest.advanceTimersByTimeAsync(0);
         expect(onChallengeShown).toHaveBeenCalledTimes(1);
+      });
+
+      // Primer opens the challenge with document.getElementById, so on a page that already has a
+      // Primer form (the paywall) the challenge opens in that form's scene, not in this run's own.
+      const appendPaywallRoot = () => {
+        const root = document.createElement('div');
+        root.innerHTML =
+          '<div id="primer-checkout-scene-3ds" aria-hidden="true" class="PrimerCheckout--hidden">' +
+          '<div id="primer-checkout-3ds-modal"></div>' +
+          '</div>';
+        document.body.appendChild(root);
+        return {
+          root,
+          scene: root.firstElementChild as HTMLElement,
+        };
+      };
+      const openWithBankWindow = (pageScene: HTMLElement) => {
+        pageScene.classList.remove('PrimerCheckout--hidden');
+        pageScene.classList.add('PrimerCheckout--enter');
+        pageScene.setAttribute('aria-hidden', 'false');
+        pageScene
+          .querySelector('[id="primer-checkout-3ds-modal"]')!
+          .appendChild(document.createElement('iframe'));
+      };
+
+      test("a challenge Primer opens in the paywall's scene is reported at once, and a failed resume is 3ds_failed", async () => {
+        const paywall = appendPaywallRoot();
+        installPrimer({
+          scenario: withOwnScene(resumeWith('resume_1', 3000)),
+        });
+        routeFetch({
+          [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)],
+          [ENDPOINT.RESUME]: [
+            jsonResponse(
+              200,
+              paymentBody({
+                checkout_status: 'failed',
+                decline_code: 'AUTHENTICATION_FAILED',
+              })
+            ),
+          ],
+        });
+        const onChallengeShown = jest.fn();
+        jest.useFakeTimers();
+        const promise = runOneClickThreeDS(
+          nativeParams({
+            revealDelayMs: 6000,
+            onChallengeShown,
+            timeoutMs: 60000,
+          })
+        );
+        await jest.advanceTimersByTimeAsync(1500);
+        expect(document.getElementById('primer-checkout-scene-3ds')).toBe(
+          paywall.scene
+        );
+        expect(onChallengeShown).not.toHaveBeenCalled();
+        openWithBankWindow(paywall.scene);
+        await jest.advanceTimersByTimeAsync(0);
+        expect(onChallengeShown).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(2000);
+        const run = await promise;
+        expect(onChallengeShown).toHaveBeenCalledTimes(1);
+        if (run.kind !== 'resumed') {
+          throw new Error(`expected a resumed run, got ${run.kind}`);
+        }
+        const challenged = onChallengeShown.mock.calls.length > 0;
+        const mapped = mapResumeResponse(run.response, 'order_1', challenged);
+        expect(mapped.result.outcome).toBe('3ds_failed');
+      });
+
+      test("a timeout hides the bank window open in the paywall's scene and keeps the paywall's root", async () => {
+        const paywall = appendPaywallRoot();
+        installPrimer({ scenario: withOwnScene(challengeNeverEnds) });
+        routeFetch({ [ENDPOINT.SESSION]: [jsonResponse(200, SESSION_BODY)] });
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        jest.useFakeTimers();
+        const promise = runOneClickThreeDS(
+          nativeParams({ revealDelayMs: 6000, timeoutMs: 3000 })
+        );
+        await jest.advanceTimersByTimeAsync(1500);
+        openWithBankWindow(paywall.scene);
+        await jest.advanceTimersByTimeAsync(3100);
+        await expect(promise).resolves.toEqual({ kind: 'abandoned' });
+        expect(paywall.root.isConnected).toBe(true);
+        expect(paywall.scene.getAttribute('aria-hidden')).toBe('true');
+        expect(paywall.scene.classList.contains('PrimerCheckout--hidden')).toBe(
+          true
+        );
+        expect(paywall.scene.classList.contains('PrimerCheckout--enter')).toBe(
+          false
+        );
+        expect(
+          paywall.scene.querySelector('[id="primer-checkout-3ds-modal"]')!
+            .childElementCount
+        ).toBe(0);
+        expect(warn).not.toHaveBeenCalledWith(
+          expect.stringContaining('no Primer 3DS window')
+        );
       });
 
       test("another instance's native scene does not turn a legacy run into a native one", async () => {
