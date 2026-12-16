@@ -35,6 +35,9 @@ import {
   ORDER_STATUS_POLL_INTERVAL_MS,
   PENDING_ORDER_POLL_ATTEMPTS,
   PENDING_ORDER_POLL_INTERVAL_MS,
+  REDIRECT_CLOSED_POLL_ATTEMPTS,
+  REDIRECT_CLOSED_POLL_INTERVAL_MS,
+  REDIRECT_NOT_COMPLETED_MESSAGE,
 } from './constants';
 import { CheckoutError, ConfigurationError } from './errors';
 import {
@@ -180,6 +183,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   ) => void;
   private onTextsChange?: (texts: CheckoutTexts) => void;
   private activePaymentMethodType?: PaymentMethod;
+  // The buyer was sent to a bank's page (iDEAL) and has not come back through it yet.
+  private isAwaitingRedirect = false;
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
   private isApplePaySheetOpen = false;
@@ -586,6 +591,42 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       });
     }
     return this.orderCheck;
+  }
+
+  /**
+   * The buyer closed the bank's page without coming back through it. They may have paid just before closing it,
+   * so Billing is asked briefly; an unpaid attempt ends as not completed and the buyer can pay again.
+   */
+  private async handleRedirectClosed() {
+    this.onLoaderChangeWithRace(true);
+    this._setState('processing');
+    try {
+      const status = await this.waitForOrder(
+        REDIRECT_CLOSED_POLL_ATTEMPTS,
+        REDIRECT_CLOSED_POLL_INTERVAL_MS
+      );
+      if (this.isDestroyed) {
+        return;
+      }
+      if (status === 'succeeded') {
+        this.completeOrder();
+        return;
+      }
+      this.emit(
+        EVENTS.PURCHASE_FAILURE,
+        toPaymentFailure(
+          new Error(REDIRECT_NOT_COMPLETED_MESSAGE),
+          this.orderId
+        )
+      );
+    } catch (error: unknown) {
+      this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error, this.orderId));
+    } finally {
+      this.onLoaderChangeWithRace(false);
+      if (!this.isDestroyed && this.state !== 'completed') {
+        this._setState('ready');
+      }
+    }
   }
 
   private completeOrder() {
@@ -1206,6 +1247,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     resumeTokenData,
     primerHandler
   ) => {
+    this.isAwaitingRedirect = false;
     if (!this.orderId) {
       primerHandler.handleFailure(
         'Order ID not found or checkout has been destroyed'
@@ -1262,6 +1304,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         break;
       case 'action_required':
         this._setState('action_required');
+        this.isAwaitingRedirect =
+          this.activePaymentMethodType === PaymentMethod.ADYEN_IDEAL;
         this.clientToken = result.clientToken;
         primerHandler.continueWithNewClientToken(result.clientToken);
         break;
@@ -1347,6 +1391,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
             this.isApplePaySheetOpen = false;
             if (!wasPaymentProcessedStarted) {
               this.emit(EVENTS.PURCHASE_CANCELLED);
+            } else if (this.isAwaitingRedirect) {
+              // Primer reports a closed bank page only by unselecting the method.
+              this.isAwaitingRedirect = false;
+              void this.handleRedirectClosed();
             }
             wasPaymentProcessedStarted = false;
             break;

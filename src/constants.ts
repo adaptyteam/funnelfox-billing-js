@@ -73,6 +73,12 @@ export const ORDER_STATUS_POLL_INTERVAL_MS = 2000;
 export const ORDER_STATUS_POLL_ATTEMPTS = 15;
 export const PENDING_ORDER_POLL_INTERVAL_MS = 10000;
 export const PENDING_ORDER_POLL_ATTEMPTS = 90;
+// After the buyer closes a bank's page (iDEAL): long enough for a payment finished just before the close to reach
+// Billing, short enough that the buyer is not kept waiting to try again.
+export const REDIRECT_CLOSED_POLL_ATTEMPTS = 3;
+export const REDIRECT_CLOSED_POLL_INTERVAL_MS = 2000;
+export const REDIRECT_NOT_COMPLETED_MESSAGE =
+  'The payment was not completed. Please try again.';
 
 export const APPROVE_PAYMENT_TIMEOUT_MS = 60000;
 
