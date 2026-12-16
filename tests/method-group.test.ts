@@ -432,4 +432,64 @@ describe('createMethodGroup', () => {
       callsTo('create_payment').map(call => bodyOf(call).order_id)
     ).toEqual([orderId, orderId]);
   });
+
+  test('another method paying the shared order ends a closed iDEAL page check', async () => {
+    jest.useFakeTimers();
+    try {
+      const orderId = respondByEndpoint();
+      const respond = fetchMock().getMockImplementation()!;
+      fetchMock().mockImplementation((url, init) => {
+        const path = String(url);
+        if (path.includes('create_payment')) {
+          return json({
+            status: 'success',
+            data: { order_id: orderId, action_required_token: 'redirect' },
+          });
+        }
+        if (path.includes('order_status')) {
+          return json({
+            status: 'success',
+            data: { order_id: orderId, checkout_status: 'processing' },
+          });
+        }
+        return respond(url, init);
+      });
+      const group = createMethodGroup({
+        orgId: 'org_123',
+        baseUrl: 'https://api.example.com',
+        priceId: 'price_b',
+        externalId: `user-${customerSeq}`,
+      });
+      const onPaymentFail = jest.fn();
+      (PrimerWrapper as unknown as jest.Mock).mockClear();
+      await group.initMethod(
+        PaymentMethod.ADYEN_IDEAL,
+        document.createElement('div'),
+        { onPaymentFail }
+      );
+      await group.initMethod(
+        PaymentMethod.GOOGLE_PAY,
+        document.createElement('div')
+      );
+      const ideal = primerOptionsFor(PaymentMethod.ADYEN_IDEAL);
+      ideal.onTokenizeShouldStart({
+        paymentMethodType: PaymentMethod.ADYEN_IDEAL,
+      });
+      ideal.onTokenizeStart();
+      await ideal.onTokenizeSuccess({ token: 'pm_ideal' }, primerHandler());
+      ideal.onPaymentMethodAction('PAYMENT_METHOD_UNSELECTED');
+      await jest.advanceTimersByTimeAsync(1000);
+
+      primerOptionsFor(PaymentMethod.GOOGLE_PAY).onTokenizeShouldStart({
+        paymentMethodType: PaymentMethod.GOOGLE_PAY,
+      });
+      const polls = callsTo('order_status').length;
+      await jest.advanceTimersByTimeAsync(15000);
+
+      expect(callsTo('order_status')).toHaveLength(polls);
+      expect(onPaymentFail).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
