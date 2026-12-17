@@ -69,6 +69,9 @@ export const API_ENDPOINTS = {
   ORDER_STATUS: '/v1/checkout/order_status',
 } as const;
 
+// The resume token is single-use, so resume_payment is never resent after a request that may have reached the PSP.
+// 30 s outlasts the backend's wait for the user's lock (~12.6 s) plus the PSP call.
+export const RESUME_PAYMENT_TIMEOUT_MS = 30000;
 export const ORDER_STATUS_POLL_INTERVAL_MS = 2000;
 export const ORDER_STATUS_POLL_ATTEMPTS = 15;
 export const PENDING_ORDER_POLL_INTERVAL_MS = 10000;

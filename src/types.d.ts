@@ -289,10 +289,11 @@ export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
   onInitialized?: () => void;
   onSuccess?: (result: PaymentResult) => void;
   /**
-   * The payment went through on Primer but Billing has not confirmed the order yet. It can still succeed or fail:
-   * `onSuccess` or `onPaymentFail` follows once it settles. Until then the checkout keeps its loader and takes no
-   * new payment. The SDK watches the order for 15 minutes; after that it stays pending until `checkOrderStatus`
-   * finds it settled.
+   * Billing has not confirmed the order in time: on Primer Checkout the payment went through on Primer, on the
+   * standard checkout the outcome of a 3DS challenge is not known yet (`resume_payment` timed out, failed or answered
+   * `processing`). It can still succeed or fail: `onSuccess` or `onPaymentFail` follows once it settles. Until then the
+   * checkout keeps its loader and takes no new payment. The SDK watches the order for 15 minutes; after that it stays
+   * pending and locked until `checkOrderStatus` finds it settled.
    */
   onPending?: (info: PaymentPendingInfo) => void;
   onError?: (error: Error) => void;

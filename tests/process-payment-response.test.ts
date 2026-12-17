@@ -52,7 +52,7 @@ describe('processPaymentResponse', () => {
 
 describe('purchase failure', () => {
   const buildCheckout = (
-    apiMethod: 'createPayment' | 'resumePayment',
+    apiMethod: 'createPayment' | 'resumePaymentOnce',
     response: Record<string, unknown>
   ): CheckoutInstance => {
     const checkout = new CheckoutInstance({
@@ -76,16 +76,13 @@ describe('purchase failure', () => {
   ) =>
     (
       checkout as unknown as {
-        handleTokenizeSuccess: (
-          d: unknown,
-          h: unknown
-        ) => Promise<void>;
+        handleTokenizeSuccess: (d: unknown, h: unknown) => Promise<void>;
         handleResumeSuccess: (d: unknown, h: unknown) => Promise<void>;
       }
     )[handler](handlerData, { handleFailure: jest.fn() });
 
   test('emits a plain Error with the decline code and source on resume', async () => {
-    const checkout = buildCheckout('resumePayment', {
+    const checkout = buildCheckout('resumePaymentOnce', {
       order_id: 'o1',
       checkout_status: 'failed',
       decline_code: 'INSUFFICIENT_FUNDS',
@@ -165,7 +162,7 @@ describe('purchase failure', () => {
   });
 
   test('a failed resume without an order id reports the resumed order', async () => {
-    const checkout = buildCheckout('resumePayment', {
+    const checkout = buildCheckout('resumePaymentOnce', {
       checkout_status: 'failed',
     });
     const onFail = jest.fn();
