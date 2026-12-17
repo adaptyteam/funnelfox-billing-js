@@ -773,6 +773,7 @@ export interface MountWalletUpsellOptions {
   externalId: string;
   /** As in `silentPurchase`. */
   displayCurrency?: string;
+  citCardNetworks?: string[];
   clientMetadata?: Record<string, unknown>;
   /** Default: the `configure()` value, else https://billing.funnelfox.com. */
   baseUrl?: string;
@@ -806,7 +807,10 @@ export type WalletUpsellMount =
       setDisabled(disabled: boolean): void;
       destroy(): void;
     }
-  /** The customer's saved method is not a Primer wallet: use `silentPurchase`. */
+  /**
+   * The customer's saved method is not a Primer wallet, or its card network is not in
+   * `citCardNetworks`: use `silentPurchase`.
+   */
   | { mounted: false; reason: 'not_wallet' }
   /** This device cannot show the customer's wallet. */
   | { mounted: false; reason: 'wallet_unavailable'; wallet: WalletKind }
