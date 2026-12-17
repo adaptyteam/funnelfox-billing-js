@@ -1423,7 +1423,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         wasPaymentProcessedStarted = true;
       },
       onTokenizeShouldStart: data => {
-        // Before a wallet sheet opens: the shopper must not authorize a second payment of a pending order.
+        // Before a wallet sheet opens: the shopper must not authorize a second payment of an order still settling.
         if (this.isPaymentBlocked()) {
           this.emit(
             EVENTS.PURCHASE_FAILURE,

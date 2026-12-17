@@ -216,7 +216,7 @@ describe('standard checkout resume_payment', () => {
     expect(t.events.states).toEqual(['processing', 'error', 'ready']);
   });
 
-  test('a decline read from the order ends in the same states as a direct decline', async () => {
+  test('a direct decline ends in processing, error, ready', async () => {
     const t = buildCheckout();
     t.resumePaymentOnce.mockResolvedValue(
       answer('failed', { failed_message_for_user: 'Insufficient funds.' })
