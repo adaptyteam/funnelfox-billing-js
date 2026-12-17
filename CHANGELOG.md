@@ -341,7 +341,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - One-click 3DS: a native challenge Primer opens in a 3DS scene left on the page by an earlier checkout (the paywall's) now counts as this run's challenge, so a failed challenge on an upsell ends as `3ds_failed` and the funnel opens its fallback form instead of getting `declined`. A timeout hides the bank window in that scene without removing the other checkout's root. (FFB-1117)
 
-## [Unreleased]
+## [0.19.2] - 2026-12-17
 
 - A payment method that fails to mount (e.g. Apple Pay on a domain it is not verified for) is left out of the built-in checkout and logged; the other methods stay usable. The checkout fails to load only when no method could be mounted. Before, one failed method replaced the whole checkout with the load error. (FFB-1279)
 - The built-in checkout mounts only the methods of `paymentMethodOrder` (all available ones when it names none of them), so a method left out of the order no longer gets a hidden button. (FFB-1279)
