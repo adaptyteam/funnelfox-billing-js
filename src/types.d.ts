@@ -283,6 +283,8 @@ export interface CheckoutRenderOptions {
    * text colours from there, not from the card form around them.
    */
   primerCheckoutTokens?: Record<string, string>;
+  /** Mount only these of the available methods (built-in skins); all available ones when none of them is offered. */
+  paymentMethodOrder?: PaymentMethod[];
 }
 
 export interface CheckoutConfigWithCallbacks extends CheckoutConfig {

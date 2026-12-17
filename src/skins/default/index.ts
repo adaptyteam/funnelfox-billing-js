@@ -253,6 +253,12 @@ class DefaultSkin implements Skin {
       methodContainer.classList.add('visible');
     }
   };
+  onMethodRenderError = (paymentMethod: PaymentMethod) => {
+    const methodKey = paymentMethod.replace('_', '-').toLowerCase();
+    this.containerEl
+      .querySelector(`.ff-payment-method-${methodKey}`)
+      ?.classList.remove('visible');
+  };
   onMethodsAvailable = (methods: PaymentMethod[]) => {
     this.availableMethods = methods;
     this.initAccordion();
