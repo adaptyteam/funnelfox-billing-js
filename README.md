@@ -963,7 +963,7 @@ Handled by the SDK:
 - When the backend reports the wallet session as no longer valid (nothing charged), the SDK prepares a new one and retries once with the same wallet payment, but only if the amount is unchanged. Otherwise, and when the wallet payment itself is rejected, the result is `error`.
 - If the session cannot be prepared again while the button is shown, `onResult` gets an `error` without a tap and the button is disabled.
 
-`citCardNetworks` (optional) is sent with the wallet session as `cit_card_networks`, only when set. Billing then prepares the session only for a wallet whose card network is in the list; for any other wallet the mount ends with `not_wallet`. Left out, every wallet gets the button.
+`citCardNetworks` (optional) is sent with the wallet session as `cit_card_networks`, only when set. Billing then prepares the session only for a wallet whose card network is in the list; for any other wallet the mount ends with `not_wallet`. Left out, every wallet gets the button. Here the list only decides which wallets get the button; it is not the `citCardNetworks` of `silentPurchase`, which on orgs with CIT by button asks for a CIT charge for those networks. Set the two lists independently: passing the wallet list to `silentPurchase` as well would make one-clicks on those networks CIT on such orgs.
 
 Style: `buttonType` `plain` | `buy` | `pay` | `continue` (a type the wallet does not have becomes `plain`; Apple Pay `continue` is drawn with Apple's `<apple-pay-button>`), `buttonColor` `black` | `white` | `white-outline` (Google Pay shows `white-outline` as `white`), `height` and `borderRadius` in px (default 54 and 28).
 
