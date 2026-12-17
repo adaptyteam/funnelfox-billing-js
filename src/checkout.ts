@@ -1045,10 +1045,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let checkoutOptions: CheckoutOptions;
     let cardInputStyle: CheckoutRenderOptions['cardInputStyle'];
     let primerCheckoutTokens: CheckoutRenderOptions['primerCheckoutTokens'];
+    let paymentMethodOrder: PaymentMethod[] | undefined;
 
     if (!customElements) {
       this.checkoutConfig.paymentMethodOrder =
         this.checkoutConfig.paymentMethodOrder || DEFAULT_PAYMENT_METHOD_ORDER;
+      paymentMethodOrder = this.checkoutConfig.paymentMethodOrder;
       const defaultSkinCheckoutOptions =
         await this.getDefaultSkinCheckoutOptions();
       if (
@@ -1107,6 +1109,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         cardInputStyle,
         primerCheckoutTokens,
         texts: resolveTexts(this.checkoutConfig.texts),
+        paymentMethodOrder,
       }
     );
   }

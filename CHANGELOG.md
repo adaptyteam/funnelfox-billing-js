@@ -314,12 +314,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.19.0] - 2026-12-17
 
-- Checkout templates: `createCheckout({ template: 'express' | 'wallet-first' | 'tiles', theme })` with theme tokens (accent colour, light/dark, radius, amount on the pay button). Classic stays as it is. (FFB-1101)
-- `texts` and `locale` options: every text of the built-in checkout and the card form can be replaced (English by default), and `locale` formats the amount on the pay button, names countries in the country list and is passed to Primer. `initMethod` and `createMethodGroup` take both for the card form. Both work on checkout-web v2 and on Primer Checkout sessions, where the hosted card inputs get the placeholders and aria labels. Without them nothing changes. (FFB-1101)
-- `createCheckout` takes the `initMethod` payment callbacks (`onPaymentStarted`, `onPaymentFail`, `onPaymentCancel`, `onLoaderChange`, `onMethodsAvailable`, `onRenderError`), and their events are in the `on()` types. (FFB-1101)
-- `CheckoutInstance.setDisabled(disabled)` blocks and unblocks every payment method of a `createCheckout` checkout. (FFB-1101)
-- `checkout.setTexts(texts)` replaces texts of a template checkout while it is shown, e.g. a pay button text with a price that changed; keys left out keep their value. (FFB-1101)
-- `renderCheckoutTemplatePreview` draws a template without a session or Primer, for builders; its wallet stand-ins show the text of the Apple Pay and Google Pay button type the checkout gets (`applePay`, `googlePay`). Tiles show the logo of each payment method. (FFB-1101)
+- Checkout templates: `createCheckout({ template: 'express' | 'wallet-first' | 'tiles', theme })` with theme tokens (accent colour, light/dark, radius, amount on the pay button). Classic stays as it is. (FFB-1279)
+- `texts` and `locale` options: every text of the built-in checkout and the card form can be replaced (English by default), and `locale` formats the amount on the pay button, names countries in the country list and is passed to Primer. `initMethod` and `createMethodGroup` take both for the card form. Both work on checkout-web v2 and on Primer Checkout sessions, where the hosted card inputs get the placeholders and aria labels. Without them nothing changes. (FFB-1279)
+- `createCheckout` takes the `initMethod` payment callbacks (`onPaymentStarted`, `onPaymentFail`, `onPaymentCancel`, `onLoaderChange`, `onMethodsAvailable`, `onRenderError`), and their events are in the `on()` types. (FFB-1279)
+- `CheckoutInstance.setDisabled(disabled)` blocks and unblocks every payment method of a `createCheckout` checkout. (FFB-1279)
+- `checkout.setTexts(texts)` replaces texts of a template checkout while it is shown, e.g. a pay button text with a price that changed; keys left out keep their value. (FFB-1279)
+- `renderCheckoutTemplatePreview` draws a template without a session or Primer, for builders; its wallet stand-ins show the text of the Apple Pay and Google Pay button type the checkout gets (`applePay`, `googlePay`). Tiles show the logo of each payment method. (FFB-1279)
 - Checkout runs on Primer Checkout (`@primer-io/primer-js`) when the client session says `primer_sdk: 'checkout'`; other sessions keep checkout-web v2. Same `createCheckout` / `Billing.initMethod` calls, callbacks and events. Details: [docs/primer-checkout.md](./docs/primer-checkout.md)
   - Primer Checkout (`@primer-io/primer-js` 1.13.2, a new pinned dependency) is imported only for a `checkout` session and always from the integrator's host: bundlers serve it as a lazy chunk, and the `<script>` build loads it from `dist/primer-js/` next to the SDK file, so the whole `dist/` folder has to be served; `@funnelfox/billing/cdn` loads it from `primer-js-1.13.2/` next to the SDK on the CDN. No third-party CDN and no CSP change. A failed load ends in `Failed to load Primer Checkout from <url>` (FFB-775)
   - One hidden `<primer-checkout>` per client session; payment methods render through `<primer-provider>` in their containers
@@ -340,3 +340,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.19.1] - 2026-12-17
 
 - One-click 3DS: a native challenge Primer opens in a 3DS scene left on the page by an earlier checkout (the paywall's) now counts as this run's challenge, so a failed challenge on an upsell ends as `3ds_failed` and the funnel opens its fallback form instead of getting `declined`. A timeout hides the bank window in that scene without removing the other checkout's root. (FFB-1117)
+
+## [Unreleased]
+
+- A payment method that fails to mount (e.g. Apple Pay on a domain it is not verified for) is left out of the built-in checkout and logged; the other methods stay usable. The checkout fails to load only when no method could be mounted. Before, one failed method replaced the whole checkout with the load error. (FFB-1279)
+- The built-in checkout mounts only the methods of `paymentMethodOrder` (all available ones when it names none of them), so a method left out of the order no longer gets a hidden button. (FFB-1279)
+- Checkout templates: the "Pay with card" button of `wallet-first` has the field background, so it stays readable in dark mode on a light page. (FFB-1279)

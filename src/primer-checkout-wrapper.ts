@@ -9,6 +9,7 @@ import { ALLOWED_PAYMENT_METHODS } from './constants';
 import { PaymentMethod } from './enums';
 import { PrimerError } from './errors';
 import { generateId } from './utils/helpers';
+import { methodsToRender, renderEachMethod } from './utils/render-methods';
 import { loadPrimerCheckout } from './utils/primer-checkout-loader';
 import { PRIMER_CHECKOUT_SOURCE } from './utils/primer-checkout-module';
 import {
@@ -541,14 +542,15 @@ class PrimerCheckoutWrapper {
         renderOptions.paymentButtonElements?.googlePay,
       [PaymentMethod.APPLE_PAY]: renderOptions.paymentButtonElements?.applePay,
     };
-    await Promise.all(
-      this.availableMethods.map(method => {
+    await renderEachMethod(
+      methodsToRender(this.availableMethods, renderOptions.paymentMethodOrder),
+      method => {
         const node =
           method === PaymentMethod.PAYMENT_CARD
             ? renderOptions.container
             : buttonNodes[method];
         return node ? this.initMethod(method, node, renderOptions) : undefined;
-      })
+      }
     );
     this.isInitialized = true;
   }
