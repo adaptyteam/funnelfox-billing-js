@@ -21,16 +21,20 @@ import {
 } from './utils/helpers';
 import { toPaymentFailure } from './utils/payment-failure';
 import { isUnknownOutcomeError } from './utils/unknown-outcome';
+import {
+  isRefusedBeforeProcessing,
+  sendWhileRefused,
+} from './utils/refused-retry';
 import APIClient from './api-client';
 import sessionService, {
   type SessionParams,
 } from './shared/services/session-service';
 import { enqueueForOrder } from './shared/services/order-queue';
 import {
-  clearOrderPending,
-  isOrderPending as isAnyOrderPending,
-  markOrderPending,
-} from './shared/services/pending-orders';
+  blockOrder,
+  isOrderBlocked,
+  unblockOrder,
+} from './shared/services/blocked-orders';
 import {
   APPLE_PAY_COLLECTING_EMAIL_OPTIONS,
   DEFAULT_BUTTONS_OPTIONS,
@@ -138,7 +142,7 @@ type PaymentCallback = keyof typeof PAYMENT_CALLBACK_EVENTS;
 type OrderSettlement = 'succeeded' | 'processing';
 type OrderOutcome = OrderSettlement | 'failed';
 type OrderSettlementHandlers = {
-  finish: () => void;
+  finish: (failure?: unknown) => void;
   releaseLoader: () => void;
 };
 
@@ -166,7 +170,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   primerWrapper: PrimerWrapper | PrimerCheckoutWrapper;
   isDestroyed: boolean;
   private isOrderPending = false;
-  private pendingOrderId?: string;
+  private blockedOrderId?: string;
   private pendingSettlement?: OrderSettlementHandlers;
   private orderCheck?: Promise<OrderOutcome>;
   apiClient: APIClient;
@@ -477,8 +481,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         if (this.isDestroyed) {
           return;
         }
-        // A payment refused while an order is pending must not unlock the checkout for another attempt.
-        if (this.isOrderPending) {
+        // A payment refused while an order settles must not unlock the checkout for another attempt.
+        if (this.isOrderPending || this.blockedOrderId) {
           if (approvalError) {
             this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(approvalError));
           }
@@ -525,10 +529,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
    * not an outcome: the order stays pending until `checkOrderStatus` finds it settled.
    */
   private async settleOrder(
-    finish: () => void,
+    finish: (failure?: unknown) => void,
     releaseLoader: () => void
   ): Promise<void> {
     const settlement = { finish, releaseLoader };
+    this.blockPayments();
     const status = await this.watchOrder(
       settlement,
       ORDER_STATUS_POLL_ATTEMPTS,
@@ -541,7 +546,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (status !== 'processing') {
       return;
     }
-    this.setOrderPending(true);
+    this.isOrderPending = true;
     this.pendingSettlement = settlement;
     this.emit(EVENTS.PURCHASE_PENDING, { orderId: this.orderId as string });
     await this.watchOrder(
@@ -596,25 +601,35 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     return this.orderCheck;
   }
 
-  private setOrderPending(pending: boolean) {
-    if (this.pendingOrderId) {
-      clearOrderPending(this.pendingOrderId);
-      this.pendingOrderId = undefined;
+  /** Holds back new payments of this order, from every method of its group, until its payment settles. */
+  private blockPayments() {
+    this.unblockPayments();
+    // A destroyed instance still hears the outcome of a payment it started, but nothing clears its block any more.
+    if (this.orderId && !this.isDestroyed) {
+      this.blockedOrderId = this.orderId;
+      blockOrder(this.orderId);
     }
-    this.isOrderPending = pending;
-    if (pending && this.orderId) {
-      this.pendingOrderId = this.orderId;
-      markOrderPending(this.orderId);
+  }
+
+  private unblockPayments() {
+    if (this.blockedOrderId) {
+      unblockOrder(this.blockedOrderId);
+      this.blockedOrderId = undefined;
     }
+  }
+
+  private endSettlement() {
+    this.isOrderPending = false;
+    this.unblockPayments();
   }
 
   /** A payment of this checkout's order, by this instance or another method of its group, still settles. */
   private isPaymentBlocked(): boolean {
-    return this.isOrderPending || isAnyOrderPending(this.orderId);
+    return this.isOrderPending || isOrderBlocked(this.orderId);
   }
 
   private completeOrder() {
-    this.setOrderPending(false);
+    this.endSettlement();
     this.isPaymentAttemptOpen = false;
     this.pendingSettlement = undefined;
     this._setState('completed');
@@ -624,14 +639,17 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     });
   }
 
-  private reportOrderFailure(error: unknown, finish: () => void) {
-    this.setOrderPending(false);
+  private reportOrderFailure(
+    error: unknown,
+    finish: (failure?: unknown) => void
+  ) {
+    this.endSettlement();
     this.pendingSettlement = undefined;
     if (this.isDestroyed) {
       return;
     }
     this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
-    finish();
+    finish(error);
   }
 
   /** Polls the order; a failed or cancelled order throws its decline. */
@@ -1243,23 +1261,27 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       return;
     }
     let settling = false;
+    this.blockPayments();
     try {
       this.onLoaderChangeWithRace(true);
       this._setState('processing');
+      const resume = {
+        orderId: this.orderId as string,
+        resumeToken: resumeTokenData.resumeToken,
+      };
       let result: PaymentProcessResult | undefined;
       try {
-        const resumeResponse = await this.apiClient.resumePaymentOnce(
-          {
-            orderId: this.orderId as string,
-            resumeToken: resumeTokenData.resumeToken,
-          },
-          RESUME_PAYMENT_TIMEOUT_MS
+        const resumeResponse = await sendWhileRefused(() =>
+          this.apiClient.resumePaymentOnce(resume, RESUME_PAYMENT_TIMEOUT_MS)
         );
         result = this.apiClient.processPaymentResponse(resumeResponse);
       } catch (error) {
-        // The resume token is single-use and the first request may still be running at the backend: an unknown
-        // outcome is read from the order, never sent again.
-        if (!isUnknownOutcomeError(error)) {
+        // The resume token is single-use: an answer that may have spent it is never sent again, only read from the
+        // order. A refusal of every attempt is read from the order too, since the payment still waits at Primer.
+        if (
+          !isUnknownOutcomeError(error) &&
+          !isRefusedBeforeProcessing(error)
+        ) {
           throw error;
         }
       }
@@ -1280,6 +1302,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       );
     } finally {
       if (!settling) {
+        this.unblockPayments();
         this.endResume();
       }
     }
@@ -1298,8 +1321,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
    */
   private async settleResumedOrder(primerHandler: OnResumeSuccessHandler) {
     await this.settleOrder(
-      () => {
-        primerHandler.handleFailure('Payment processing failed');
+      failure => {
+        this._setState('error');
+        primerHandler.handleFailure(
+          (failure as Error)?.message || 'Payment processing failed'
+        );
         this.endResume();
       },
       () => {
@@ -1556,7 +1582,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
       await this.primerWrapper.destroy();
       this._setState('destroyed');
-      this.setOrderPending(false);
+      this.endSettlement();
       this.orderId = null;
       this.clientToken = null;
       this.isDestroyed = true;

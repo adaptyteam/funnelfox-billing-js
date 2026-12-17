@@ -99,11 +99,10 @@ class APIClient {
   }
 
   /**
-   * Sends the request exactly once: no retry and, without `timeoutMs`, no client timeout
-   * (FFB-704, decision 9).
-   * Same URL, headers and error classes as `request()`. Used only by `silentPurchase`'s
-   * `handle3DS` mode for `one_click` and `resume_payment`, which must not be POSTed twice;
-   * `one_click` is re-sent by the caller only with the same idempotency key.
+   * Sends the request exactly once: no retry and, without `timeoutMs`, no client timeout.
+   * Same URL, headers and error classes as `request()`. For requests that must not be POSTed
+   * twice blindly: `one_click` (re-sent by the caller only with the same idempotency key) and
+   * `resume_payment` (re-sent only after an answer refusing it before any work).
    */
   async requestOnce(
     endpoint: string,
