@@ -241,6 +241,10 @@
   width: 24px;
   height: 24px;
 }
+.ff-tpl [data-ff-id='cardNumberInput'] {
+  --ff-card-brands-field-height: 48px;
+  --ff-card-brands-inset: 14px;
+}
 
 /* ---------- Pay button ---------- */
 .ff-tpl .ff-tpl-submit {

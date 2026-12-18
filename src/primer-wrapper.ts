@@ -3,6 +3,7 @@
  */
 
 import { DEFAULT_TEXTS } from './texts';
+import { mountCardBrandIcons, type CardBrandIcons } from './card-brand-icons';
 import type {
   Primer,
   HeadlessUniversalCheckoutOptions,
@@ -257,6 +258,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
             isPostalCodeRequired: options.isPostalCodeRequired,
             cardInputStyle: options.cardInputStyle,
             texts: options.texts,
+            cardBrandIcons: options.cardBrandIcons,
           }
         );
         this.paymentMethodsInterfaces.push(cardInterface);
@@ -290,15 +292,26 @@ class PrimerWrapper implements PrimerWrapperInterface {
       onMethodRender,
       cardInputStyle,
       texts = DEFAULT_TEXTS,
+      cardBrandIcons,
     }: CheckoutRenderOptions
   ): Promise<PaymentMethodInterface> {
+    let brandIcons: CardBrandIcons | undefined;
     try {
       if (!this.currentHeadless) {
         throw new PrimerError('Headless checkout not found');
       }
       const headless = await this.currentHeadless;
-      const pmManager =
-        await headless.createPaymentMethodManager('PAYMENT_CARD');
+      const pmManager = await headless.createPaymentMethodManager(
+        'PAYMENT_CARD',
+        {
+          onCardNetworksChange: event => {
+            brandIcons?.setNetwork(
+              event.detectedCardNetworks?.preferred?.network ??
+                event.detectedCardNetworks?.items?.[0]?.network
+            );
+          },
+        }
+      );
       if (!pmManager) {
         throw new Error('Payment method manager is not available');
       }
@@ -444,7 +457,11 @@ class PrimerWrapper implements PrimerWrapperInterface {
           style: cardInputStyle || inputStyle,
         }),
       ]);
+      if (cardBrandIcons) {
+        brandIcons = mountCardBrandIcons(elements.cardNumber);
+      }
       const onDestroy = () => {
+        brandIcons?.destroy();
         pmManager.removeHostedInputs();
         elements.cardholderName?.removeEventListener(
           'input',
@@ -493,6 +510,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
         },
       };
     } catch (error: unknown) {
+      brandIcons?.destroy();
       onMethodRenderError(PaymentMethod.PAYMENT_CARD);
       throw new PrimerError(
         'Failed to initialize Primer checkout method PAYMENT_CARD',
@@ -543,6 +561,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
       cardInputStyle,
       texts,
       paymentMethodOrder,
+      cardBrandIcons,
     } = checkoutRenderOptions;
     await this.initializeHeadlessCheckout(clientToken, checkoutOptions);
     onMethodsAvailable?.(this.availableMethods);
@@ -562,6 +581,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
             isPostalCodeRequired,
             cardInputStyle,
             texts,
+            cardBrandIcons,
           });
         } else {
           const buttonElementsMap = {

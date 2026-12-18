@@ -131,6 +131,7 @@ async function renderMethod(
     onPaymentStarted?: () => void;
     card?: { cardholderName?: { required: boolean } };
     externalId?: string;
+    cardBrandIcons?: boolean;
   } = {},
   method: PaymentMethod = PaymentMethod.PAYMENT_CARD,
   primerMethods = [{ type: 'PAYMENT_CARD' }, { type: 'GOOGLE_PAY' }]
@@ -1316,4 +1317,62 @@ test('theme tokens from the skin are on the checkout element before the card inp
     )
   ).toBe('#f1f2f5');
   await wrapper.destroy();
+});
+
+test('card brand icons follow the network Primer Checkout detects and leave a detected brand to Primer', async () => {
+  reply('/v1/checkout/create_client_session', {
+    status: 'success',
+    data: {
+      order_id: 'order-1',
+      primer_sdk: 'checkout',
+      show_card_brand_icons: true,
+    },
+  });
+  const { node, method } = await renderCard();
+  const field = node.querySelector('#cardNumberInput') as HTMLElement;
+  const brands = () =>
+    [...field.querySelectorAll('.ff-card-brands:not([hidden]) svg')].map(icon =>
+      icon.getAttribute('aria-label')
+    );
+
+  expect(field.querySelector('primer-input-card-number')).not.toBeNull();
+  expect(brands()).toEqual([
+    'Visa',
+    'Mastercard',
+    'American Express',
+    'Discover',
+  ]);
+  expect(field.getAttribute('data-ff-card-brands')).toBe('row');
+
+  dispatch('primer:card-network-change', {
+    detectedCardNetwork: { network: 'VISA', displayName: 'Visa' },
+    selectableCardNetworks: [],
+    isLoading: false,
+  });
+  expect(brands()).toEqual([]);
+  expect(field.getAttribute('data-ff-card-brands')).toBe('none');
+
+  dispatch('primer:card-network-change', {
+    detectedCardNetwork: null,
+    selectableCardNetworks: [],
+    isLoading: false,
+  });
+  expect(brands()).toHaveLength(4);
+
+  await method.destroy?.();
+  rendered.splice(rendered.indexOf(method), 1);
+  expect(field.querySelector('.ff-card-brands')).toBeNull();
+});
+
+test('cardBrandIcons: false keeps the icons off even when the session turns them on', async () => {
+  reply('/v1/checkout/create_client_session', {
+    status: 'success',
+    data: {
+      order_id: 'order-1',
+      primer_sdk: 'checkout',
+      show_card_brand_icons: true,
+    },
+  });
+  const { node } = await renderCard({ cardBrandIcons: false });
+  expect(node.querySelector('.ff-card-brands')).toBeNull();
 });
