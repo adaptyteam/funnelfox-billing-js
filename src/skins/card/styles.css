@@ -100,3 +100,9 @@
     width: 26px;
     height: 26px;
   }
+
+  #cardNumberInput,
+  [data-ff-id='cardNumberInput'] {
+    --ff-card-brands-field-height: 36px;
+    --ff-card-brands-inset: 10px;
+  }

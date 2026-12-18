@@ -194,6 +194,11 @@ export interface CheckoutConfig
   texts?: Partial<CheckoutTexts>;
   /** BCP 47 language (e.g. 'de', 'pt-BR') for amounts, country names and Primer's own texts. */
   locale?: string;
+  /**
+   * Card brand icons inside the card number field: the accepted brands while it is empty, the detected brand once
+   * the buyer types. Overrides the session's `show_card_brand_icons`; off when neither is set.
+   */
+  cardBrandIcons?: boolean;
   // When true, recalculates tax live as the buyer edits the country/postal code in the card form,
   // updating the provider client session amount and reporting the new total via onTaxChange.
   enableTax?: boolean;
@@ -285,6 +290,8 @@ export interface CheckoutRenderOptions {
   primerCheckoutTokens?: Record<string, string>;
   /** Mount only these of the available methods (built-in skins); all available ones when none of them is offered. */
   paymentMethodOrder?: PaymentMethod[];
+  /** Resolved `cardBrandIcons`: lay brand icons over the card number field. */
+  cardBrandIcons?: boolean;
 }
 
 export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
@@ -615,6 +622,8 @@ export interface InitMethodOptions
   texts?: Partial<CheckoutTexts>;
   /** See `locale` in `CheckoutConfig`. */
   locale?: string;
+  /** See `cardBrandIcons` in `CheckoutConfig`. */
+  cardBrandIcons?: boolean;
 }
 
 export type DeclineCodeSource = ('primer' | 'stripe' | 'adyen') | (string & {});
@@ -1021,6 +1030,7 @@ export interface CreateClientSessionResponse {
     show_cardholder_name_field?: boolean; //true
     show_country_selector_field?: boolean;
     show_postal_code_field?: boolean;
+    show_card_brand_icons?: boolean;
     detected_country_code?: string; //US
     valid_countries?: CountryOption[];
     country_field_overrides?: Record<string, CountryFieldOverride>;

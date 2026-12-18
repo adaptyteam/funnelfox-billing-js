@@ -16,6 +16,7 @@ import {
   ensureTokens,
   renderPrimerCardForm,
 } from './primer-checkout-card-form';
+import { mountCardBrandIcons } from './card-brand-icons';
 import type {
   CheckoutOptions,
   CheckoutRenderOptions,
@@ -47,6 +48,11 @@ interface PaymentStartDetail {
   paymentMethodType: string;
   abortPaymentCreation(): void;
   continuePaymentCreation(data?: { idempotencyKey?: string }): void;
+}
+
+interface CardNetworkChangeDetail {
+  detectedCardNetwork?: { network?: string } | null;
+  isLoading?: boolean;
 }
 
 interface PaymentFailureDetail {
@@ -186,6 +192,22 @@ class SharedCheckout {
 
   get isPaying() {
     return !!this.attempt;
+  }
+
+  /** The network Primer detected in the card number, null once it is unknown again. Returns the unsubscribe. */
+  onCardNetworkChange(listener: (network: string | null) => void): () => void {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<CardNetworkChangeDetail | null>)
+        .detail;
+      // While its BIN lookup runs, Primer reports no network for a number that is already typed.
+      if (detail?.isLoading) {
+        return;
+      }
+      listener(detail?.detectedCardNetwork?.network ?? null);
+    };
+    this.listen('primer:card-network-change', handler);
+    return () =>
+      this.element.removeEventListener('primer:card-network-change', handler);
   }
 
   remove() {
@@ -480,10 +502,22 @@ class PrimerCheckoutWrapper {
         cardholderName => checkout.setCardholderName(cardholderName)
       );
       checkout.register(method, this.hooks, cardForm.ownFieldsValid);
+      const brandIcons = options.cardBrandIcons
+        ? mountCardBrandIcons(options.cardElements.cardNumber, {
+            nativeDetectedIcon: true,
+          })
+        : undefined;
+      const stopNetworkUpdates = brandIcons
+        ? checkout.onCardNetworkChange(network =>
+            brandIcons.setNetwork(network)
+          )
+        : undefined;
       methodInterface = {
         setDisabled: cardForm.setDisabled,
         submit: cardForm.submit,
         destroy: () => {
+          stopNetworkUpdates?.();
+          brandIcons?.destroy();
           cardForm.destroy();
           removeMethod();
         },

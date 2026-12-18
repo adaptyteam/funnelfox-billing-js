@@ -76,6 +76,7 @@ import { renderError } from './assets/error/error';
 import { loadAirwallexDeviceFingerprint } from './utils/airwallex-loader';
 import { startUnhandledErrorTelemetry } from './utils/unhandled-error-telemetry';
 import { resolveTexts } from './texts';
+import { resolveCardBrandIcons } from './card-brand-icons';
 
 type CachedClientSessionResponse = CreateClientSessionResponse & {
   radarSessionId?: Promise<string>;
@@ -185,6 +186,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private isApplePaySheetOpen = false;
   private shouldApplySessionCardholderNameConfig: boolean;
   private cardSessionFieldConfig: CardSessionFieldConfig = {};
+  private showCardBrandIcons = false;
   private isTelemetryEnabled = false;
   private loadReportTarget?: LoadReportTarget;
   private loadReportedMethods = new Set<string>();
@@ -694,6 +696,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.checkoutConfig.card = cardConfig;
     }
 
+    this.showCardBrandIcons = resolveCardBrandIcons(
+      this.checkoutConfig.cardBrandIcons,
+      response.data?.show_card_brand_icons
+    );
+
     this.cardCountryCode =
       this.cardSessionFieldConfig.detectedCountryCode || this.cardCountryCode;
     if (!this.isPostalCodeVisible()) {
@@ -1110,6 +1117,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         primerCheckoutTokens,
         texts: resolveTexts(this.checkoutConfig.texts),
         paymentMethodOrder,
+        cardBrandIcons: this.showCardBrandIcons,
       }
     );
   }
@@ -1288,6 +1296,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     delete checkoutConfig.template;
     delete checkoutConfig.theme;
     delete checkoutConfig.texts;
+    delete checkoutConfig.cardBrandIcons;
     return {
       ...checkoutConfig,
       ...options,
@@ -1743,6 +1752,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         onMethodRender: this.handleMethodRender,
         onMethodRenderError: this.handleMethodRenderError,
         texts: resolveTexts(this.checkoutConfig.texts),
+        cardBrandIcons: this.showCardBrandIcons,
       };
     }
 
