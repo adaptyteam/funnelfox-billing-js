@@ -346,3 +346,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A payment method that fails to mount (e.g. Apple Pay on a domain it is not verified for) is left out of the built-in checkout and logged; the other methods stay usable. The checkout fails to load only when no method could be mounted. Before, one failed method replaced the whole checkout with the load error. (FFB-1279)
 - The built-in checkout mounts only the methods of `paymentMethodOrder` (all available ones when it names none of them), so a method left out of the order no longer gets a hidden button. (FFB-1279)
 - Checkout templates: the "Pay with card" button of `wallet-first` has the field background, so it stays readable in dark mode on a light page. (FFB-1279)
+
+## [Unreleased]
+
+- Checkout template preview (`renderCheckoutTemplatePreview`): the Apple Pay, Google Pay and PayPal stand-ins show the wallet wordmark after the words of the button type, like the real buttons, instead of plain text. The live checkout is unchanged. (FFB-1299)

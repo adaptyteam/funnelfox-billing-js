@@ -63,9 +63,10 @@ test('express: drawn wallet buttons and card fields with translated texts', asyn
     },
   });
   const root = canvas().querySelector<HTMLElement>('.ff-tpl');
-  expect(
-    root.querySelector('.ff-tpl-preview-wallet--apple-pay').textContent
-  ).toBe('Continue with Apple Pay');
+  const applePay = root.querySelector('.ff-tpl-preview-wallet--apple-pay');
+  expect(applePay.getAttribute('aria-label')).toBe('Continue with Apple Pay');
+  expect(applePay.textContent).toBe('Continue with');
+  expect(applePay.querySelector('svg.ff-tpl-wallet-logo')).not.toBeNull();
   expect(
     root.querySelector('.ff-tpl-method--google-pay').classList
   ).not.toContain('is-visible');
@@ -79,7 +80,7 @@ test('express: drawn wallet buttons and card fields with translated texts', asyn
   expect(global.fetch as jest.Mock).not.toHaveBeenCalled();
 });
 
-test('wallet stand-ins show the text of the button type the checkout gets', async () => {
+test('wallet stand-ins show the words of the button type the checkout gets and the wordmark', async () => {
   await renderCheckoutTemplatePreview(canvas(), {
     template: 'express',
     methods: [APPLE_PAY, GOOGLE_PAY, PAYPAL, PAYMENT_CARD],
@@ -87,11 +88,24 @@ test('wallet stand-ins show the text of the button type the checkout gets', asyn
     googlePay: { buttonType: 'buy' },
   });
   const root = canvas().querySelector<HTMLElement>('.ff-tpl');
-  const label = (key: string) =>
-    root.querySelector(`.ff-tpl-preview-wallet--${key}`).textContent;
-  expect(label('apple-pay')).toBe('Apple Pay');
-  expect(label('google-pay')).toBe('Buy with Google Pay');
-  expect(label('paypal')).toBe('Pay with PayPal');
+  const button = (key: string) =>
+    root.querySelector(`.ff-tpl-preview-wallet--${key}`);
+  const look = (key: string) => ({
+    label: button(key).getAttribute('aria-label'),
+    text: button(key).textContent,
+    logos: button(key).querySelectorAll('svg.ff-tpl-wallet-logo').length,
+  });
+  expect(look('apple-pay')).toEqual({ label: 'Apple Pay', text: '', logos: 1 });
+  expect(look('google-pay')).toEqual({
+    label: 'Buy with Google Pay',
+    text: 'Buy with',
+    logos: 1,
+  });
+  expect(look('paypal')).toEqual({
+    label: 'Pay with PayPal',
+    text: 'Pay with',
+    logos: 1,
+  });
 });
 
 test('the cleanup removes the preview and two previews do not collide', async () => {
