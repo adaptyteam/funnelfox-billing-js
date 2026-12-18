@@ -347,6 +347,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The built-in checkout mounts only the methods of `paymentMethodOrder` (all available ones when it names none of them), so a method left out of the order no longer gets a hidden button. (FFB-1279)
 - Checkout templates: the "Pay with card" button of `wallet-first` has the field background, so it stays readable in dark mode on a light page. (FFB-1279)
 
+## [0.19.3] - 2026-12-18
+
+- Checkout template preview (`renderCheckoutTemplatePreview`): the Apple Pay, Google Pay and PayPal stand-ins show the wallet wordmark after the words of the button type, like the real buttons, instead of plain text. The live checkout is unchanged. (FFB-1299)
+
 ## [Unreleased]
 
 - Card brand icons in the card number field, as in Stripe's Payment Element: Visa, Mastercard, American Express and Discover while the field is empty, then only the brand of the typed number. Off by default; turned on by the client session's `show_card_brand_icons` or by the new `cardBrandIcons` option of `createCheckout`, `initMethod` and `createMethodGroup`, which wins over the session. The icons are inline SVG laid over the field and let clicks through. On checkout-web v2 the brand comes from Primer's card network detection; Primer Checkout shows a detected brand in its own field, so there the row only covers the empty field. The Stripe card form keeps Stripe's own icons. (FFB-1230)
