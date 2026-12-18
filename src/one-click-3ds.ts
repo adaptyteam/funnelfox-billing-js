@@ -56,9 +56,21 @@ const PRIMER_OVERLAY_CLOSE_SELECTOR =
  * Primer opens it only for a challenge, never for a frictionless check. Several instances may each
  * have one, with the same id.
  */
-const PRIMER_NATIVE_3DS_SCENE_SELECTOR = '[id="primer-checkout-scene-3ds"]';
+const PRIMER_NATIVE_3DS_SCENE_ID = 'primer-checkout-scene-3ds';
+
+const PRIMER_NATIVE_3DS_SCENE_SELECTOR = `[id="${PRIMER_NATIVE_3DS_SCENE_ID}"]`;
 
 const PRIMER_NATIVE_3DS_OPEN_SCENE_SELECTOR = `${PRIMER_NATIVE_3DS_SCENE_SELECTOR}[aria-hidden="false"]`;
+
+const PRIMER_NATIVE_3DS_MODAL_SELECTOR = '[id="primer-checkout-3ds-modal"]';
+
+const PRIMER_HIDDEN_CLASS = 'PrimerCheckout--hidden';
+
+const PRIMER_ENTER_CLASSES = [
+  'PrimerCheckout--enter',
+  'PrimerCheckout--entering',
+  'PrimerCheckout--entered',
+];
 
 export type ThreeDSRunResult =
   | { kind: 'resumed'; response: CreatePaymentResponse }
@@ -210,6 +222,22 @@ export function removeOpenNativeThreeDSRoots(roots: HTMLElement[]): boolean {
   return removed;
 }
 
+/**
+ * Primer opens the challenge in the first native scene on the page, which can belong to another
+ * instance (the paywall's checkout). That root must stay, its form lives there, so the scene is
+ * put back into Primer's closed state instead. Returns whether the scene was open.
+ */
+export function hideOpenNativeThreeDSScene(scene: HTMLElement): boolean {
+  if (!scene.isConnected || scene.getAttribute('aria-hidden') !== 'false') {
+    return false;
+  }
+  scene.setAttribute('aria-hidden', 'true');
+  scene.classList.remove(...PRIMER_ENTER_CLASSES);
+  scene.classList.add(PRIMER_HIDDEN_CLASS);
+  scene.querySelector(PRIMER_NATIVE_3DS_MODAL_SELECTOR)?.replaceChildren();
+  return true;
+}
+
 /** Hides Primer's overlay until the returned function is called. */
 export function hidePrimerOverlay(): () => void {
   if (typeof document === 'undefined') {
@@ -251,12 +279,15 @@ function isNativeThreeDS(intent: string, roots: HTMLElement[]): boolean {
 }
 
 /**
- * Calls `onOpen` once a native 3DS scene opens in this run's roots; returns the function that
- * stops watching. The body is observed because the run's roots can be appended after the start.
+ * Calls `onOpen` once a native 3DS scene opens in this run's roots, or once the scene Primer opens
+ * the challenge in (the first one on the page, see `hideOpenNativeThreeDSScene`) goes from hidden
+ * to open while watched; that scene is passed to `onOpen`. A scene that was already open before
+ * does not count: it is another instance's challenge. Returns the function that stops watching.
+ * The body is observed because the run's roots can be appended after the start.
  */
 function watchNativeThreeDSScene(
   getRoots: () => HTMLElement[],
-  onOpen: () => void
+  onOpen: (pageScene: HTMLElement | null) => void
 ): () => void {
   if (
     typeof document === 'undefined' ||
@@ -264,9 +295,19 @@ function watchNativeThreeDSScene(
   ) {
     return () => {};
   }
+  const seenHidden = new WeakSet<HTMLElement>();
   const check = () => {
+    const pageScene = document.getElementById(PRIMER_NATIVE_3DS_SCENE_ID);
+    if (pageScene) {
+      if (pageScene.getAttribute('aria-hidden') !== 'false') {
+        seenHidden.add(pageScene);
+      } else if (seenHidden.has(pageScene)) {
+        onOpen(pageScene);
+        return;
+      }
+    }
     if (findInRoots(getRoots(), PRIMER_NATIVE_3DS_OPEN_SCENE_SELECTOR)) {
-      onOpen();
+      onOpen(null);
     }
   };
   const observer = new MutationObserver(check);
@@ -325,6 +366,7 @@ export async function runOneClickThreeDS(
     let revealTimer: ReturnType<typeof setTimeout> | null = null;
     let showOverlay: () => void = () => {};
     let stopWatchingScene: () => void = () => {};
+    let openedPageScene: HTMLElement | null = null;
     // True only while create_client_session is in flight.
     let sessionInFlight = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -364,7 +406,10 @@ export async function runOneClickThreeDS(
         // Close Primer's overlay; the close error it raises is ignored (already settled).
         const overlayClosed = dismissPrimerOverlay();
         const nativeClosed = removeOpenNativeThreeDSRoots(ownRoots);
-        if (!overlayClosed && !nativeClosed) {
+        const pageSceneClosed =
+          openedPageScene !== null &&
+          hideOpenNativeThreeDSScene(openedPageScene);
+        if (!overlayClosed && !nativeClosed && !pageSceneClosed) {
           console.warn(
             '[FunnelfoxSDK] 3DS timed out but no Primer 3DS window was found to close'
           );
@@ -425,7 +470,10 @@ export async function runOneClickThreeDS(
         timer = setTimeout(onTimeout, timeoutMs);
       };
       showOverlay = hidePrimerOverlay();
-      stopWatchingScene = watchNativeThreeDSScene(currentRoots, reveal);
+      stopWatchingScene = watchNativeThreeDSScene(currentRoots, pageScene => {
+        openedPageScene = pageScene;
+        reveal();
+      });
       revealTimer = setTimeout(() => {
         revealTimer = null;
         // A native check reveals itself by opening its scene; one that has not by now is
