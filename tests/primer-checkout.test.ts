@@ -1355,6 +1355,13 @@ test('card brand icons follow the network Primer Checkout detects and leave a de
   dispatch('primer:card-network-change', {
     detectedCardNetwork: null,
     selectableCardNetworks: [],
+    isLoading: true,
+  });
+  expect(field.getAttribute('data-ff-card-brands')).toBe('none');
+
+  dispatch('primer:card-network-change', {
+    detectedCardNetwork: null,
+    selectableCardNetworks: [],
     isLoading: false,
   });
   expect(brands()).toHaveLength(4);

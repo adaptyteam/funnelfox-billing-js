@@ -52,6 +52,7 @@ interface PaymentStartDetail {
 
 interface CardNetworkChangeDetail {
   detectedCardNetwork?: { network?: string } | null;
+  isLoading?: boolean;
 }
 
 interface PaymentFailureDetail {
@@ -198,6 +199,10 @@ class SharedCheckout {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<CardNetworkChangeDetail | null>)
         .detail;
+      // While its BIN lookup runs, Primer reports no network for a number that is already typed.
+      if (detail?.isLoading) {
+        return;
+      }
       listener(detail?.detectedCardNetwork?.network ?? null);
     };
     this.listen('primer:card-network-change', handler);
