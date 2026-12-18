@@ -347,6 +347,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The built-in checkout mounts only the methods of `paymentMethodOrder` (all available ones when it names none of them), so a method left out of the order no longer gets a hidden button. (FFB-1279)
 - Checkout templates: the "Pay with card" button of `wallet-first` has the field background, so it stays readable in dark mode on a light page. (FFB-1279)
 
-## [Unreleased]
+## [0.19.3] - 2026-12-18
 
 - Checkout template preview (`renderCheckoutTemplatePreview`): the Apple Pay, Google Pay and PayPal stand-ins show the wallet wordmark after the words of the button type, like the real buttons, instead of plain text. The live checkout is unchanged. (FFB-1299)
