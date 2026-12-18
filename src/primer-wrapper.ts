@@ -12,6 +12,7 @@ import type {
   PaymentMethodInfo,
   PaymentMethodToken,
   IHeadlessPaymentMethodButton,
+  IRedirectPaymentMethodManager,
   PrimerHeadlessCheckout,
   EventTypes,
   InputMetadata,
@@ -32,6 +33,10 @@ import {
 } from './types';
 import { PaymentMethod } from './enums';
 import { generateId, getVisibleHostedInputError } from './utils/helpers';
+import {
+  renderRedirectMethodButton,
+  replaceRedirectMethodLogo,
+} from './utils/redirect-method-button';
 import {
   isNativeOnlyApplePayButtonType,
   overlayNativeApplePayButton,
@@ -228,6 +233,77 @@ class PrimerWrapper implements PrimerWrapperInterface {
     }
   }
 
+  /**
+   * iDEAL and other redirect methods have no Primer button: the manager only starts the flow, which
+   * tokenizes and then opens the bank's page through the usual continueWithNewClientToken / resume path.
+   */
+  async renderRedirectButton(
+    method: PaymentMethod.ADYEN_IDEAL,
+    {
+      htmlNode,
+      onMethodRenderError,
+      onMethodRender,
+      text,
+    }: {
+      htmlNode: HTMLElement;
+      onMethodRenderError: (method: PaymentMethod) => void;
+      onMethodRender: (method: PaymentMethod) => void;
+      text: string;
+    }
+  ): Promise<PaymentMethodInterface> {
+    await this.ensurePrimerLoaded();
+    if (!this.currentHeadless) {
+      throw new PrimerError('Headless checkout not found');
+    }
+    try {
+      const headless = await this.currentHeadless;
+      const pmManager = (await headless.createPaymentMethodManager(
+        method
+      )) as IRedirectPaymentMethodManager | null;
+      if (!pmManager) {
+        throw new Error('Payment method manager is not available');
+      }
+      const button = renderRedirectMethodButton(htmlNode, method, text);
+      headless
+        .getAssetsManager()
+        .getPaymentMethodAsset(method)
+        .then(asset => {
+          if (asset?.iconUrl.colored) {
+            replaceRedirectMethodLogo(button, asset.iconUrl.colored);
+          }
+        })
+        .catch(() => {});
+      const onClick = () => {
+        if (button.disabled) {
+          return;
+        }
+        pmManager.start().catch(error => {
+          // eslint-disable-next-line no-console
+          console.error(`Failed to start ${method}`, error);
+        });
+      };
+      button.addEventListener('click', onClick);
+      const destroy = () => {
+        button.removeEventListener('click', onClick);
+        button.remove();
+      };
+      this.destroyCallbacks.push(destroy);
+      onMethodRender(method);
+      return {
+        setDisabled: (disabled: boolean) => {
+          button.disabled = disabled;
+        },
+        destroy,
+      };
+    } catch (error: unknown) {
+      onMethodRenderError(method);
+      throw new PrimerError(
+        `Failed to initialize Primer checkout method ${method}`,
+        error
+      );
+    }
+  }
+
   async initMethod(
     method: PaymentMethod,
     htmlNode: HTMLElement,
@@ -262,11 +338,18 @@ class PrimerWrapper implements PrimerWrapperInterface {
         this.paymentMethodsInterfaces.push(cardInterface);
         return cardInterface;
       } else {
-        const buttonInterface = await this.renderButton(method, {
+        const renderOptions = {
           htmlNode,
           onMethodRenderError: options.onMethodRenderError,
           onMethodRender: options.onMethodRender,
-        });
+        };
+        const buttonInterface =
+          method === PaymentMethod.ADYEN_IDEAL
+            ? await this.renderRedirectButton(method, {
+                ...renderOptions,
+                text: (options.texts ?? DEFAULT_TEXTS).payWithIdeal,
+              })
+            : await this.renderButton(method, renderOptions);
         this.paymentMethodsInterfaces.push(buttonInterface);
         return buttonInterface;
       }
@@ -545,6 +628,12 @@ class PrimerWrapper implements PrimerWrapperInterface {
       paymentMethodOrder,
     } = checkoutRenderOptions;
     await this.initializeHeadlessCheckout(clientToken, checkoutOptions);
+    if (!paymentButtonElements?.ideal) {
+      // An integration without an iDEAL container keeps today's methods when Primer starts offering iDEAL.
+      this.availableMethods = this.availableMethods.filter(
+        method => method !== PaymentMethod.ADYEN_IDEAL
+      );
+    }
     onMethodsAvailable?.(this.availableMethods);
     await renderEachMethod(
       methodsToRender(this.availableMethods, paymentMethodOrder),
@@ -568,12 +657,14 @@ class PrimerWrapper implements PrimerWrapperInterface {
             [PaymentMethod.PAYPAL]: paymentButtonElements.paypal,
             [PaymentMethod.GOOGLE_PAY]: paymentButtonElements.googlePay,
             [PaymentMethod.APPLE_PAY]: paymentButtonElements.applePay,
+            [PaymentMethod.ADYEN_IDEAL]: paymentButtonElements.ideal,
           };
           // For buttons, use the specific button container element
           const buttonElement = buttonElementsMap[method];
           return this.initMethod(method, buttonElement, {
             onMethodRender,
             onMethodRenderError,
+            texts,
           });
         }
       }

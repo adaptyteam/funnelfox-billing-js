@@ -34,6 +34,7 @@ export enum PaymentMethod {
   APPLE_PAY = 'APPLE_PAY',
   PAYPAL = 'PAYPAL',
   PAYMENT_CARD = 'PAYMENT_CARD',
+  ADYEN_IDEAL = 'ADYEN_IDEAL',
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -141,6 +142,7 @@ export interface CheckoutTexts {
   secure: string;
   paymentMethod: string;
   methodCard: string;
+  payWithIdeal: string;
   success: string;
   cardNumber: string;
   cardNumberPlaceholder: string;
@@ -244,6 +246,8 @@ export interface PaymentButtonSelectors {
   paypal: string;
   googlePay: string;
   applePay: string;
+  /** Container for the iDEAL button; without it iDEAL is not offered even when Primer has it. */
+  ideal?: string;
 }
 
 export interface CheckoutOptions extends Omit<
@@ -988,6 +992,7 @@ export interface PaymentButtonElements {
   paypal: HTMLElement;
   googlePay: HTMLElement;
   applePay: HTMLElement;
+  ideal?: HTMLElement | null;
 }
 
 export interface CreateClientSessionRequest {

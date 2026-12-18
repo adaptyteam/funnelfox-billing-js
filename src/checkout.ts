@@ -1006,6 +1006,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       paypal,
       googlePay,
       applePay,
+      ideal: selectors.ideal
+        ? document.querySelector<HTMLElement>(selectors.ideal)
+        : null,
     };
   }
 

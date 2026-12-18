@@ -23,6 +23,7 @@ const BUTTON_IDS: Record<
   [PaymentMethod.APPLE_PAY]: 'applePayButton',
   [PaymentMethod.GOOGLE_PAY]: 'googlePayButton',
   [PaymentMethod.PAYPAL]: 'paypalButton',
+  [PaymentMethod.ADYEN_IDEAL]: 'idealButton',
 };
 
 const tileLabel = (method: PaymentMethod, texts: CheckoutTexts) =>
@@ -31,6 +32,7 @@ const tileLabel = (method: PaymentMethod, texts: CheckoutTexts) =>
     [PaymentMethod.PAYPAL]: 'PayPal',
     [PaymentMethod.APPLE_PAY]: 'Apple Pay',
     [PaymentMethod.GOOGLE_PAY]: 'Google Pay',
+    [PaymentMethod.ADYEN_IDEAL]: 'iDEAL',
   })[method];
 
 const LOCK_ICON =
@@ -48,11 +50,15 @@ const GOOGLE_ICON =
 const PAYPAL_ICON =
   '<svg class="ff-tpl-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="#003087" d="M6.6 2h6.6c3.2 0 5 1.6 4.5 4.6-.5 3.1-2.7 4.6-5.6 4.6H9.9l-1.2 7.3H4.4Z"/><path fill="#0070E0" d="M9.6 5.4h5.3c2.9 0 4.4 1.5 4 4.3-.5 2.9-2.5 4.4-5.3 4.4h-1.8l-1 6.1H7.2Z" opacity=".9"/></svg>';
 
+const BANK_ICON =
+  '<svg class="ff-tpl-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 1 1 4.5V6h14V4.5L8 1ZM2.5 7v5h2V7h-2Zm4.5 0v5h2V7H7Zm4.5 0v5h2V7h-2ZM1 13v2h14v-2H1Z"/></svg>';
+
 const TILE_ICONS: Record<PaymentMethod, string> = {
   [PaymentMethod.PAYMENT_CARD]: CARD_ICON,
   [PaymentMethod.APPLE_PAY]: APPLE_ICON,
   [PaymentMethod.GOOGLE_PAY]: GOOGLE_ICON,
   [PaymentMethod.PAYPAL]: PAYPAL_ICON,
+  [PaymentMethod.ADYEN_IDEAL]: BANK_ICON,
 };
 
 const CHEVRON_ICON =
