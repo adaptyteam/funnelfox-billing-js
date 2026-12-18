@@ -77,6 +77,10 @@ export const PENDING_ORDER_POLL_ATTEMPTS = 90;
 export const APPROVE_PAYMENT_TIMEOUT_MS = 60000;
 
 export const PRIMER_CHECKOUT_DIR = 'primer-js';
+export const PRIMER_CHECKOUT_VERSION = '1.13.2';
+// On the CDN every SDK release under a major shares one folder; a folder per Primer version is never overwritten,
+// so a page still running the previous index.js keeps loading the Primer Checkout it was built with.
+export const PRIMER_CHECKOUT_CDN_DIR = `${PRIMER_CHECKOUT_DIR}-${PRIMER_CHECKOUT_VERSION}`;
 
 export const ERROR_CODES = {
   SDK_ERROR: 'SDK_ERROR',

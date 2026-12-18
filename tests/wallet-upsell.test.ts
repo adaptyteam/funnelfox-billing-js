@@ -569,6 +569,57 @@ describe('charge', () => {
     mount.destroy();
   });
 
+  test('every attempt refused with 409 lock_busy: error, nothing was charged', async () => {
+    const primer = installPrimer();
+    routeFetch({
+      [WALLET_SESSION]: [jsonResponse(200, sessionBody())],
+      [ENDPOINT.ONE_CLICK]: [
+        jsonResponse(409, errorBody('lock_busy'), { 'Retry-After': '1' }),
+      ],
+    });
+    const h = harness();
+    const mount = await mounted(h);
+    jest.useFakeTimers();
+    const result = h.nextResult();
+    tapAndConfirm(primer.last());
+    await jest.advanceTimersByTimeAsync(8000);
+    const outcome = await result;
+    expect(outcome).toMatchObject({
+      outcome: 'error',
+      orderId: null,
+      failedRequest: 'one_click',
+    });
+    expect((outcome.error as APIError).statusCode).toBe(409);
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(4);
+    mount.destroy();
+  });
+
+  test('an ambiguous attempt among lock_busy ones stays processing', async () => {
+    const primer = installPrimer();
+    routeFetch({
+      [WALLET_SESSION]: [jsonResponse(200, sessionBody())],
+      [ENDPOINT.ONE_CLICK]: [
+        jsonResponse(502, errorBody('')),
+        jsonResponse(409, errorBody('lock_busy')),
+        jsonResponse(409, errorBody('lock_busy')),
+        jsonResponse(409, errorBody('lock_busy')),
+      ],
+    });
+    const h = harness();
+    const mount = await mounted(h);
+    jest.useFakeTimers();
+    const result = h.nextResult();
+    tapAndConfirm(primer.last());
+    await jest.advanceTimersByTimeAsync(8000);
+    await expect(result).resolves.toMatchObject({
+      outcome: 'processing',
+      orderId: 'order_w1',
+      failedRequest: 'one_click',
+    });
+    expect(callsTo(ENDPOINT.ONE_CLICK)).toHaveLength(4);
+    mount.destroy();
+  });
+
   test('wallet_session_invalid: one retry with a new session of the same amount', async () => {
     const primer = installPrimer();
     routeFetch({
@@ -687,40 +738,40 @@ describe('charge', () => {
 
 // ---------- 3DS ----------
 
+function retriedChargeRoutes() {
+  routeFetch({
+    [WALLET_SESSION]: [
+      jsonResponse(200, sessionBody({ amount: 899, currency: 'eur' })),
+      jsonResponse(
+        200,
+        sessionBody({
+          session_id: 'sess_2',
+          client_token: 'wallet-client-token-2',
+          amount: 899,
+          currency: 'eur',
+        })
+      ),
+    ],
+    [ENDPOINT.ONE_CLICK]: [
+      jsonResponse(400, errorBody('wallet_session_invalid')),
+      jsonResponse(200, paymentBody({ order_id: 'order_w2' })),
+    ],
+  });
+}
+
+async function chargeWithRetry(h: Harness, primer: PrimerMock) {
+  const mount = await mounted(h);
+  const result = h.nextResult();
+  tapAndConfirm(primer.last());
+  await expect(result).resolves.toMatchObject({ outcome: 'succeeded' });
+  mount.destroy();
+  return {
+    sessions: callsTo(WALLET_SESSION).map(bodyOf),
+    charges: callsTo(ENDPOINT.ONE_CLICK).map(bodyOf),
+  };
+}
+
 describe('displayCurrency', () => {
-  function retriedChargeRoutes() {
-    routeFetch({
-      [WALLET_SESSION]: [
-        jsonResponse(200, sessionBody({ amount: 899, currency: 'eur' })),
-        jsonResponse(
-          200,
-          sessionBody({
-            session_id: 'sess_2',
-            client_token: 'wallet-client-token-2',
-            amount: 899,
-            currency: 'eur',
-          })
-        ),
-      ],
-      [ENDPOINT.ONE_CLICK]: [
-        jsonResponse(400, errorBody('wallet_session_invalid')),
-        jsonResponse(200, paymentBody({ order_id: 'order_w2' })),
-      ],
-    });
-  }
-
-  async function chargeWithRetry(h: Harness, primer: PrimerMock) {
-    const mount = await mounted(h);
-    const result = h.nextResult();
-    tapAndConfirm(primer.last());
-    await expect(result).resolves.toMatchObject({ outcome: 'succeeded' });
-    mount.destroy();
-    return {
-      sessions: callsTo(WALLET_SESSION).map(bodyOf),
-      charges: callsTo(ENDPOINT.ONE_CLICK).map(bodyOf),
-    };
-  }
-
   test('sent as display_currency_code with every wallet session and one_click', async () => {
     const primer = installPrimer();
     retriedChargeRoutes();
@@ -779,6 +830,65 @@ describe('displayCurrency', () => {
     expect(
       callsTo(WALLET_SESSION).map(call => bodyOf(call).display_currency_code)
     ).toEqual(['EUR', 'EUR']);
+    mount.destroy();
+  });
+});
+
+describe('citCardNetworks', () => {
+  test.each([[['VISA']], [[]]])(
+    'citCardNetworks %p: sent as cit_card_networks with every wallet session, never with one_click',
+    async citCardNetworks => {
+      const primer = installPrimer();
+      retriedChargeRoutes();
+      const { sessions, charges } = await chargeWithRetry(
+        harness({ citCardNetworks }),
+        primer
+      );
+      expect(sessions).toHaveLength(2);
+      expect(charges).toHaveLength(2);
+      for (const body of sessions) {
+        expect(body.cit_card_networks).toEqual(citCardNetworks);
+      }
+      for (const body of charges) {
+        expect(body).not.toHaveProperty('cit_card_networks');
+        expect(body).not.toHaveProperty('initiation_type');
+      }
+    }
+  );
+
+  test('unset: no cit_card_networks in any request', async () => {
+    const primer = installPrimer();
+    retriedChargeRoutes();
+    const { sessions, charges } = await chargeWithRetry(harness(), primer);
+    expect(sessions).toHaveLength(2);
+    expect(charges).toHaveLength(2);
+    for (const body of [...sessions, ...charges]) {
+      expect(body).not.toHaveProperty('cit_card_networks');
+      expect(body).not.toHaveProperty('initiation_type');
+    }
+  });
+
+  test('the session replacing an expiring one keeps the networks', async () => {
+    const primer = installPrimer();
+    routeFetch({
+      [WALLET_SESSION]: [
+        jsonResponse(200, sessionBody({ expires_at: naiveUtc(30 * 1000) })),
+        jsonResponse(
+          200,
+          sessionBody({
+            session_id: 'sess_2',
+            client_token: 'wallet-client-token-2',
+          })
+        ),
+      ],
+    });
+    const h = harness({ citCardNetworks: ['VISA'] });
+    const mount = await mounted(h);
+    expect(tap(primer.last())).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(
+      callsTo(WALLET_SESSION).map(call => bodyOf(call).cit_card_networks)
+    ).toEqual([['VISA'], ['VISA']]);
     mount.destroy();
   });
 });

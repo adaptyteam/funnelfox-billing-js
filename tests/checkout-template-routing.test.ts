@@ -166,6 +166,15 @@ describe('checkout template routing', () => {
     }
   );
 
+  test('the template passes its paymentMethodOrder so only those methods are mounted', async () => {
+    const paymentMethodOrder = [PaymentMethod.PAYMENT_CARD];
+    const { renderOptions } = await renderWith({
+      template: 'wallet-first',
+      paymentMethodOrder,
+    });
+    expect(renderOptions.paymentMethodOrder).toEqual(paymentMethodOrder);
+  });
+
   test('a method Primer fails to render reaches the template skin', async () => {
     mockMethodRenderError.mockClear();
     const { renderOptions } = await renderWith({ template: 'tiles' });

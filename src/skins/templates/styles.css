@@ -91,7 +91,7 @@
   padding: 0 16px;
   border: 1px solid var(--ff-line);
   border-radius: var(--ff-radius);
-  background: transparent;
+  background: var(--ff-field-bg);
   color: var(--ff-fg);
   font: inherit;
   font-weight: 600;

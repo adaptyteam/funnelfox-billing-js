@@ -26,6 +26,7 @@ import {
   callHook,
   createIdempotencyKey,
   defaultBaseUrl,
+  isLockBusyRefusal,
   isRetryableOneClickError,
   mapOneClickResponse,
   mapResumeResponse,
@@ -143,7 +144,10 @@ function displayCurrencyField(options: MountWalletUpsellOptions): {
   return displayCurrency ? { display_currency_code: displayCurrency } : {};
 }
 
-/** `null` = the customer's saved method is not a Primer wallet. */
+/**
+ * `null` = the customer's saved method is not a Primer wallet, or its card network is not in
+ * `citCardNetworks`.
+ */
 async function prepareSession(
   apiClient: APIClient,
   options: MountWalletUpsellOptions
@@ -154,6 +158,9 @@ async function prepareSession(
       external_id: options.externalId,
       client_metadata: options.clientMetadata || {},
       ...displayCurrencyField(options),
+      ...(options.citCardNetworks !== undefined
+        ? { cit_card_networks: options.citCardNetworks }
+        : {}),
     },
     SESSION_REQUEST_TIMEOUT_MS
   );
@@ -718,7 +725,7 @@ class WalletUpsell {
         threeDSChallenged: false,
       };
     }
-    if (keyed && isRetryableOneClickError(error)) {
+    if (keyed && isRetryableOneClickError(error) && !isLockBusyRefusal(error)) {
       // The charge may have gone through: the caller must not start a new payment.
       return {
         outcome: 'processing',

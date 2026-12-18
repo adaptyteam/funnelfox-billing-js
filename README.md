@@ -12,6 +12,9 @@ A modern TypeScript SDK for subscription payments with Primer Headless Checkout 
 - 📦 **Lightweight**: Minimal dependencies, browser-optimized
 - 🎨 **Headless Checkout**: Full control over checkout UI with Primer Headless Checkout
 - 💳 **Stripe Integration**: Native Stripe Elements card form and Apple Pay / Google Pay wallets
+- 🧩 **Checkout Templates**: Classic, Express, Wallet first and Tiles layouts with theme tokens, see [Checkout Templates](#checkout-templates)
+- 🌍 **Local Currencies**: Show and charge a price point's local price for the buyer's country, see [Local Currencies](#local-currencies)
+- ⚡ **One-Click Upsells**: Charge a saved card or re-authenticate a wallet after the first purchase
 
 ## Installation
 
@@ -614,6 +617,76 @@ const checkout = await createCheckout({
 
 By default, payment methods are shown in the order: Card, PayPal, Google Pay, Apple Pay. You can reorder them to match your business priorities or regional preferences.
 
+### Local Currencies
+
+A price point can carry local prices: fixed amounts in other currencies, set in the Billing dashboard (Price
+point, Local prices). The buyer's country decides which one the page shows, and the checkout charges in the
+currency the page showed (exclusive tax is added on top, and a free trial's card check differs from the price). The feature is an org setting that the FunnelFox team turns on; without it every call
+below answers with the price point's own currency, so the same code works either way.
+
+**1. Get the prices for the buyer's country.** `POST {baseUrl}/{orgId}/v1/price_points/resolve` is public
+(no key, CORS) and is meant to be called from the buyer's browser:
+
+```javascript
+const response = await fetch(
+  'https://billing.funnelfox.com/your-org-id/v1/price_points/resolve',
+  {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pp_idents: ['price_monthly', 'price_yearly'], // up to 50
+      country_code: 'DE', // the buyer's country as your page knows it
+    }),
+  }
+);
+const { data } = await response.json();
+// data.prices: [{ pp_ident, currency_code: 'EUR', is_default: false, reason: 'map',
+//                 lifetime_price, intro_paid_trial_price, next_price }]  (amounts as decimal strings)
+// data.page_currency_code: 'EUR' when every plan resolved to one currency, null otherwise
+```
+
+- Without `country_code` and `currency_code` every price is the default one; the request's own location is never
+  used.
+- `currency_code` in the request asks for a specific currency instead (for example an upsell page quoting the
+  currency the buyer already paid in).
+- The plans of one call are kept in one currency: when they can't all show the same local currency and share
+  a default currency, they all show the default. When their defaults differ, each plan keeps its own currency
+  and `page_currency_code` is `null`; then charge each plan in its own `currency_code`.
+- Show the default price you already have if the call fails. Cache by org, price points and country, for a short
+  time: a stale page shows an old amount.
+- Amounts here are decimal strings (`'9.99'`), while `onTaxChange` reports ISO 4217 minor units (`999`). HUF and
+  IDR have 2 minor units although they are priced in whole numbers.
+
+**2. Open the checkout in that currency.** Pass what the page showed:
+
+```javascript
+const checkout = await createCheckout({
+  priceId: 'price_monthly',
+  customer: { externalId: 'user_456', email: 'user@example.com' },
+  container: '#checkout',
+  displayCurrency: 'EUR', // data.prices[i].currency_code
+  displayCountry: 'DE', // the country you resolved for
+});
+```
+
+`initMethod`, `createMethodGroup` and `createClientSession` take the same two options; `silentPurchase` and
+`mountWalletUpsell` take `displayCurrency`.
+
+**3. Switch plans with the currency.** When the buyer picks another plan, pass its currency to `updatePrice`
+(see [`updatePrice`](#updatepricepriceid-clientmetadata-displaylocale)); without it the checkout keeps the
+currency it was opened in.
+
+What to expect:
+
+- A currency the price point doesn't offer is charged in its own currency everywhere (an upsell first tries the
+  buyer's purchase currency). A currency the payment provider refuses for the account falls back to the price point's
+  own currency only when the checkout opens and on its first payment. On Primer, `updatePrice` into a refused currency
+  fails; a one-click upsell in a refused currency fails like any provider error.
+- With taxes on, `onTaxChange` reports the amounts in the charged currency.
+- A subscription keeps renewing in the currency it was bought in, also when the local prices change later.
+- Some currencies need the payment provider to enable them on the account first (Primer gates, for example,
+  INR, IDR, VND, HUF, CLP). Ask the FunnelFox team before selling in them.
+
 ### Checkout Templates
 
 The built-in checkout (used when you don't pass `cardSelectors` / `paymentButtonSelectors`) comes in four layouts:
@@ -846,6 +919,7 @@ const mount = await Billing.mountWalletUpsell(container, {
   priceId: 'upsell_price',
   externalId: 'user_456',
   displayCurrency: 'EUR', // optional: the currency the upsell page showed
+  citCardNetworks: ['VISA'], // optional: mount only for wallets with these card networks
   clientMetadata: { ff_billing_reason: 'upsell' },
   style: {
     buttonType: 'plain',
@@ -875,7 +949,7 @@ if (mount.mounted) {
 Mount result:
 
 - `mounted: true` with `wallet` (`APPLE_PAY` or `GOOGLE_PAY`): the native button is shown.
-- `not_wallet`: the buyer's saved method is not a Primer wallet.
+- `not_wallet`: the buyer's saved method is not a Primer wallet, or `citCardNetworks` is set and the wallet's card network is not in it.
 - `wallet_unavailable`: the device cannot show the buyer's wallet. The other wallet is never offered instead.
 - `error` with `error`: a request failed (network, 5xx, `double_purchase`, `invalid_price`, `merchant_config_error`, rate limit) or the button could not be rendered.
 - The promise rejects only with `ValidationError`. With `mounted: false` nothing is left in `container`.
@@ -888,6 +962,8 @@ Handled by the SDK:
 - The wallet session is prepared again before it expires and when the tab becomes visible with little time left. A tap on a session about to expire is ignored and the button is replaced, so the next tap works.
 - When the backend reports the wallet session as no longer valid (nothing charged), the SDK prepares a new one and retries once with the same wallet payment, but only if the amount is unchanged. Otherwise, and when the wallet payment itself is rejected, the result is `error`.
 - If the session cannot be prepared again while the button is shown, `onResult` gets an `error` without a tap and the button is disabled.
+
+`citCardNetworks` (optional) is sent with every wallet session request as `cit_card_networks` whenever it is passed, `[]` included; left out, the field is not sent. Billing then prepares the session only for a wallet whose card network is in the list; for any other wallet the mount ends with `not_wallet`. `[]` means no filter: every wallet gets the button, as when the option is left out. A network Billing does not know (a typo such as `MASTER_CARD`) fails its validation, and the mount ends with `error`, not `not_wallet`. Here the list only decides which wallets get the button; it is not the `citCardNetworks` of `silentPurchase`, which on orgs with CIT by button asks for a CIT charge for those networks. Set the two lists independently: passing the wallet list to `silentPurchase` as well would make one-clicks on those networks CIT on such orgs.
 
 Style: `buttonType` `plain` | `buy` | `pay` | `continue` (a type the wallet does not have becomes `plain`; Apple Pay `continue` is drawn with Apple's `<apple-pay-button>`), `buttonColor` `black` | `white` | `white-outline` (Google Pay shows `white-outline` as `white`), `height` and `borderRadius` in px (default 54 and 28).
 

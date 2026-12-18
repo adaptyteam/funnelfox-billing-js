@@ -38,7 +38,11 @@ interface APIClientConfig {
 
 function parseRetryAfter(response: Response): number | null {
   const seconds = Number(response.headers?.get('Retry-After'));
-  if (response.status !== 429 || !Number.isFinite(seconds) || seconds <= 0) {
+  if (
+    (response.status !== 429 && response.status !== 409) ||
+    !Number.isFinite(seconds) ||
+    seconds <= 0
+  ) {
     return null;
   }
   return Math.min(seconds * 1000, DEFAULTS.MAX_RETRY_AFTER);
@@ -467,6 +471,7 @@ class APIClient {
       external_id: string;
       client_metadata: Record<string, unknown>;
       display_currency_code?: string;
+      cit_card_networks?: string[];
     },
     timeoutMs?: number
   ) {
