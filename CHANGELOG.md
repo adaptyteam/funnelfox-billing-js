@@ -350,3 +350,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.19.3] - 2026-12-18
 
 - Checkout template preview (`renderCheckoutTemplatePreview`): the Apple Pay, Google Pay and PayPal stand-ins show the wallet wordmark after the words of the button type, like the real buttons, instead of plain text. The live checkout is unchanged. (FFB-1299)
+
+## [Unreleased]
+
+- Primer Checkout: the Google Pay button fills its container in the default skin (it was 150 px wide), and the Apple Pay button is 54 px tall with a 28 px radius like the other wallets (it was 44 px with square corners); in the checkout templates it is 48 px like their PayPal button and follows the theme radius. (FFB-769)
+- Primer Checkout: expiry and CVV text is centred in its field like the card number. (FFB-769)
+- Primer Checkout: the card form keeps its size and loader while Billing settles an order Primer has already reported as paid, instead of an empty block. (FFB-769)
+- Primer Checkout: the SDK waits 95 s for the payment approval, past Primer's 90 s hold on an attempt, so the next try is not refused with "Payment processing failed". An attempt that ends without our backend's answer tells the customer "The payment could not be completed. Please try again.", and a late answer no longer points the next attempt to its order. (FFB-769)

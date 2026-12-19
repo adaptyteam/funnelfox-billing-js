@@ -39,6 +39,7 @@ Under the hood, on a `checkout` session:
   If the module does not load, `createCheckout` fails with `Failed to load Primer Checkout from <url>`; there is no
   fallback to a third-party CDN. The checkout-web v2 script is not loaded, except for one-click 3DS (see below).
   `getAvailablePaymentMethods` reads the method list from Primer Checkout too.
+
 - **One checkout per session.** Primer Checkout supports one `<primer-checkout>` per page. The SDK appends one
   hidden `<primer-checkout>` to `document.body` per client session, and every payment method renders inside a
   `<primer-provider>` in the container you passed. Several `initMethod` calls for the same session share it.
@@ -51,8 +52,15 @@ Under the hood, on a `checkout` session:
   can still go through. It keeps checking the order every 10 seconds for up to 15 minutes; when the order settles,
   `onPaymentSuccess` gets `status: 'succeeded'` or `onPaymentFail` gets the decline, exactly once. A host that does
   not listen to the pending callback just sees a longer loader. If the order is still not settled after 15 minutes,
-  `onPaymentFail` gets "Payment is still processing" and the checkout stays locked. The legacy flow is unchanged and
-  still reports a failure after 30 seconds.
+  no callback follows: the order stays pending and the checkout stays locked until `checkOrderStatus()` finds it
+  settled. The legacy flow is unchanged and still reports a failure after 30 seconds.
+- **Approval.** Primer holds a payment attempt for 90 seconds and refuses a new one until then. The SDK waits for
+  `/v1/checkout/approve_payment` for 95 seconds, so an approval that answers late still pays, and the customer's next
+  try is not refused by Primer. When the attempt ends unanswered (Primer gives up at 90 seconds, or the request
+  times out), the customer sees "The payment could not be completed. Please try again.", and an answer that comes
+  after that is ignored, so it cannot point the next attempt to its order.
+- **Card form while the order settles.** After a success Primer hides the paid form. The SDK keeps the form's size
+  and its loader in place until Billing settles the order, so the customer does not see an empty block.
 - **Failures.** Primer Checkout gives the browser only a generic failure. The SDK reads the decline from
   `/v1/checkout/order_status`, so `onPaymentFail` errors keep `declineCode` and `declineCodeSource`. When Primer had
   already created the payment, its failure is not final on its own: the SDK waits for Billing to settle the order as
@@ -79,8 +87,10 @@ Apple Pay is offered only where the browser supports it natively (Safari, iOS), 
 it replaces Google Pay, as before. Primer Checkout could also offer Apple Pay in other browsers through a QR code to an
 iPhone; that would hide Google Pay for every Chrome shopper, so it stays off.
 
-Wallet buttons keep their 54 px height and 28 px radius. PayPal shows only the PayPal button: PayPal's card button
-is turned off because cards go through the card form.
+Wallet buttons keep their 54 px height and 28 px radius and fill the width of their container. Primer reads the
+Apple Pay button height from `--primer-space-medium` on the document element, so the SDK sets that token on `:root`
+(Primer's 3DS dialog keeps its default). PayPal shows only the PayPal button: PayPal's card button is turned off
+because cards go through the card form.
 
 ## Content Security Policy
 
@@ -102,5 +112,6 @@ loaded only when a challenge is needed. The decision and its evidence are in FFB
 
 ## Known limitations
 
-- Apple Pay button height and corner radius cannot be set on Primer Checkout. The height follows the same token as
-  the other wallets; it is not verified on a device yet.
+- The Apple Pay button size is checked in Chromium with a stubbed `ApplePaySession`, not yet on a device.
+- Primer loads its translations (`chunks/en-GB.*.js` and the like) as a separate chunk. If that chunk fails to load,
+  the field errors show Primer's message keys (`cardInvalid`, `expiryRequired`) instead of the text.
