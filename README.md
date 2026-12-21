@@ -925,6 +925,7 @@ const mount = await Billing.mountWalletUpsell(container, {
   priceId: 'upsell_price',
   externalId: 'user_456',
   displayCurrency: 'EUR', // optional: the currency the upsell page showed
+  citCardNetworks: ['VISA'], // optional: mount only for wallets with these card networks
   clientMetadata: { ff_billing_reason: 'upsell' },
   style: {
     buttonType: 'plain',
@@ -954,7 +955,7 @@ if (mount.mounted) {
 Mount result:
 
 - `mounted: true` with `wallet` (`APPLE_PAY` or `GOOGLE_PAY`): the native button is shown.
-- `not_wallet`: the buyer's saved method is not a Primer wallet.
+- `not_wallet`: the buyer's saved method is not a Primer wallet, or `citCardNetworks` is set and the wallet's card network is not in it.
 - `wallet_unavailable`: the device cannot show the buyer's wallet. The other wallet is never offered instead.
 - `error` with `error`: a request failed (network, 5xx, `double_purchase`, `invalid_price`, `merchant_config_error`, rate limit) or the button could not be rendered.
 - The promise rejects only with `ValidationError`. With `mounted: false` nothing is left in `container`.
@@ -967,6 +968,8 @@ Handled by the SDK:
 - The wallet session is prepared again before it expires and when the tab becomes visible with little time left. A tap on a session about to expire is ignored and the button is replaced, so the next tap works.
 - When the backend reports the wallet session as no longer valid (nothing charged), the SDK prepares a new one and retries once with the same wallet payment, but only if the amount is unchanged. Otherwise, and when the wallet payment itself is rejected, the result is `error`.
 - If the session cannot be prepared again while the button is shown, `onResult` gets an `error` without a tap and the button is disabled.
+
+`citCardNetworks` (optional) is sent with every wallet session request as `cit_card_networks` whenever it is passed, `[]` included; left out, the field is not sent. Billing then prepares the session only for a wallet whose card network is in the list; for any other wallet the mount ends with `not_wallet`. `[]` means no filter: every wallet gets the button, as when the option is left out. A network Billing does not know (a typo such as `MASTER_CARD`) fails its validation, and the mount ends with `error`, not `not_wallet`. Here the list only decides which wallets get the button; it is not the `citCardNetworks` of `silentPurchase`, which on orgs with CIT by button asks for a CIT charge for those networks. Set the two lists independently: passing the wallet list to `silentPurchase` as well would make one-clicks on those networks CIT on such orgs.
 
 Style: `buttonType` `plain` | `buy` | `pay` | `continue` (a type the wallet does not have becomes `plain`; Apple Pay `continue` is drawn with Apple's `<apple-pay-button>`), `buttonColor` `black` | `white` | `white-outline` (Google Pay shows `white-outline` as `white`), `height` and `borderRadius` in px (default 54 and 28).
 

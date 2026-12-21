@@ -471,6 +471,7 @@ class APIClient {
       external_id: string;
       client_metadata: Record<string, unknown>;
       display_currency_code?: string;
+      cit_card_networks?: string[];
     },
     timeoutMs?: number
   ) {

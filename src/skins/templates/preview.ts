@@ -8,49 +8,81 @@ import { DEFAULT_BUTTONS_OPTIONS } from '../../constants';
 import { isTemplateSkin } from '../template-names';
 import { TemplateSkin } from './index';
 import { methodKey } from './markup';
+import { APPLE_PAY_LOGO, GOOGLE_PAY_LOGO, PAYPAL_LOGO } from './wallet-logos';
 
-const APPLE_PAY_LABELS: Record<string, string> = {
-  plain: 'Apple Pay',
-  continue: 'Continue with Apple Pay',
-  buy: 'Buy with Apple Pay',
-  'check-out': 'Check out with Apple Pay',
-  checkout: 'Check out with Apple Pay',
-  subscribe: 'Subscribe with Apple Pay',
-  order: 'Order with Apple Pay',
-  pay: 'Pay with Apple Pay',
+const APPLE_PAY_PREFIXES: Record<string, string> = {
+  plain: '',
+  continue: 'Continue with',
+  buy: 'Buy with',
+  'check-out': 'Check out with',
+  checkout: 'Check out with',
+  subscribe: 'Subscribe with',
+  order: 'Order with',
+  pay: 'Pay with',
 };
 
-const GOOGLE_PAY_LABELS: Record<string, string> = {
-  plain: 'Google Pay',
-  pay: 'Pay with Google Pay',
-  buy: 'Buy with Google Pay',
-  checkout: 'Checkout with Google Pay',
-  order: 'Order with Google Pay',
-  subscribe: 'Subscribe with Google Pay',
-  book: 'Book with Google Pay',
-  donate: 'Donate with Google Pay',
+const GOOGLE_PAY_PREFIXES: Record<string, string> = {
+  plain: '',
+  pay: 'Pay with',
+  buy: 'Buy with',
+  checkout: 'Checkout with',
+  order: 'Order with',
+  subscribe: 'Subscribe with',
+  book: 'Book with',
+  donate: 'Donate with',
 };
 
-/** The stand-in shows the text the real button would, from the same defaults the checkout uses. */
-function walletLabel(
+interface WalletLook {
+  prefix: string;
+  name: string;
+  logo: string;
+}
+
+/** The stand-in looks like the real button: the words of its button type, from the same defaults the checkout uses,
+ * and the wallet's wordmark. */
+function walletLook(
   method: PaymentMethod,
   options: CheckoutTemplatePreviewOptions
-): string {
+): WalletLook {
   if (method === PaymentMethod.APPLE_PAY) {
     const type =
       options.applePay?.buttonType ??
       DEFAULT_BUTTONS_OPTIONS[PaymentMethod.APPLE_PAY].buttonType ??
       'plain';
-    return APPLE_PAY_LABELS[type] ?? APPLE_PAY_LABELS.plain;
+    return {
+      prefix: APPLE_PAY_PREFIXES[type] ?? '',
+      name: 'Apple Pay',
+      logo: APPLE_PAY_LOGO,
+    };
   }
   if (method === PaymentMethod.GOOGLE_PAY) {
     const type =
       options.googlePay?.buttonType ??
       DEFAULT_BUTTONS_OPTIONS[PaymentMethod.GOOGLE_PAY]?.buttonType ??
       'plain';
-    return GOOGLE_PAY_LABELS[type] ?? GOOGLE_PAY_LABELS.plain;
+    return {
+      prefix: GOOGLE_PAY_PREFIXES[type] ?? '',
+      name: 'Google Pay',
+      logo: GOOGLE_PAY_LOGO,
+    };
   }
-  return 'Pay with PayPal';
+  return { prefix: 'Pay with', name: 'PayPal', logo: PAYPAL_LOGO };
+}
+
+function walletButton(method: PaymentMethod, look: WalletLook) {
+  const button = document.createElement('div');
+  button.className = `ff-tpl-preview-wallet ff-tpl-preview-wallet--${methodKey(method)}`;
+  button.setAttribute(
+    'aria-label',
+    look.prefix ? `${look.prefix} ${look.name}` : look.name
+  );
+  if (look.prefix) {
+    const prefix = document.createElement('span');
+    prefix.textContent = look.prefix;
+    button.appendChild(prefix);
+  }
+  button.insertAdjacentHTML('beforeend', look.logo);
+  return button;
 }
 
 let previewCount = 0;
@@ -104,10 +136,7 @@ export async function renderCheckoutTemplatePreview(
       const slot = root?.querySelector(
         `.ff-tpl-method--${methodKey(method)} .ff-tpl-wallet-button`
       );
-      const button = document.createElement('div');
-      button.className = `ff-tpl-preview-wallet ff-tpl-preview-wallet--${methodKey(method)}`;
-      button.textContent = walletLabel(method, options);
-      slot?.appendChild(button);
+      slot?.appendChild(walletButton(method, walletLook(method, options)));
     });
   skin.onMethodsAvailable(options.methods);
   skin.onLoaderChange(false);

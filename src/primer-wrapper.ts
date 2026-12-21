@@ -22,6 +22,7 @@ import { loadPrimerSDK } from './utils/primer-loader';
 import { HeadlessManager } from './utils/headless-manager';
 import { ALLOWED_PAYMENT_METHODS, inputStyle } from './constants';
 import { isValidEmail } from './utils/validation';
+import { methodsToRender, renderEachMethod } from './utils/render-methods';
 import {
   CardInputSelectors,
   CheckoutOptions,
@@ -624,6 +625,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
       isPostalCodeRequired,
       cardInputStyle,
       texts,
+      paymentMethodOrder,
     } = checkoutRenderOptions;
     await this.initializeHeadlessCheckout(clientToken, checkoutOptions);
     if (!paymentButtonElements?.ideal) {
@@ -633,8 +635,9 @@ class PrimerWrapper implements PrimerWrapperInterface {
       );
     }
     onMethodsAvailable?.(this.availableMethods);
-    await Promise.all(
-      this.availableMethods.map(method => {
+    await renderEachMethod(
+      methodsToRender(this.availableMethods, paymentMethodOrder),
+      method => {
         if (method === PaymentMethod.PAYMENT_CARD) {
           // For card, use the main container
           return this.initMethod(method, container, {
@@ -664,7 +667,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
             texts,
           });
         }
-      })
+      }
     );
     this.isInitialized = true;
   }
