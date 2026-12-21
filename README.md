@@ -629,9 +629,9 @@ The button opens the bank's page in a popup. What the host hears after the buyer
 
 On checkout-web v2, a buyer who closes the bank's popup without paying gets `purchase-failure` with `texts.paymentNotCompleted` after the SDK asks Billing about the order for about 8 s (a payment finished just before the close ends as `success`, a declined one with its decline), and can pay again with any method. The retry needs `redirect_payment_retry` on in Billing for the org; without it Billing answers 409 while the first payment is still waiting at the bank.
 
-If the browser blocks the popup (common in in-app browsers such as Instagram or TikTok), Primer opens the bank's page in the same tab. The SDK passes no return URL and does not resume a payment on return, so the buyer comes back to a fresh checkout and only Billing's webhook settles the payment. Check those browsers before sending their traffic to a checkout with iDEAL.
+If the browser blocks the popup (common in in-app browsers such as Instagram or TikTok), the bank's page opens without it. The SDK passes no return URL, so after paying there the buyer stays on Primer's "Please wait" page instead of coming back to the checkout, and only Billing's webhook settles the payment. Check those browsers before sending their traffic to a checkout with iDEAL.
 
-The SDK offers iDEAL whenever Primer does, recurring price points included: which sessions get it is the org's Primer checkout configuration. A subscription bought with iDEAL cannot be renewed through Primer yet (Adyen charges a renewal as SEPA Direct Debit and needs details Primer does not send), so keep iDEAL to one-off price points.
+The SDK offers iDEAL whenever Primer does, recurring price points included: which sessions get it is the org's Primer checkout configuration. Renewals and one-click upsells after an iDEAL payment are charged through the SEPA Direct Debit mandate it creates, so the Adyen store needs SEPA Direct Debit enabled.
 
 ### Local Currencies
 
