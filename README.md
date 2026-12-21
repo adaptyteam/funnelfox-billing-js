@@ -627,9 +627,9 @@ The button opens the bank's page in a popup. What the host hears after the buyer
 - **checkout-web v2**: when the buyer comes back through the bank's page, the SDK resumes the payment with Billing and reports what Billing answers, usually `success` right away. If Billing still reports the payment as processing, the attempt ends after 30 s with `purchase-failure` ("Payment is still processing"), as for any other method on this flow; the order settles later by webhook.
 - **Primer Checkout**: the outcome comes from our order, as for the other methods: `success`, or `onPending` while Billing has not confirmed it (see `checkOrderStatus()`).
 
-If the browser blocks the popup (common in in-app browsers such as Instagram or TikTok), Primer opens the bank's page in the same tab. The SDK passes no return URL and does not resume a payment on return, so the buyer comes back to a fresh checkout and only Billing's webhook settles the payment. Check those browsers before sending their traffic to a checkout with iDEAL.
+If the browser blocks the popup (common in in-app browsers such as Instagram or TikTok), the bank's page opens without it. The SDK passes no return URL, so after paying there the buyer stays on Primer's "Please wait" page instead of coming back to the checkout, and only Billing's webhook settles the payment. Check those browsers before sending their traffic to a checkout with iDEAL.
 
-The SDK offers iDEAL whenever Primer does, recurring price points included: which sessions get it is the org's Primer checkout configuration. A subscription bought with iDEAL cannot be renewed through Primer yet (Adyen charges a renewal as SEPA Direct Debit and needs details Primer does not send), so keep iDEAL to one-off price points.
+The SDK offers iDEAL whenever Primer does, recurring price points included: which sessions get it is the org's Primer checkout configuration. Renewals and one-click upsells after an iDEAL payment are charged through the SEPA Direct Debit mandate it creates, so the Adyen store needs SEPA Direct Debit enabled.
 
 ### Local Currencies
 
