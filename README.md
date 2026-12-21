@@ -620,9 +620,18 @@ By default, payment methods are shown in the order: Card, PayPal, Google Pay, Ap
 
 ### iDEAL
 
-iDEAL is offered when the org's Primer checkout has `ADYEN_IDEAL` for the session (Adyen processor, EUR). The built-in checkout shows it on its own; with `paymentButtonSelectors` pass an `ideal` container, otherwise iDEAL stays hidden so an existing page does not change when Primer starts offering it. The button opens the bank's page in a popup (or redirects where popups are blocked); the payment arrives as `pending` and settles by webhook. Its text is `texts.payWithIdeal`. Only one-off payments: iDEAL does not renew a subscription.
+iDEAL is offered when the org's Primer checkout has `ADYEN_IDEAL` for the session (Adyen processor, EUR). The built-in checkout shows it on its own; with `paymentButtonSelectors` pass an `ideal` container, otherwise iDEAL stays hidden so an existing page does not change when Primer starts offering it. Its text is `texts.payWithIdeal`. A click that Primer fails to start (for example the bank's page cannot be opened) ends with `purchase-failure`.
+
+The button opens the bank's page in a popup. What the host hears after the buyer pays depends on the flow:
+
+- **checkout-web v2**: when the buyer comes back through the bank's page, the SDK resumes the payment with Billing and reports what Billing answers, usually `success` right away. If Billing still reports the payment as processing, the attempt ends after 30 s with `purchase-failure` ("Payment is still processing"), as for any other method on this flow; the order settles later by webhook.
+- **Primer Checkout**: the outcome comes from our order, as for the other methods: `success`, or `onPending` while Billing has not confirmed it (see `checkOrderStatus()`).
 
 On checkout-web v2, a buyer who closes the bank's popup without paying gets `purchase-failure` with `texts.paymentNotCompleted` after the SDK asks Billing about the order for about 8 s (a payment finished just before the close ends as `success`, a declined one with its decline), and can pay again with any method. The retry needs `redirect_payment_retry` on in Billing for the org; without it Billing answers 409 while the first payment is still waiting at the bank.
+
+If the browser blocks the popup (common in in-app browsers such as Instagram or TikTok), Primer opens the bank's page in the same tab. The SDK passes no return URL and does not resume a payment on return, so the buyer comes back to a fresh checkout and only Billing's webhook settles the payment. Check those browsers before sending their traffic to a checkout with iDEAL.
+
+The SDK offers iDEAL whenever Primer does, recurring price points included: which sessions get it is the org's Primer checkout configuration. A subscription bought with iDEAL cannot be renewed through Primer yet (Adyen charges a renewal as SEPA Direct Debit and needs details Primer does not send), so keep iDEAL to one-off price points.
 
 ### Local Currencies
 
@@ -928,6 +937,7 @@ const mount = await Billing.mountWalletUpsell(container, {
   priceId: 'upsell_price',
   externalId: 'user_456',
   displayCurrency: 'EUR', // optional: the currency the upsell page showed
+  citCardNetworks: ['VISA'], // optional: mount only for wallets with these card networks
   clientMetadata: { ff_billing_reason: 'upsell' },
   style: {
     buttonType: 'plain',
@@ -957,7 +967,7 @@ if (mount.mounted) {
 Mount result:
 
 - `mounted: true` with `wallet` (`APPLE_PAY` or `GOOGLE_PAY`): the native button is shown.
-- `not_wallet`: the buyer's saved method is not a Primer wallet.
+- `not_wallet`: the buyer's saved method is not a Primer wallet, or `citCardNetworks` is set and the wallet's card network is not in it.
 - `wallet_unavailable`: the device cannot show the buyer's wallet. The other wallet is never offered instead.
 - `error` with `error`: a request failed (network, 5xx, `double_purchase`, `invalid_price`, `merchant_config_error`, rate limit) or the button could not be rendered.
 - The promise rejects only with `ValidationError`. With `mounted: false` nothing is left in `container`.
@@ -970,6 +980,8 @@ Handled by the SDK:
 - The wallet session is prepared again before it expires and when the tab becomes visible with little time left. A tap on a session about to expire is ignored and the button is replaced, so the next tap works.
 - When the backend reports the wallet session as no longer valid (nothing charged), the SDK prepares a new one and retries once with the same wallet payment, but only if the amount is unchanged. Otherwise, and when the wallet payment itself is rejected, the result is `error`.
 - If the session cannot be prepared again while the button is shown, `onResult` gets an `error` without a tap and the button is disabled.
+
+`citCardNetworks` (optional) is sent with every wallet session request as `cit_card_networks` whenever it is passed, `[]` included; left out, the field is not sent. Billing then prepares the session only for a wallet whose card network is in the list; for any other wallet the mount ends with `not_wallet`. `[]` means no filter: every wallet gets the button, as when the option is left out. A network Billing does not know (a typo such as `MASTER_CARD`) fails its validation, and the mount ends with `error`, not `not_wallet`. Here the list only decides which wallets get the button; it is not the `citCardNetworks` of `silentPurchase`, which on orgs with CIT by button asks for a CIT charge for those networks. Set the two lists independently: passing the wallet list to `silentPurchase` as well would make one-clicks on those networks CIT on such orgs.
 
 Style: `buttonType` `plain` | `buy` | `pay` | `continue` (a type the wallet does not have becomes `plain`; Apple Pay `continue` is drawn with Apple's `<apple-pay-button>`), `buttonColor` `black` | `white` | `white-outline` (Google Pay shows `white-outline` as `white`), `height` and `borderRadius` in px (default 54 and 28).
 
