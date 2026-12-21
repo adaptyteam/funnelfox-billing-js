@@ -277,6 +277,8 @@ export interface CheckoutRenderOptions {
   isPostalCodeRequired?: () => boolean;
   onMethodRender?: (method: PaymentMethod) => void;
   onMethodRenderError?: (method: PaymentMethod) => void;
+  /** A redirect method (iDEAL) could not start its flow after the buyer clicked it. */
+  onPaymentStartError?: (method: PaymentMethod, error: unknown) => void;
   onMethodsAvailable?: (methods: PaymentMethod[]) => void;
   /** Style for Primer hosted card inputs. Defaults to the classic input style. */
   cardInputStyle?: CheckoutStyle;

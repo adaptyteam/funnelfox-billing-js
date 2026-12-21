@@ -135,6 +135,17 @@ type OrderSettlementHandlers = {
   releaseLoader: () => void;
 };
 
+/**
+ * Card and iDEAL charge the amount of our client session, so a pending tax recalc must land first; wallets
+ * authorize the amount their sheet showed.
+ */
+function chargesSessionAmount(method: PaymentMethod | undefined): boolean {
+  return (
+    method === PaymentMethod.PAYMENT_CARD ||
+    method === PaymentMethod.ADYEN_IDEAL
+  );
+}
+
 class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   id: string;
   orgId: string;
@@ -434,8 +445,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.emit(EVENTS.ERROR, undefined);
         this.emit(EVENTS.START_PURCHASE, method, { orderId: this.orderId });
         // The amount is final once Primer opens the attempt: an approve after a change gets a conflict.
-        // Wallets authorize their own amount, as in the legacy flow.
-        if (method === PaymentMethod.PAYMENT_CARD) {
+        if (chargesSessionAmount(method)) {
           takeLoader();
           await this.flushTaxRecalc();
         }
@@ -1109,6 +1119,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         onMethodRender: this.handleMethodRender,
         onMethodsAvailable: this.handleMethodsAvailable,
         onMethodRenderError: this.handleMethodRenderError,
+        onPaymentStartError: this.handlePaymentStartError,
         cardInputStyle,
         primerCheckoutTokens,
         texts: resolveTexts(this.checkoutConfig.texts),
@@ -1116,6 +1127,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
     );
   }
+
+  private handlePaymentStartError = (
+    _method: PaymentMethod,
+    error: unknown
+  ) => {
+    if (this.isDestroyed) {
+      return;
+    }
+    this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error, this.orderId));
+  };
 
   private handleMethodRender = (method: PaymentMethod) => {
     this.reportLoad('ready', method);
@@ -1170,9 +1191,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     try {
       this.onLoaderChangeWithRace(true);
       this._setState('processing');
-      // Card charge must reflect the final entered address; wallets authorize their own amount, so
-      // only flush the pending recalc for card payments.
-      if (this.activePaymentMethodType === PaymentMethod.PAYMENT_CARD) {
+      if (chargesSessionAmount(this.activePaymentMethodType)) {
         await this.flushTaxRecalc();
       }
       const [radarSessionId, airwallexDeviceId] = await Promise.all([
@@ -1728,6 +1747,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let methodOptions: CheckoutRenderOptions = {
       onMethodRender: this.handleMethodRender,
       onMethodRenderError: this.handleMethodRenderError,
+      onPaymentStartError: this.handlePaymentStartError,
     };
 
     if (method === PaymentMethod.PAYMENT_CARD) {

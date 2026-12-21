@@ -17,7 +17,8 @@ jest.mock('../src/skins/card/template.html', () => ({
     ),
 }));
 
-const { APPLE_PAY, GOOGLE_PAY, PAYPAL, PAYMENT_CARD } = PaymentMethod;
+const { ADYEN_IDEAL, APPLE_PAY, GOOGLE_PAY, PAYPAL, PAYMENT_CARD } =
+  PaymentMethod;
 
 beforeEach(() => {
   document.body.innerHTML = '<div id="canvas"></div>';
@@ -106,6 +107,22 @@ test('wallet stand-ins show the words of the button type the checkout gets and t
     text: 'Pay with',
     logos: 1,
   });
+});
+
+test('iDEAL is drawn as the iDEAL button the checkout shows, not as a wallet stand-in', async () => {
+  await renderCheckoutTemplatePreview(canvas(), {
+    template: 'express',
+    methods: [ADYEN_IDEAL, PAYMENT_CARD],
+    texts: { payWithIdeal: 'Betalen met iDEAL' },
+  });
+  const root = canvas().querySelector<HTMLElement>('.ff-tpl');
+  const ideal = root.querySelector<HTMLButtonElement>(
+    '.ff-tpl-method--adyen-ideal .ff-redirect-method-button'
+  );
+  expect(ideal.dataset.method).toBe(ADYEN_IDEAL);
+  expect(ideal.querySelector('span').textContent).toBe('Betalen met iDEAL');
+  expect(root.querySelector('.ff-tpl-preview-wallet')).toBeNull();
+  expect(root.textContent).not.toContain('PayPal');
 });
 
 test('the cleanup removes the preview and two previews do not collide', async () => {

@@ -1,9 +1,13 @@
 import '../src/index';
 import PrimerWrapper from '../src/primer-wrapper';
 import { PaymentMethod } from '../src/enums';
-import { ALLOWED_PAYMENT_METHODS } from '../src/constants';
-import type { PaymentButtonElements } from '../src/types';
+import { ALLOWED_PAYMENT_METHODS, EVENTS } from '../src/constants';
 import { DEFAULT_TEXTS } from '../src/texts';
+import CheckoutInstance from '../src/checkout';
+import type {
+  CheckoutConfigWithCallbacks,
+  PaymentButtonElements,
+} from '../src/types';
 
 function redirectHeadless(
   start = jest.fn().mockResolvedValue(undefined),
@@ -154,6 +158,91 @@ describe('iDEAL', () => {
     await wrapper.destroy();
     expect(node.querySelector('button')).toBeNull();
   });
+
+  it('hands a failed start to the checkout instead of only logging it', async () => {
+    const wrapper = new PrimerWrapper();
+    const failure = new Error('popup failed');
+    const { headless } = redirectHeadless(jest.fn().mockRejectedValue(failure));
+    (wrapper as any).currentHeadless = Promise.resolve(headless);
+    const node = host();
+    const onPaymentStartError = jest.fn();
+
+    await wrapper.initMethod(PaymentMethod.ADYEN_IDEAL, node, {
+      onMethodRender: noop,
+      onMethodRenderError: noop,
+      onPaymentStartError,
+    } as any);
+    node.querySelector<HTMLButtonElement>('button')!.click();
+    await flush();
+
+    expect(onPaymentStartError).toHaveBeenCalledWith(
+      PaymentMethod.ADYEN_IDEAL,
+      failure
+    );
+  });
+
+  it('a failed start reaches the host as purchase-failure', () => {
+    const checkout = new CheckoutInstance({
+      orgId: 'org',
+      checkoutConfig: {
+        customer: {},
+      } as unknown as CheckoutConfigWithCallbacks,
+    });
+    checkout.orderId = 'o1';
+    const onFailure = jest.fn();
+    checkout.on(EVENTS.PURCHASE_FAILURE, onFailure);
+
+    (checkout as any).handlePaymentStartError(
+      PaymentMethod.ADYEN_IDEAL,
+      new Error('popup failed')
+    );
+
+    expect(onFailure).toHaveBeenCalledTimes(1);
+    expect(onFailure.mock.calls[0][0].message).toBe('popup failed');
+  });
+
+  it.each([
+    [PaymentMethod.ADYEN_IDEAL, true],
+    [PaymentMethod.PAYMENT_CARD, true],
+    [PaymentMethod.APPLE_PAY, false],
+  ])(
+    'a pending tax recalc lands before the %s payment is created: %s',
+    async (method, flushes) => {
+      const checkout = new CheckoutInstance({
+        orgId: 'org',
+        checkoutConfig: {
+          customer: {},
+        } as unknown as CheckoutConfigWithCallbacks,
+      });
+      checkout.orderId = 'o1';
+      const internals = checkout as any;
+      internals.activePaymentMethodType = method;
+      const calls: string[] = [];
+      internals.flushTaxRecalc = jest.fn(async () => {
+        calls.push('flush');
+      });
+      checkout.apiClient.createPayment = jest.fn(async () => {
+        calls.push('create_payment');
+        return {
+          status: 'success',
+          data: { order_id: 'o1', checkout_status: 'succeeded' },
+        };
+      }) as any;
+
+      await internals.handleTokenizeSuccess(
+        { token: 'tok' },
+        {
+          handleSuccess: jest.fn(),
+          handleFailure: jest.fn(),
+          continueWithNewClientToken: jest.fn(),
+        }
+      );
+
+      expect(calls).toEqual(
+        flushes ? ['flush', 'create_payment'] : ['create_payment']
+      );
+    }
+  );
 
   it('reports a render error when Primer has no manager for it', async () => {
     const wrapper = new PrimerWrapper();

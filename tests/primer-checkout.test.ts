@@ -1317,3 +1317,50 @@ test('theme tokens from the skin are on the checkout element before the card inp
   ).toBe('#f1f2f5');
   await wrapper.destroy();
 });
+
+test.each([
+  ['an iDEAL container', true],
+  ['no iDEAL container', false],
+])(
+  'iDEAL from Primer is mounted as its payment method only with %s',
+  async (_label, withContainer) => {
+    const wrapper = new PrimerCheckoutWrapper({} as never);
+    const container = document.createElement('div');
+    const ideal = document.createElement('div');
+    const paypal = document.createElement('div');
+    document.body.append(container, ideal, paypal);
+    const onMethodsAvailable = jest.fn();
+    const rendering = wrapper.renderCheckout('token-ideal', {} as never, {
+      container,
+      paymentButtonElements: {
+        paypal,
+        googlePay: null,
+        applePay: null,
+        ideal: withContainer ? ideal : undefined,
+      },
+      onMethodsAvailable,
+    });
+    await until(() => !!document.querySelector('primer-checkout'));
+    dispatch('primer:ready', primerApi);
+    dispatch('primer:methods-update', [
+      { type: 'PAYPAL' },
+      { type: 'ADYEN_IDEAL' },
+    ]);
+    await rendering;
+
+    const expected = withContainer
+      ? [PaymentMethod.PAYPAL, PaymentMethod.ADYEN_IDEAL]
+      : [PaymentMethod.PAYPAL];
+    expect(onMethodsAvailable).toHaveBeenCalledWith(expected);
+    expect(
+      document.querySelectorAll('primer-payment-method[type="ADYEN_IDEAL"]')
+    ).toHaveLength(withContainer ? 1 : 0);
+    expect(
+      ideal.querySelector('primer-payment-method[type="ADYEN_IDEAL"]') !== null
+    ).toBe(withContainer);
+    expect(
+      paypal.querySelector('primer-payment-method[type="PAYPAL"]')
+    ).not.toBeNull();
+    await wrapper.destroy();
+  }
+);

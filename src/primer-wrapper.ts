@@ -243,11 +243,13 @@ class PrimerWrapper implements PrimerWrapperInterface {
       htmlNode,
       onMethodRenderError,
       onMethodRender,
+      onPaymentStartError,
       text,
     }: {
       htmlNode: HTMLElement;
       onMethodRenderError: (method: PaymentMethod) => void;
       onMethodRender: (method: PaymentMethod) => void;
+      onPaymentStartError?: (method: PaymentMethod, error: unknown) => void;
       text: string;
     }
   ): Promise<PaymentMethodInterface> {
@@ -278,6 +280,10 @@ class PrimerWrapper implements PrimerWrapperInterface {
           return;
         }
         pmManager.start().catch(error => {
+          if (onPaymentStartError) {
+            onPaymentStartError(method, error);
+            return;
+          }
           // eslint-disable-next-line no-console
           console.error(`Failed to start ${method}`, error);
         });
@@ -347,6 +353,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
           method === PaymentMethod.ADYEN_IDEAL
             ? await this.renderRedirectButton(method, {
                 ...renderOptions,
+                onPaymentStartError: options.onPaymentStartError,
                 text: (options.texts ?? DEFAULT_TEXTS).payWithIdeal,
               })
             : await this.renderButton(method, renderOptions);
@@ -619,6 +626,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
       onInputChange,
       onMethodRender,
       onMethodRenderError,
+      onPaymentStartError,
       onMethodsAvailable,
       onCardInputValueChange,
       isCardholderNameRequired,
@@ -664,6 +672,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
           return this.initMethod(method, buttonElement, {
             onMethodRender,
             onMethodRenderError,
+            onPaymentStartError,
             texts,
           });
         }
