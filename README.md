@@ -624,7 +624,7 @@ iDEAL is offered when the org's Primer checkout has `ADYEN_IDEAL` for the sessio
 
 The button opens the bank's page in a popup. What the host hears after the buyer pays depends on the flow:
 
-- **checkout-web v2**: when the buyer comes back through the bank's page, the SDK resumes the payment with Billing and reports what Billing answers, usually `success` right away. If Billing still reports the payment as processing, the attempt ends after 30 s with `purchase-failure` ("Payment is still processing"), as for any other method on this flow; the order settles later by webhook.
+- **checkout-web v2**: when the buyer comes back through the bank's page, the SDK resumes the payment with Billing and reports what Billing answers, usually `success` right away. If Billing still reports the payment as processing, `purchase-completed` fires and the state returns to `ready` right away, so that event is not the final outcome here: the attempt ends after 30 s with `purchase-failure` ("Payment is still processing"), as for any other method on this flow, and the order settles later by webhook.
 - **Primer Checkout**: the outcome comes from our order, as for the other methods: `success`, or `onPending` while Billing has not confirmed it (see `checkOrderStatus()`).
 
 If the browser blocks the popup (common in in-app browsers such as Instagram or TikTok), the bank's page opens without it. The SDK passes no return URL, so after paying there the buyer stays on Primer's "Please wait" page instead of coming back to the checkout, and only Billing's webhook settles the payment. Check those browsers before sending their traffic to a checkout with iDEAL.
