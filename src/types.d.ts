@@ -940,6 +940,7 @@ export declare function getAvailableStripePaymentMethods(
 
 // Billing namespace
 export declare const Billing: {
+  readonly supportsCheckoutGrant: boolean;
   configure: typeof configure;
   createCheckout: typeof createCheckout;
   createClientSession: typeof createClientSession;

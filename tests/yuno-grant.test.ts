@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { PaymentMethod } from '../src/enums';
+import type { Billing } from '../src/types';
 import {
   Shop,
   setup,
@@ -62,7 +63,9 @@ async function rejectPrivately(
 }
 
 test('a host can verify grant support before it creates a test customer', () => {
-  expect(shop.Billing).toHaveProperty('supportsCheckoutGrant', true);
+  const supported: typeof Billing.supportsCheckoutGrant =
+    shop.Billing.supportsCheckoutGrant;
+  expect(supported).toBe(true);
   expect(window.Billing).toBe(shop.Billing);
   expect(shop.matching(session)).toHaveLength(0);
 });
