@@ -372,6 +372,8 @@ function toPrimerOptions(options: CheckoutOptions) {
     // Our skin renders its own cardholder input and validates it; Primer only receives the value, through its
     // hosted name input, which the card form mounts out of sight.
     card: { cardholderName: { visible: true, required: false } },
+    // Without a return URL primer-js silently drops every redirect method (iDEAL) from the list.
+    redirect: { returnUrl: window.location.href },
     applePay: {
       buttonOptions: {
         type: options.applePay?.buttonType,

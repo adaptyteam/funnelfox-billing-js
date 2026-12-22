@@ -843,6 +843,17 @@ test('Primer gets the submit to highlight its inputs, but no payment starts whil
   ).toEqual({ cardholderName: { visible: true, required: false } });
 });
 
+test('Primer Checkout gets a return URL, without which it drops redirect methods such as iDEAL', async () => {
+  await renderCard();
+  expect(
+    (
+      document.querySelector('primer-checkout') as HTMLElement & {
+        options?: { redirect?: unknown };
+      }
+    ).options?.redirect
+  ).toEqual({ returnUrl: window.location.href });
+});
+
 function startPayment(paymentMethodType: string) {
   const detail = {
     paymentMethodType,
