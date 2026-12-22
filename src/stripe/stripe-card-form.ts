@@ -1,3 +1,4 @@
+import type { Mount } from '../mount';
 import { getStripe } from './stripe-loader';
 import { resolveTaxDisplay } from '../utils/helpers';
 import { toPaymentFailure } from '../utils/payment-failure';
@@ -30,6 +31,7 @@ export async function mountStripeCardForm(
     | 'onTaxError'
   > & {
     apiClient: APIClient;
+    mount?: Mount;
     invalidateSession?: () => void;
   }
 ): Promise<StripeCardForm> {
@@ -48,6 +50,7 @@ export async function mountStripeCardForm(
   if (!stripe) throw new Error('Failed to load Stripe');
 
   // Remounting (e.g. picking another price) must replace the form, not stack a second one.
+  params.mount?.checkAttachment();
   element.replaceChildren();
 
   const stripeElements = stripe.elements({
@@ -162,6 +165,7 @@ export async function mountStripeCardForm(
     }
   };
 
+  params.mount?.checkAttachment();
   paymentElement.mount(element);
 
   if (taxEnabled && collectLocation) {
@@ -208,24 +212,34 @@ export async function mountStripeCardForm(
   }
   if (taxEnabled && collectLocation) void runRecalc();
 
-  await new Promise<void>((resolve, reject) => {
-    paymentElement.once('ready', () => resolve());
-    // 'loaderror' is a valid Stripe event but not yet in the @stripe/stripe-js types
-    paymentElement.once('loaderror', e => reject(e.error));
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      paymentElement.once('ready', () => resolve());
+      // 'loaderror' is a valid Stripe event but not yet in the @stripe/stripe-js types
+      paymentElement.once('loaderror', e => reject(e.error));
+    });
 
-  params.onRenderSuccess?.();
+    params.mount?.checkAttachment();
+    params.onRenderSuccess?.();
+  } catch (error) {
+    paymentElement.destroy?.();
+    throw error;
+  }
 
   return {
     submit: async () => {
+      params.mount?.check();
+      let settle: () => void;
       params.onLoaderChange?.(true);
       try {
         // Flush any pending debounce so the charge reflects the final entered country + postal code.
         if (taxEnabled && collectLocation) await flushTaxRecalc();
 
+        params.mount?.check();
         const { error: submitError } = await stripeElements.submit();
         if (submitError) throw submitError;
 
+        params.mount?.check();
         const { error, paymentMethod } = await stripe.createPaymentMethod({
           elements: stripeElements,
           // Supply the address fields we hid on the Payment Element (fields=never); Stripe requires
@@ -249,7 +263,7 @@ export async function mountStripeCardForm(
           taxCalc.country === finalCountry &&
           taxCalc.postal === finalPostal;
 
-        const raw = await params.apiClient.createPayment({
+        const payment = {
           orderId: order_id,
           paymentMethodToken: paymentMethod.id,
           email: params.email,
@@ -257,7 +271,9 @@ export async function mountStripeCardForm(
           postalCode: finalPostal,
           taxCalculationId: calcIdMatchesAddress ? taxCalc!.id : undefined,
           clientMetadata: params.clientMetadata,
-        });
+        };
+        settle = params.mount?.dispatch();
+        const raw = await params.apiClient.createPayment(payment);
         const result = params.apiClient.processPaymentResponse(raw);
 
         if (result.type === 'action_required') {
@@ -267,11 +283,16 @@ export async function mountStripeCardForm(
           if (actionError) throw actionError;
         }
 
+        if (result.type !== 'processing') settle?.();
         params.invalidateSession?.();
         params.onPaymentSuccess?.(paymentMethod, order_id);
       } catch (err) {
-        params.onPaymentFail?.(toPaymentFailure(err));
-        throw err;
+        const failure =
+          !settle && params.mount && !params.mount.active
+            ? new Error('Checkout no longer active')
+            : err;
+        params.onPaymentFail?.(toPaymentFailure(failure));
+        throw failure;
       } finally {
         params.onLoaderChange?.(false);
       }

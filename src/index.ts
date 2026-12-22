@@ -42,6 +42,7 @@ export async function renderCheckoutTemplatePreview(
 }
 
 export const Billing = {
+  supportsCheckoutGrant: true,
   configure: api.configure,
   createCheckout: api.createCheckout,
   createClientSession: api.createClientSession,

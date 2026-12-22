@@ -17,6 +17,7 @@ type EventHandler<
     : (...args: [TEventMap[K]]) => void;
 
 class EventEmitter<TEventMap extends DefaultEventMap = DefaultEventMap> {
+  protected privateEvents = false;
   private _events: Map<string, Function[]>;
 
   constructor() {
@@ -46,7 +47,7 @@ class EventEmitter<TEventMap extends DefaultEventMap = DefaultEventMap> {
     }
     const onceWrapper = (...args: Parameters<EventHandler<TEventMap, K>>) => {
       this.off(eventName, onceWrapper as EventHandler<TEventMap, K>);
-      handler.apply(this, args);
+      return handler.apply(this, args);
     };
     return this.on(eventName, onceWrapper as EventHandler<TEventMap, K>);
   }
@@ -83,8 +84,11 @@ class EventEmitter<TEventMap extends DefaultEventMap = DefaultEventMap> {
     const handlers = this._events.get(eventName as string)!.slice();
     for (const handler of handlers) {
       try {
-        handler.apply(this, args);
+        const result = handler.apply(this, args);
+        if (this.privateEvents)
+          void Promise.resolve(result).catch(() => undefined);
       } catch (error) {
+        if (this.privateEvents) continue;
         // eslint-disable-next-line no-console
         console.warn(
           `Error in event handler for "${String(eventName)}":`,

@@ -48,8 +48,32 @@ function parseRetryAfter(response: Response): number | null {
   return Math.min(seconds * 1000, DEFAULTS.MAX_RETRY_AFTER);
 }
 
+class InvalidSession extends Error {
+  constructor() {
+    super('Invalid checkout session');
+  }
+}
+
 function retryAfterMs(error: unknown): number | null {
+  if (error instanceof InvalidSession) throw error;
   return error instanceof APIError ? error.retryAfterMs : null;
+}
+
+export function hasDescriptor(value: unknown): boolean {
+  return (value as { data?: { yuno?: unknown } })?.data?.yuno != null;
+}
+
+function legacySession(value: unknown, primer = true) {
+  const response = value as CreateClientSessionResponse;
+  const token = response?.data?.client_token;
+  if (
+    hasDescriptor(response) ||
+    (primer &&
+      response?.status === 'success' &&
+      (typeof token !== 'string' || !token.trim()))
+  )
+    throw new InvalidSession();
+  return response;
 }
 
 class APIClient {
@@ -81,7 +105,7 @@ class APIClient {
       return await retry(
         async () => {
           return await withTimeout(
-            this._makeRequest(url, requestOptions),
+            this._makeRequest(url, requestOptions, endpoint),
             this.timeout,
             'Request timed out'
           );
@@ -91,6 +115,7 @@ class APIClient {
         retryAfterMs
       );
     } catch (error: unknown) {
+      if (error instanceof InvalidSession) throw error;
       if (error instanceof Error && error.name === 'APIError') {
         throw error;
       }
@@ -122,11 +147,12 @@ class APIClient {
     };
 
     try {
-      const request = this._makeRequest(url, requestOptions);
+      const request = this._makeRequest(url, requestOptions, endpoint);
       return await (timeoutMs
         ? withTimeout(request, timeoutMs, 'Request timed out')
         : request);
     } catch (error: unknown) {
+      if (error instanceof InvalidSession) throw error;
       if (error instanceof APIError) {
         // Same instance, enriched: _makeRequest leaves errorCode empty; fill it from the body.
         error.errorCode ??= getResponseErrorCodes(error.response)[0] ?? null;
@@ -139,7 +165,7 @@ class APIClient {
     }
   }
 
-  async _makeRequest(url: string, options: RequestInit) {
+  async _makeRequest(url: string, options: RequestInit, endpoint?: string) {
     let response: Response;
     try {
       response = await fetch(url, options);
@@ -157,6 +183,14 @@ class APIClient {
       throw new APIError('Invalid JSON response', response.status, {});
     }
 
+    if (
+      !response.ok &&
+      (endpoint === API_ENDPOINTS.CREATE_CLIENT_SESSION ||
+        endpoint === API_ENDPOINTS.CREATE_SIMPLE_CLIENT_SESSION) &&
+      hasDescriptor(data)
+    )
+      throw new InvalidSession();
+
     if (!response.ok) {
       const d = data as {
         error?: { msg: string }[];
@@ -170,9 +204,7 @@ class APIClient {
     return data;
   }
 
-  async createClientSession(
-    params: CreateClientSessionOptions
-  ): Promise<CreateClientSessionResponse> {
+  private sessionPayload(params: CreateClientSessionOptions) {
     const payload: CreateClientSessionRequest = {
       region: params.region || 'default',
       integration_type: params.integration ?? 'primer',
@@ -192,10 +224,63 @@ class APIClient {
     if (displayCountry) {
       payload.display_country_code = displayCountry;
     }
-    return (await this.request(API_ENDPOINTS.CREATE_CLIENT_SESSION, {
+    return payload;
+  }
+
+  async createClientSession(
+    params: CreateClientSessionOptions
+  ): Promise<CreateClientSessionResponse> {
+    const response = await this.request(API_ENDPOINTS.CREATE_CLIENT_SESSION, {
       method: 'POST',
-      body: JSON.stringify(payload),
-    })) as CreateClientSessionResponse;
+      body: JSON.stringify(this.sessionPayload(params)),
+    });
+    return legacySession(response, params.integration !== 'stripe');
+  }
+
+  async negotiateCard(
+    params: CreateClientSessionOptions,
+    lifetime: AbortSignal,
+    checkoutGrant?: string
+  ) {
+    const body = JSON.stringify({
+      ...this.sessionPayload(params),
+      yuno_card_v2: true,
+      yuno_checkout_grant: checkoutGrant,
+    });
+    return retry(
+      async () => {
+        if (lifetime.aborted) throw new InvalidSession();
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        lifetime.addEventListener('abort', abort);
+        const timer = setTimeout(abort, this.timeout);
+        try {
+          return (await Promise.race([
+            this.requestOnce(API_ENDPOINTS.CREATE_CLIENT_SESSION, {
+              method: 'POST',
+              redirect: 'error',
+              cache: 'no-store',
+              body,
+              signal: controller.signal,
+            }),
+            new Promise<never>((_, reject) =>
+              controller.signal.addEventListener('abort', () =>
+                reject(new Error('Session expired'))
+              )
+            ),
+          ])) as CreateClientSessionResponse;
+        } finally {
+          clearTimeout(timer);
+          lifetime.removeEventListener('abort', abort);
+        }
+      },
+      this.retryAttempts,
+      DEFAULTS.RETRY_BASE_DELAY,
+      error => {
+        if (lifetime.aborted) throw new InvalidSession();
+        return retryAfterMs(error);
+      }
+    );
   }
 
   async updateClientSession(params: {
@@ -507,10 +592,14 @@ class APIClient {
     if (params.countryCode) {
       payload.country_code = params.countryCode;
     }
-    return (await this.request(API_ENDPOINTS.CREATE_SIMPLE_CLIENT_SESSION, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    })) as CreateClientSessionResponse;
+    const response = await this.request(
+      API_ENDPOINTS.CREATE_SIMPLE_CLIENT_SESSION,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    return legacySession(response);
   }
 }
 

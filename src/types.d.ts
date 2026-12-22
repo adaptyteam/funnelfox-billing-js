@@ -317,6 +317,7 @@ export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
 export interface CreateCheckoutOptions extends CheckoutConfigWithCallbacks {
   orgId: string;
   apiConfig?: APIConfig;
+  checkoutGrant?: string;
 }
 
 export type OrderCheckResult = 'succeeded' | 'failed' | 'processing';

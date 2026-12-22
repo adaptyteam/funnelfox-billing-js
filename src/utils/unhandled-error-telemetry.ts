@@ -34,6 +34,16 @@ const recentSignatures = new Map<string, number>();
 const DEDUPE_WINDOW_MS = 3000;
 
 let isListening = false;
+let suppressed = 0;
+
+export function suppressWindowReports() {
+  suppressed++;
+  let active = true;
+  return () => {
+    if (active) suppressed--;
+    active = false;
+  };
+}
 
 export function startUnhandledErrorTelemetry(
   scope: TelemetryScope
@@ -79,6 +89,7 @@ function detachListeners(): void {
 }
 
 function handleWindowError(event: ErrorEvent): void {
+  if (suppressed) return;
   const normalized = normalizeError(
     event.error || event.message || 'Unhandled browser error',
     'UNHANDLED_ERROR'
@@ -93,6 +104,7 @@ function handleWindowError(event: ErrorEvent): void {
 }
 
 function handleUnhandledRejection(event: PromiseRejectionEvent): void {
+  if (suppressed) return;
   const normalized = normalizeError(
     event.reason || 'Unhandled promise rejection',
     'UNHANDLED_REJECTION'

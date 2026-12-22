@@ -22,6 +22,7 @@ export const renderLoader = (
   } else {
     loaderContainer.innerHTML = loaderConfig.html;
   }
+  return loaderContainer.firstElementChild;
 };
 
 export const hideLoader = () => {

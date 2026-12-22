@@ -22,6 +22,7 @@ export default {
     },
   },
   transform: {
+    '^.+\\.html$': '<rootDir>/tests/helpers/html.cjs',
     '^.+\\.(ts|tsx)$': [
       'ts-jest',
       {
@@ -32,6 +33,6 @@ export default {
   },
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
-    '\\.(css|html)$': '<rootDir>/tests/__mocks__/fileMock.js',
+    '\\.css$': '<rootDir>/tests/__mocks__/fileMock.js',
   },
 };
