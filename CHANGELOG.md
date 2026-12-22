@@ -350,3 +350,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.19.3] - 2026-12-18
 
 - Checkout template preview (`renderCheckoutTemplatePreview`): the Apple Pay, Google Pay and PayPal stand-ins show the wallet wordmark after the words of the button type, like the real buttons, instead of plain text. The live checkout is unchanged. (FFB-1299)
+
+## [Unreleased]
+
+- Stripe card form: Stripe Link shows when the org has "Stripe Link at checkout" on. The form read `is_link_enabled`, a field Billing has never sent, instead of `stripe_link_enabled`, so Link never appeared. Needs the backend that accepts Link payments and renewals: with an older one a payment with Link is refused.

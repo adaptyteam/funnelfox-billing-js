@@ -38,7 +38,7 @@ export async function mountStripeCardForm(
     amount,
     currency,
     order_id,
-    is_link_enabled,
+    stripe_link_enabled,
     amount_total,
   } = session.data;
   // Tax flow is driven by the tenant setting (session.tax_enabled); enableTax is a legacy override.
@@ -55,7 +55,7 @@ export async function mountStripeCardForm(
     amount,
     currency,
     paymentMethodCreation: 'manual',
-    paymentMethodTypes: is_link_enabled ? ['card', 'link'] : ['card'],
+    paymentMethodTypes: stripe_link_enabled ? ['card', 'link'] : ['card'],
     appearance: params.appearance,
   });
 
