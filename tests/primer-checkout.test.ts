@@ -30,6 +30,7 @@ jest.mock('../src/constants', () => {
     ORDER_STATUS_POLL_ATTEMPTS: 3,
     PENDING_ORDER_POLL_INTERVAL_MS: 1,
     PENDING_ORDER_POLL_ATTEMPTS: 5,
+    REDIRECT_CLOSED_POLL_INTERVAL_MS: 1,
   };
 });
 
@@ -1109,6 +1110,106 @@ describe('a buyer who leaves for the bank page and comes back', () => {
     expect(resumeCheckout()).toBeNull();
     expect(onLoaderChange).not.toHaveBeenCalledWith(true);
     expect(window.location.href).toBe('http://localhost/funnel/pay');
+  });
+});
+
+describe("a buyer who closes the bank's popup", () => {
+  const idealMethods = [{ type: 'PAYMENT_CARD' }, { type: 'ADYEN_IDEAL' }];
+
+  function closePopup() {
+    dispatch('primer:payment-cancel', {
+      paymentMethodType: 'ADYEN_IDEAL',
+      payment: { id: 'pay-ideal', orderId: 'order-1' },
+    });
+  }
+
+  test('without paying, the attempt ends as not completed and the buyer can pay again', async () => {
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'processing' })
+    );
+    const onPaymentFail = jest.fn();
+    const onPaymentCancel = jest.fn();
+    await renderMethod(
+      { onPaymentFail, onPaymentCancel },
+      PaymentMethod.ADYEN_IDEAL,
+      idealMethods
+    );
+
+    await pay(lastCheckout(), 'ADYEN_IDEAL');
+    closePopup();
+
+    await until(() => onPaymentFail.mock.calls.length > 0);
+    expect(onPaymentFail.mock.calls[0][0]).toMatchObject({
+      message: 'The payment was not completed. Please try again.',
+    });
+    expect(onPaymentCancel).not.toHaveBeenCalled();
+    expect(orderStatusRequests()).toHaveLength(5);
+
+    const retry = await beginPayment(lastCheckout(), 'ADYEN_IDEAL');
+    expect(retry.continuePaymentCreation).toHaveBeenCalledTimes(1);
+  });
+
+  test('a payment finished just before the popup closed is reported as paid', async () => {
+    const onPaymentSuccess = jest.fn();
+    const onPaymentCancel = jest.fn();
+    await renderMethod(
+      { onPaymentSuccess, onPaymentCancel },
+      PaymentMethod.ADYEN_IDEAL,
+      idealMethods
+    );
+
+    await pay(lastCheckout(), 'ADYEN_IDEAL');
+    closePopup();
+
+    await until(() => onPaymentSuccess.mock.calls.length > 0);
+    expect(onPaymentSuccess).toHaveBeenCalledWith({
+      orderId: 'order-1',
+      status: 'succeeded',
+    });
+    expect(onPaymentCancel).not.toHaveBeenCalled();
+  });
+
+  test('a payment the bank declined is reported with its decline', async () => {
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({
+        checkout_status: 'failed',
+        failed_message_for_user: 'Declined by the bank',
+      })
+    );
+    const onPaymentFail = jest.fn();
+    await renderMethod(
+      { onPaymentFail },
+      PaymentMethod.ADYEN_IDEAL,
+      idealMethods
+    );
+
+    await pay(lastCheckout(), 'ADYEN_IDEAL');
+    closePopup();
+
+    await until(() => onPaymentFail.mock.calls.length > 0);
+    expect(onPaymentFail.mock.calls[0][0]).toMatchObject({
+      message: 'Declined by the bank',
+    });
+  });
+
+  test('closing it before our backend approved the payment is a plain cancel', async () => {
+    const onPaymentCancel = jest.fn();
+    const onPaymentFail = jest.fn();
+    await renderMethod(
+      { onPaymentCancel, onPaymentFail },
+      PaymentMethod.ADYEN_IDEAL,
+      idealMethods
+    );
+
+    await beginPayment(lastCheckout(), 'ADYEN_IDEAL');
+    closePopup();
+    await flush();
+
+    expect(onPaymentCancel).toHaveBeenCalledTimes(1);
+    expect(onPaymentFail).not.toHaveBeenCalled();
+    expect(orderStatusRequests()).toHaveLength(0);
   });
 });
 

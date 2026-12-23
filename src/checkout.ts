@@ -457,6 +457,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     // Destroying this instance clears its order, while Primer still asks it to approve the payment it started.
     let attemptOrder: { orderId: string; clientToken: string } | undefined;
     let attemptMethod: PaymentMethod | undefined;
+    // The bank's page is open once our backend approved the payment; closing it then is not a plain cancel.
+    let isAtBank = false;
     return {
       beforePayment: async method => {
         if (this.isOrderPending) {
@@ -469,6 +471,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           clientToken: this.clientToken as string,
         };
         attemptMethod = method;
+        isAtBank = false;
         this.isPaymentAttemptOpen = true;
         this.activePaymentMethodType = method;
         this.emit(EVENTS.ERROR, undefined);
@@ -503,13 +506,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         // On mobile Primer leaves the page for the bank's one; the page the buyer comes back to finishes this order.
         if (attemptMethod === PaymentMethod.ADYEN_IDEAL) {
           saveRedirectOrder(this.orgId, this.orderId as string);
+          isAtBank = true;
         }
       },
       onSuccess: () => {
+        isAtBank = false;
         clearRedirectOrder();
         void this.settleOrder(finish, releaseLoader);
       },
       onFailure: async (approvalError, paymentCreated) => {
+        isAtBank = false;
         clearRedirectOrder();
         if (this.isDestroyed) {
           return;
@@ -545,6 +551,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       },
       onCancel: () => {
         clearRedirectOrder();
+        if (isAtBank) {
+          isAtBank = false;
+          void this.settleClosedBankPage(finish, releaseLoader);
+          return;
+        }
         this.emit(EVENTS.PURCHASE_CANCELLED);
         finish();
       },
@@ -614,6 +625,51 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     } finally {
       releaseRedirectReturn(this, finished);
     }
+  }
+
+  /**
+   * Primer Checkout reports the bank's popup closed as a cancel, while the payment it created waits at the bank. The
+   * buyer may have paid just before closing it, so Billing is asked briefly, and the session's other methods wait
+   * for the answer; an unpaid attempt ends as not completed and the buyer can pay again.
+   */
+  private async settleClosedBankPage(
+    finish: () => void,
+    releaseLoader: () => void
+  ) {
+    const primerWrapper = this.primerWrapper as PrimerCheckoutWrapper;
+    primerWrapper.holdPayments(true);
+    try {
+      const status = await this.waitForOrder(
+        REDIRECT_CLOSED_POLL_ATTEMPTS,
+        REDIRECT_CLOSED_POLL_INTERVAL_MS
+      );
+      if (this.isDestroyed) {
+        this.isPaymentAttemptOpen = false;
+        return;
+      }
+      if (status === 'succeeded') {
+        this.completeOrder();
+        releaseLoader();
+        return;
+      }
+      this.emitPaymentNotCompleted();
+    } catch (error: unknown) {
+      if (this.isDestroyed) {
+        this.isPaymentAttemptOpen = false;
+        return;
+      }
+      if (isCancelledOrder(error)) {
+        this.emitPaymentNotCompleted();
+      } else {
+        this.emit(
+          EVENTS.PURCHASE_FAILURE,
+          toPaymentFailure(error, this.orderId)
+        );
+      }
+    } finally {
+      primerWrapper.holdPayments(false);
+    }
+    finish();
   }
 
   /** Syncs the order from Primer, so the purchase exists before the host reacts and does not wait for the webhook. */
