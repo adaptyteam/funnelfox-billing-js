@@ -457,7 +457,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.scheduleTaxRecalc();
       }
     } catch (error) {
-      console.warn('[funnelfox-billing] Primer client session renewal failed', error);
+      console.warn(
+        '[funnelfox-billing] Primer client session renewal failed',
+        error
+      );
     }
   }
 
