@@ -4,7 +4,7 @@ import CheckoutInstance, {
 } from './checkout';
 import APIClient from './api-client';
 import { DEFAULTS } from './constants';
-import { CheckoutError } from './errors';
+import { CheckoutError, PaymentMethodUnavailableError } from './errors';
 import sessionService, {
   type SessionParams,
 } from './shared/services/session-service';
@@ -86,6 +86,9 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
       return await checkout.initMethod(method, htmlNode, callbacks);
     } catch (error) {
       this.members.delete(checkout);
+      if (error instanceof PaymentMethodUnavailableError) {
+        throw error;
+      }
       checkout.reportLoadFailure(error);
       getErrorImage(this.options.orgId, {
         baseUrl: this.options.baseUrl,

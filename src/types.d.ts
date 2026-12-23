@@ -518,6 +518,12 @@ export declare class PrimerError extends FunnefoxSDKError {
   constructor(message: string, primerError?: unknown);
 }
 
+/** The session does not offer this payment method, e.g. iDEAL outside EUR. */
+export declare class PaymentMethodUnavailableError extends PrimerError {
+  method: string;
+  constructor(method: string);
+}
+
 export declare class CheckoutError extends FunnefoxSDKError {
   phase: string | null;
   constructor(message: string, phase?: string | null);

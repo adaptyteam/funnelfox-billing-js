@@ -17,7 +17,7 @@ import type {
   EventTypes,
   InputMetadata,
 } from '@primer-io/checkout-web';
-import { PrimerError } from './errors';
+import { PaymentMethodUnavailableError, PrimerError } from './errors';
 import { loadPrimerSDK } from './utils/primer-loader';
 import { HeadlessManager } from './utils/headless-manager';
 import { ALLOWED_PAYMENT_METHODS, inputStyle } from './constants';
@@ -263,7 +263,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
         method
       )) as IRedirectPaymentMethodManager | null;
       if (!pmManager) {
-        throw new Error('Payment method manager is not available');
+        throw new PaymentMethodUnavailableError(method);
       }
       const button = renderRedirectMethodButton(htmlNode, method, text);
       headless
@@ -303,6 +303,9 @@ class PrimerWrapper implements PrimerWrapperInterface {
       };
     } catch (error: unknown) {
       onMethodRenderError(method);
+      if (error instanceof PaymentMethodUnavailableError) {
+        throw error;
+      }
       throw new PrimerError(
         `Failed to initialize Primer checkout method ${method}`,
         error
@@ -361,6 +364,9 @@ class PrimerWrapper implements PrimerWrapperInterface {
         return buttonInterface;
       }
     } catch (error: unknown) {
+      if (error instanceof PaymentMethodUnavailableError) {
+        throw error;
+      }
       throw new PrimerError(
         `Failed to initialize Primer checkout method ${method}`,
         error

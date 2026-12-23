@@ -81,6 +81,16 @@ class PrimerError extends FunnefoxSDKError {
   }
 }
 
+// Primer does not offer this method for the session (e.g. iDEAL outside EUR): not a failure to report.
+class PaymentMethodUnavailableError extends PrimerError {
+  method: string;
+  constructor(method: string) {
+    super(`Payment method ${method} is not available in this checkout`);
+    this.name = 'PaymentMethodUnavailableError';
+    this.method = method;
+  }
+}
+
 class CheckoutError extends FunnefoxSDKError {
   phase: string | null;
   constructor(message: string, phase: string | null = null) {
@@ -111,6 +121,7 @@ export {
   ValidationError,
   APIError,
   PrimerError,
+  PaymentMethodUnavailableError,
   CheckoutError,
   ConfigurationError,
   NetworkError,
