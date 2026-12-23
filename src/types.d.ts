@@ -617,7 +617,7 @@ export interface InitMethodOptions
   email?: string;
   meta?: MetadataType;
   sessionScope?: string;
-  /** See `texts` in `CheckoutConfig`; the card form uses its labels, placeholders and errors. */
+  /** See `texts` in `CheckoutConfig`; the card form uses its labels, placeholders and errors, the iDEAL button `payWithIdeal`. */
   texts?: Partial<CheckoutTexts>;
   /** See `locale` in `CheckoutConfig`. */
   locale?: string;

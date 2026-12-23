@@ -1748,6 +1748,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       onMethodRender: this.handleMethodRender,
       onMethodRenderError: this.handleMethodRenderError,
       onPaymentStartError: this.handlePaymentStartError,
+      texts: resolveTexts(this.checkoutConfig.texts),
     };
 
     if (method === PaymentMethod.PAYMENT_CARD) {

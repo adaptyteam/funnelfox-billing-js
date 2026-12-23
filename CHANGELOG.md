@@ -353,4 +353,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- iDEAL (`ADYEN_IDEAL`) through Primer, on checkout-web v2 and on Primer Checkout. The built-in skins and templates have a container for it; with `paymentButtonSelectors` it is offered only when `ideal` is passed, so existing integrations do not change. New text `payWithIdeal`. A pending tax recalculation lands before the payment, as for cards, and a click Primer fails to start ends with `purchase-failure`. The template preview draws it as the iDEAL button. (FFB-1210)
+- iDEAL (`ADYEN_IDEAL`) through Primer, on checkout-web v2 and on Primer Checkout. The built-in skins and templates have a container for it; with `paymentButtonSelectors` it is offered only when `ideal` is passed, so existing integrations do not change. New text `payWithIdeal`, also taken from the `texts` of `initMethod` and `createMethodGroup`. A pending tax recalculation lands before the payment, as for cards, and a click Primer fails to start ends with `purchase-failure`. The template preview draws it as the iDEAL button. (FFB-1210)

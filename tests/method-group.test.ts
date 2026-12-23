@@ -433,3 +433,46 @@ describe('createMethodGroup', () => {
     ).toEqual([orderId, orderId]);
   });
 });
+
+describe('iDEAL button text', () => {
+  const idealTexts = { payWithIdeal: 'Betalen met iDEAL' };
+
+  const idealRenderOptions = () =>
+    (PrimerWrapper as unknown as jest.Mock).mock.results
+      .flatMap(result => result.value.initMethod.mock.calls)
+      .find(call => call[0] === PaymentMethod.ADYEN_IDEAL)[2];
+
+  beforeEach(() => {
+    (PrimerWrapper as unknown as jest.Mock).mockClear();
+  });
+
+  test('initMethod passes the texts to the iDEAL button', async () => {
+    respondByEndpoint();
+    await initMethod(PaymentMethod.ADYEN_IDEAL, document.createElement('div'), {
+      orgId: 'org_123',
+      baseUrl: 'https://api.example.com',
+      priceId: 'price_b',
+      externalId: `user-${customerSeq}`,
+      texts: idealTexts,
+    });
+
+    expect(idealRenderOptions().texts.payWithIdeal).toBe('Betalen met iDEAL');
+  });
+
+  test('a method group passes its texts to the iDEAL button', async () => {
+    respondByEndpoint();
+    const group = createMethodGroup({
+      orgId: 'org_123',
+      baseUrl: 'https://api.example.com',
+      priceId: 'price_b',
+      externalId: `user-${customerSeq}`,
+      texts: idealTexts,
+    });
+    await group.initMethod(
+      PaymentMethod.ADYEN_IDEAL,
+      document.createElement('div')
+    );
+
+    expect(idealRenderOptions().texts.payWithIdeal).toBe('Betalen met iDEAL');
+  });
+});
