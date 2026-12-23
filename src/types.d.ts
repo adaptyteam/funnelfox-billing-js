@@ -196,6 +196,12 @@ export interface CheckoutConfig
   texts?: Partial<CheckoutTexts>;
   /** BCP 47 language (e.g. 'de', 'pt-BR') for amounts, country names and Primer's own texts. */
   locale?: string;
+  /**
+   * Where Primer Checkout brings the buyer back from a redirect method's page (iDEAL on mobile and in in-app
+   * browsers). Defaults to the current page without its hash. That page must create the checkout again: the SDK
+   * then finishes the payment and reports its outcome.
+   */
+  returnUrl?: string;
   // When true, recalculates tax live as the buyer edits the country/postal code in the card form,
   // updating the provider client session amount and reporting the new total via onTaxChange.
   enableTax?: boolean;
@@ -255,6 +261,7 @@ export interface CheckoutOptions extends Omit<
   'applePay'
 > {
   applePay?: BillingApplePayOptions;
+  returnUrl?: string;
   onTokenizeSuccess: OnTokenizeSuccess;
   onResumeSuccess: OnResumeSuccess;
   onAvailablePaymentMethodsLoad?: (items: PaymentMethod[]) => void;

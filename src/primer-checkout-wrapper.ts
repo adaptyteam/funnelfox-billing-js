@@ -12,6 +12,7 @@ import { generateId } from './utils/helpers';
 import { methodsToRender, renderEachMethod } from './utils/render-methods';
 import { loadPrimerCheckout } from './utils/primer-checkout-loader';
 import { PRIMER_CHECKOUT_SOURCE } from './utils/primer-checkout-module';
+import { redirectReturnUrl } from './redirect-return';
 import {
   ensureTokens,
   renderPrimerCardForm,
@@ -67,6 +68,7 @@ interface PaymentAttempt {
 
 // Primer reports readiness within seconds; a checkout that never gets there is a failed initialization.
 const READY_TIMEOUT_MS = 30000;
+const RESUME_TIMEOUT_MS = 30000;
 
 /**
  * One `<primer-checkout>` per client session: Primer supports a single checkout per page, while the funnel renders
@@ -373,7 +375,7 @@ function toPrimerOptions(options: CheckoutOptions) {
     // hosted name input, which the card form mounts out of sight.
     card: { cardholderName: { visible: true, required: false } },
     // Without a return URL primer-js silently drops every redirect method (iDEAL) from the list.
-    redirect: { returnUrl: window.location.href },
+    redirect: { returnUrl: redirectReturnUrl(options.returnUrl) },
     applePay: {
       buttonOptions: {
         type: options.applePay?.buttonType,
@@ -561,6 +563,43 @@ class PrimerCheckoutWrapper {
       }
     );
     this.isInitialized = true;
+  }
+
+  /**
+   * Finishes the payment the buyer comes back to from the bank's page: Primer Checkout started on the return token
+   * resumes the payment by itself and reports its outcome. The order is settled by the caller either way, so a
+   * checkout that fails to load or stays silent only ends the wait.
+   */
+  async resumeRedirectPayment(clientToken: string, options: CheckoutOptions) {
+    await loadPrimerCheckout();
+    const element = document.createElement('primer-checkout');
+    element.setAttribute('loader-disabled', '');
+    element.hidden = true;
+    (element as HTMLElement & { options: unknown }).options =
+      toPrimerOptions(options);
+    try {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, RESUME_TIMEOUT_MS);
+        const done = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        element.addEventListener('primer:payment-success', done);
+        element.addEventListener('primer:payment-failure', done);
+        element.addEventListener('primer:state-change', event => {
+          if (
+            (event as CustomEvent<{ primerJsError?: unknown }>).detail
+              ?.primerJsError
+          ) {
+            done();
+          }
+        });
+        document.body.appendChild(element);
+        element.setAttribute('client-token', clientToken);
+      });
+    } finally {
+      element.remove();
+    }
   }
 
   disableButtons(disabled: boolean) {

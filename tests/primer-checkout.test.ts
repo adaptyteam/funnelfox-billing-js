@@ -846,14 +846,152 @@ test('Primer gets the submit to highlight its inputs, but no payment starts whil
 });
 
 test('Primer Checkout gets a return URL, without which it drops redirect methods such as iDEAL', async () => {
-  await renderCard();
-  expect(
-    (
-      document.querySelector('primer-checkout') as HTMLElement & {
-        options?: { redirect?: unknown };
-      }
-    ).options?.redirect
-  ).toEqual({ returnUrl: window.location.href });
+  const pageUrl = window.location.href;
+  window.location.href = 'http://localhost/funnel/pay?step=2#plans';
+  try {
+    await renderCard();
+    expect(
+      (
+        document.querySelector('primer-checkout') as HTMLElement & {
+          options?: { redirect?: unknown };
+        }
+      ).options?.redirect
+    ).toEqual({ returnUrl: 'http://localhost/funnel/pay?step=2' });
+  } finally {
+    window.location.href = pageUrl;
+  }
+});
+
+describe('a buyer who leaves for the bank page and comes back', () => {
+  const pageUrl = window.location.href;
+  const returnToken = `header.${btoa(
+    JSON.stringify({ intent: 'REDIRECTION_END', paymentId: 'pay-ideal' })
+  )}.signature`;
+  const idealMethods = [{ type: 'PAYMENT_CARD' }, { type: 'ADYEN_IDEAL' }];
+
+  function savedOrder() {
+    const raw = window.sessionStorage.getItem(
+      'funnelfox-billing:redirect-order'
+    );
+    return raw ? JSON.parse(raw) : null;
+  }
+
+  function returnFromBank(orderId: string) {
+    window.sessionStorage.setItem(
+      'funnelfox-billing:redirect-order',
+      JSON.stringify({ orgId: 'org', orderId, savedAt: Date.now() })
+    );
+    window.location.href = `http://localhost/funnel/pay?step=2&clientToken=${returnToken}`;
+  }
+
+  function resumeCheckout() {
+    return document.querySelector(
+      `primer-checkout[client-token="${returnToken}"]`
+    ) as HTMLElement | null;
+  }
+
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    jest
+      .spyOn(window.history, 'replaceState')
+      .mockImplementation((_state, _title, url) => {
+        window.location.href = String(url);
+      });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    window.location.href = pageUrl;
+  });
+
+  test('an approved iDEAL payment keeps its order for the page the buyer returns to', async () => {
+    await renderMethod({}, PaymentMethod.ADYEN_IDEAL, idealMethods);
+
+    await pay(lastCheckout(), 'ADYEN_IDEAL');
+    expect(savedOrder()).toMatchObject({ orgId: 'org', orderId: 'order-1' });
+
+    dispatch('primer:payment-success', {
+      paymentMethodType: 'ADYEN_IDEAL',
+      payment: { id: 'pay-1', orderId: 'order-1' },
+    });
+    await until(() => savedOrder() === null);
+  });
+
+  test('a card payment keeps nothing: it never leaves the page', async () => {
+    await renderCard();
+
+    await pay();
+
+    expect(savedOrder()).toBeNull();
+  });
+
+  test('the checkout on the return page finishes the payment and reports the order the buyer paid', async () => {
+    returnFromBank('order-paid');
+    const onPaymentSuccess = jest.fn();
+    await renderCard({ onPaymentSuccess });
+
+    await until(() => resumeCheckout() !== null);
+    expect(resumeCheckout()?.hidden).toBe(true);
+    expect(window.location.href).toBe('http://localhost/funnel/pay?step=2');
+    dispatch(
+      'primer:payment-success',
+      { payment: { id: 'pay-ideal' } },
+      false,
+      resumeCheckout() as HTMLElement
+    );
+
+    await until(() => onPaymentSuccess.mock.calls.length > 0);
+    expect(onPaymentSuccess).toHaveBeenCalledWith({
+      orderId: 'order-paid',
+      status: 'succeeded',
+    });
+    expect(
+      requests.find(r => r.endpoint === '/v1/checkout/order_status')?.body
+    ).toMatchObject({ order_id: 'order-paid' });
+    expect(resumeCheckout()).toBeNull();
+    expect(savedOrder()).toBeNull();
+  });
+
+  test('after a failed bank payment the buyer pays again on the order of the new session', async () => {
+    returnFromBank('order-paid');
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({
+        checkout_status: 'failed',
+        failed_message_for_user: 'Payment cancelled at the bank',
+      })
+    );
+    const onPaymentFail = jest.fn();
+    await renderCard({ onPaymentFail });
+
+    await until(() => resumeCheckout() !== null);
+    dispatch(
+      'primer:payment-failure',
+      { payment: { id: 'pay-ideal' } },
+      false,
+      resumeCheckout() as HTMLElement
+    );
+    await until(() => onPaymentFail.mock.calls.length > 0);
+    expect(onPaymentFail.mock.calls[0][0]).toMatchObject({
+      message: 'Payment cancelled at the bank',
+    });
+
+    expect(resumeCheckout()).toBeNull();
+    await pay(lastCheckout());
+    expect(
+      requests.find(r => r.endpoint === '/v1/checkout/approve_payment')?.body
+    ).toMatchObject({ order_id: 'order-1' });
+  });
+
+  test('a return token without a saved order leaves the checkout as it is', async () => {
+    window.location.href = `http://localhost/funnel/pay?clientToken=${returnToken}`;
+    const onLoaderChange = jest.fn();
+    await renderCard({ onLoaderChange });
+    await flush();
+
+    expect(resumeCheckout()).toBeNull();
+    expect(onLoaderChange).not.toHaveBeenCalledWith(true);
+  });
 });
 
 function startPayment(paymentMethodType: string) {

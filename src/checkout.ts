@@ -76,6 +76,11 @@ import { renderError } from './assets/error/error';
 import { loadAirwallexDeviceFingerprint } from './utils/airwallex-loader';
 import { startUnhandledErrorTelemetry } from './utils/unhandled-error-telemetry';
 import { resolveTexts } from './texts';
+import {
+  clearRedirectOrder,
+  saveRedirectOrder,
+  takeRedirectReturn,
+} from './redirect-return';
 
 type CachedClientSessionResponse = CreateClientSessionResponse & {
   radarSessionId?: Promise<string>;
@@ -314,6 +319,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
       this.startUnhandledTelemetry();
       this.checkoutConfig?.onInitialized?.();
+      void this.resumeRedirectReturn();
       return this;
     } catch (error) {
       this._setState('error');
@@ -429,6 +435,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
     // Destroying this instance clears its order, while Primer still asks it to approve the payment it started.
     let attemptOrder: { orderId: string; clientToken: string } | undefined;
+    let attemptMethod: PaymentMethod | undefined;
     return {
       beforePayment: async method => {
         if (this.isOrderPending) {
@@ -440,6 +447,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           orderId: this.orderId as string,
           clientToken: this.clientToken as string,
         };
+        attemptMethod = method;
         this.isPaymentAttemptOpen = true;
         this.activePaymentMethodType = method;
         this.emit(EVENTS.ERROR, undefined);
@@ -471,11 +479,17 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           this.orderId = response.data.order_id;
         }
         this.apiClient.processPaymentResponse(response);
+        // On mobile Primer leaves the page for the bank's one; the page the buyer comes back to finishes this order.
+        if (attemptMethod === PaymentMethod.ADYEN_IDEAL) {
+          saveRedirectOrder(this.orgId, this.orderId as string);
+        }
       },
       onSuccess: () => {
+        clearRedirectOrder();
         void this.settleOrder(finish, releaseLoader);
       },
       onFailure: async (approvalError, paymentCreated) => {
+        clearRedirectOrder();
         if (this.isDestroyed) {
           return;
         }
@@ -509,10 +523,61 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         finish();
       },
       onCancel: () => {
+        clearRedirectOrder();
         this.emit(EVENTS.PURCHASE_CANCELLED);
         finish();
       },
     };
+  }
+
+  /**
+   * The buyer is back from the bank's page with the payment Primer took them there for. The checkout of this page
+   * keeps its own session for another attempt; that payment is finished on Primer's side and settled as our order.
+   */
+  private async resumeRedirectReturn() {
+    if (!(this.primerWrapper instanceof PrimerCheckoutWrapper)) {
+      return;
+    }
+    const redirectReturn = takeRedirectReturn(this.orgId);
+    if (!redirectReturn) {
+      return;
+    }
+    const sessionOrderId = this.orderId;
+    this.orderId = redirectReturn.orderId;
+    this.isPaymentAttemptOpen = true;
+    this.onLoaderChangeWithRace(true);
+    this._setState('processing');
+    let loaderShown = true;
+    const releaseLoader = () => {
+      if (loaderShown) {
+        loaderShown = false;
+        this.onLoaderChangeWithRace(false);
+      }
+    };
+    const finish = () => {
+      this.isPaymentAttemptOpen = false;
+      if (this.isDestroyed) {
+        return;
+      }
+      releaseLoader();
+      this._setState('ready');
+    };
+    try {
+      await this.primerWrapper.resumeRedirectPayment(
+        redirectReturn.clientToken,
+        this.getCheckoutOptions({})
+      );
+    } catch {
+      // Billing settles the order from the webhook even when Primer Checkout could not resume it here.
+    }
+    if (this.isDestroyed) {
+      this.isPaymentAttemptOpen = false;
+      return;
+    }
+    const outcome = await this.settleOrder(finish, releaseLoader);
+    if (outcome === 'failed' && !this.isDestroyed) {
+      this.orderId = sessionOrderId;
+    }
   }
 
   /** Syncs the order from Primer, so the purchase exists before the host reacts and does not wait for the webhook. */
@@ -529,7 +594,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private async settleOrder(
     finish: () => void,
     releaseLoader: () => void
-  ): Promise<void> {
+  ): Promise<OrderOutcome> {
     const settlement = { finish, releaseLoader };
     const status = await this.watchOrder(
       settlement,
@@ -538,15 +603,15 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     );
     if (this.isDestroyed) {
       this.isPaymentAttemptOpen = false;
-      return;
+      return status;
     }
     if (status !== 'processing') {
-      return;
+      return status;
     }
     this.isOrderPending = true;
     this.pendingSettlement = settlement;
     this.emit(EVENTS.PURCHASE_PENDING, { orderId: this.orderId as string });
-    await this.watchOrder(
+    return this.watchOrder(
       settlement,
       PENDING_ORDER_POLL_ATTEMPTS,
       PENDING_ORDER_POLL_INTERVAL_MS
@@ -1784,6 +1849,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (this.isTaxEnabled() && !this.lastTaxInfo) {
       this.emitSessionTaxEstimate();
     }
+    void this.resumeRedirectReturn();
     return {
       ...methodInterface,
       destroy: async () => {
