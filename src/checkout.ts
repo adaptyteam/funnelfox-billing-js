@@ -494,6 +494,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     let attemptMethod: PaymentMethod | undefined;
     // The bank's page is open once our backend approved the payment; closing it then is not a plain cancel.
     let isAtBank = false;
+    // Only the attempt that saved the order for the bank return may drop it: a refused attempt next to it must not.
+    let redirectOrderId: string | undefined;
+    const dropRedirectOrder = () => {
+      if (redirectOrderId) {
+        clearRedirectOrder(redirectOrderId);
+        redirectOrderId = undefined;
+      }
+    };
     return {
       beforePayment: async method => {
         if (this.isOrderPending) {
@@ -540,18 +548,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.apiClient.processPaymentResponse(response);
         // On mobile Primer leaves the page for the bank's one; the page the buyer comes back to finishes this order.
         if (attemptMethod === PaymentMethod.ADYEN_IDEAL) {
-          saveRedirectOrder(this.orgId, this.orderId as string);
+          redirectOrderId = this.orderId as string;
+          saveRedirectOrder(this.orgId, redirectOrderId);
           isAtBank = true;
         }
       },
       onSuccess: () => {
         isAtBank = false;
-        clearRedirectOrder();
+        dropRedirectOrder();
         void this.settleOrder(finish, releaseLoader);
       },
       onFailure: async (approvalError, paymentCreated) => {
         isAtBank = false;
-        clearRedirectOrder();
+        dropRedirectOrder();
         if (this.isDestroyed) {
           return;
         }
@@ -588,7 +597,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.useSession(session as CreateClientSessionResponse);
       },
       onCancel: () => {
-        clearRedirectOrder();
+        dropRedirectOrder();
         if (isAtBank) {
           isAtBank = false;
           void this.settleClosedBankPage(finish, releaseLoader);
@@ -627,7 +636,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.onLoaderChangeWithRace(true);
     this._setState('processing');
     let loaderShown = true;
+    // The return is forgotten only on a final outcome: a pending order keeps it, so a reload resumes it again.
+    const forgetReturn = () => releaseRedirectReturn(this, true);
     const releaseLoader = () => {
+      forgetReturn();
       primerWrapper.holdPayments(false);
       if (loaderShown) {
         loaderShown = false;
@@ -644,24 +656,22 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       releaseLoader();
       this._setState('ready');
     };
-    let finished = false;
     try {
-      try {
-        await primerWrapper.resumeRedirectPayment(
-          redirectReturn.clientToken,
-          this.getCheckoutOptions({})
-        );
-      } catch {
-        // Billing settles the order from the webhook even when Primer Checkout could not resume it here.
-      }
-      if (this.isDestroyed) {
-        this.isPaymentAttemptOpen = false;
-        return;
-      }
-      await this.settleOrder(finish, releaseLoader);
-      finished = !this.isDestroyed;
-    } finally {
-      releaseRedirectReturn(this, finished);
+      await primerWrapper.resumeRedirectPayment(
+        redirectReturn.clientToken,
+        this.getCheckoutOptions({})
+      );
+    } catch {
+      // Billing settles the order from the webhook even when Primer Checkout could not resume it here.
+    }
+    if (this.isDestroyed) {
+      this.isPaymentAttemptOpen = false;
+      releaseRedirectReturn(this, false);
+      return;
+    }
+    await this.settleOrder(finish, releaseLoader);
+    if (this.isDestroyed) {
+      releaseRedirectReturn(this, false);
     }
   }
 

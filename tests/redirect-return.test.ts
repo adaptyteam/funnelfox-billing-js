@@ -22,6 +22,15 @@ const RETURN_TOKEN = token({
 
 const ORIGIN = 'http://localhost';
 
+/** What happens when a payment goes to the bank: we save its order, and primer-js keeps the payment id. */
+function sendToBank(orgId: string, orderId: string, paymentId = 'pay-1') {
+  saveRedirectOrder(orgId, orderId);
+  window.sessionStorage.setItem(
+    `primer:redirect-flow:${paymentId}`,
+    JSON.stringify({ paymentMethod: 'ADYEN_IDEAL' })
+  );
+}
+
 function openPage(search: string, hash = '') {
   window.location.href = `${ORIGIN}/checkout${search}${hash}`;
 }
@@ -52,10 +61,15 @@ describe('redirect return', () => {
     expect(redirectReturnUrl()).toBe(`${ORIGIN}/checkout?step=pay`);
   });
 
-  it('uses the return URL the integrator passes', () => {
-    expect(redirectReturnUrl('https://shop.example/back')).toBe(
-      'https://shop.example/back'
+  it('uses the return URL the integrator passes, without a stale return token', () => {
+    expect(redirectReturnUrl('https://shop.example/back#top')).toBe(
+      'https://shop.example/back#top'
     );
+    expect(
+      redirectReturnUrl(
+        `https://shop.example/back?step=pay&clientToken=${RETURN_TOKEN}`
+      )
+    ).toBe('https://shop.example/back?step=pay');
   });
 
   const owner = {};
@@ -67,7 +81,7 @@ describe('redirect return', () => {
   });
 
   it('gives back the saved order of the org and forgets it once the payment is finished', () => {
-    saveRedirectOrder('org-1', 'order-1');
+    sendToBank('org-1', 'order-1');
     openPage(`?step=pay&clientToken=${RETURN_TOKEN}`);
 
     expect(claimRedirectReturn('org-1', owner, jest.fn())).toEqual({
@@ -82,7 +96,7 @@ describe('redirect return', () => {
   });
 
   it('leaves an unfinished payment to the checkout that waited for it', () => {
-    saveRedirectOrder('org-1', 'order-1');
+    sendToBank('org-1', 'order-1');
     openPage(`?clientToken=${RETURN_TOKEN}`);
     const retry = jest.fn();
 
@@ -98,7 +112,7 @@ describe('redirect return', () => {
   });
 
   it('ignores a token that is not a return from the bank', () => {
-    saveRedirectOrder('org-1', 'order-1');
+    sendToBank('org-1', 'order-1');
     const checkoutToken = token({ intent: 'CHECKOUT' });
     openPage(`?clientToken=${checkoutToken}`);
 
@@ -107,7 +121,7 @@ describe('redirect return', () => {
   });
 
   it('leaves an order of another org to that org', () => {
-    saveRedirectOrder('org-2', 'order-2');
+    sendToBank('org-2', 'order-2');
     openPage(`?clientToken=${RETURN_TOKEN}`);
 
     expect(claimRedirectReturn('org-1', owner, jest.fn())).toBeNull();
@@ -119,7 +133,7 @@ describe('redirect return', () => {
 
   it('forgets an order saved too long ago', () => {
     jest.useFakeTimers({ now: new Date('2026-12-23T10:00:00Z') });
-    saveRedirectOrder('org-1', 'order-1');
+    sendToBank('org-1', 'order-1');
     jest.setSystemTime(new Date('2026-12-23T11:30:00Z'));
     openPage(`?clientToken=${RETURN_TOKEN}`);
 
@@ -128,11 +142,57 @@ describe('redirect return', () => {
   });
 
   it('drops the return token when no payment waits for it', () => {
-    saveRedirectOrder('org-1', 'order-1');
-    clearRedirectOrder();
+    sendToBank('org-1', 'order-1');
+    clearRedirectOrder('order-1');
     openPage(`?clientToken=${RETURN_TOKEN}`);
 
     expect(claimRedirectReturn('org-1', owner, jest.fn())).toBeNull();
     expect(currentSearch()).toBe('');
+  });
+
+  it('does not resume a payment the saved order did not send to the bank', () => {
+    sendToBank('org-1', 'order-1', 'pay-other');
+    openPage(`?clientToken=${RETURN_TOKEN}`);
+
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).toBeNull();
+    expect(currentSearch()).toBe('');
+    expect(
+      window.sessionStorage.getItem('funnelfox-billing:redirect-order')
+    ).not.toBeNull();
+  });
+
+  it('keeps the payment it matched once primer-js drops its own record', () => {
+    sendToBank('org-1', 'order-1');
+    openPage(`?clientToken=${RETURN_TOKEN}`);
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).not.toBeNull();
+    releaseRedirectReturn(owner, false);
+    window.sessionStorage.removeItem('primer:redirect-flow:pay-1');
+
+    expect(claimRedirectReturn('org-1', other, jest.fn())).toMatchObject({
+      orderId: 'order-1',
+    });
+
+    const otherPayment = token({
+      intent: 'REDIRECTION_END',
+      paymentId: 'pay-2',
+    });
+    releaseRedirectReturn(other, false);
+    window.sessionStorage.setItem(
+      'primer:redirect-flow:pay-2',
+      JSON.stringify({ paymentMethod: 'ADYEN_IDEAL' })
+    );
+    openPage(`?clientToken=${otherPayment}`);
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).toBeNull();
+  });
+
+  it('leaves the saved order of another attempt in place', () => {
+    sendToBank('org-1', 'order-1');
+
+    clearRedirectOrder('order-2');
+    openPage(`?clientToken=${RETURN_TOKEN}`);
+
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).toMatchObject({
+      orderId: 'order-1',
+    });
   });
 });

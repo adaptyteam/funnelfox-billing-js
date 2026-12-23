@@ -653,6 +653,8 @@ class PrimerCheckoutWrapper {
         this.stopResume = done;
         element.addEventListener('primer:payment-success', done);
         element.addEventListener('primer:payment-failure', done);
+        // Primer gives up on the payment here; its outcome comes from Billing, as after any other end.
+        element.addEventListener('primer:payment-cancel', done);
         element.addEventListener('primer:state-change', event => {
           if (
             (event as CustomEvent<{ primerJsError?: unknown }>).detail
