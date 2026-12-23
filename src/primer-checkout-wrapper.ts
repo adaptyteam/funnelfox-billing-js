@@ -41,6 +41,8 @@ export interface PrimerCheckoutHooks {
     paymentCreated?: boolean
   ): Promise<void> | void;
   onCancel(): void;
+  /** The checkout moved to a new session: its order and client token are now this session's. */
+  onSessionRenewed?(session: unknown): void;
 }
 
 interface PrimerCheckoutApi {
@@ -83,8 +85,12 @@ const RESUME_TIMEOUT_MS = 30000;
 class SharedCheckout {
   readonly id = generateId('ff-primer-checkout-');
   readonly element: HTMLElement;
-  readonly ready: Promise<PaymentMethod[]>;
+  ready: Promise<PaymentMethod[]>;
   users = 0;
+  private readonly renewListeners = new Set<
+    (session: unknown, clientToken: string) => void
+  >();
+  private settleReady?: (methods: PaymentMethod[] | Error) => void;
   private api?: PrimerCheckoutApi;
   private readonly hooksByMethod = new Map<
     PaymentMethod,
@@ -101,7 +107,7 @@ class SharedCheckout {
   private readonly holders = new Set<object>();
 
   constructor(
-    private readonly clientToken: string,
+    public clientToken: string,
     options: CheckoutOptions
   ) {
     ensureTokens();
@@ -112,31 +118,24 @@ class SharedCheckout {
     (this.element as HTMLElement & { options: unknown }).options =
       toPrimerOptions(options);
 
-    this.ready = new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new PrimerError('Primer Checkout did not become ready')),
-        READY_TIMEOUT_MS
-      );
-      this.listen('primer:ready', event => {
-        this.api = (event as CustomEvent<PrimerCheckoutApi>).detail;
-      });
-      this.listen('primer:methods-update', event => {
-        clearTimeout(timer);
-        const types = (
-          (event as CustomEvent<{ type: string }[]>).detail || []
-        ).map(method => method.type);
-        resolve(toAllowedMethods(types));
-      });
-      this.listen('primer:state-change', event => {
-        const error = (event as CustomEvent<{ primerJsError?: unknown }>).detail
-          ?.primerJsError;
-        if (error) {
-          clearTimeout(timer);
-          reject(
-            new PrimerError('Failed to initialize Primer Checkout', error)
-          );
-        }
-      });
+    this.ready = this.waitReady();
+    this.listen('primer:ready', event => {
+      this.api = (event as CustomEvent<PrimerCheckoutApi>).detail;
+    });
+    this.listen('primer:methods-update', event => {
+      const types = (
+        (event as CustomEvent<{ type: string }[]>).detail || []
+      ).map(method => method.type);
+      this.settleReady?.(toAllowedMethods(types));
+    });
+    this.listen('primer:state-change', event => {
+      const error = (event as CustomEvent<{ primerJsError?: unknown }>).detail
+        ?.primerJsError;
+      if (error) {
+        this.settleReady?.(
+          new PrimerError('Failed to initialize Primer Checkout', error)
+        );
+      }
     });
     this.listen('primer:payment-start', event => this.onPaymentStart(event));
     this.listen('primer:payment-approval-required', event => {
@@ -157,6 +156,51 @@ class SharedCheckout {
 
     document.body.appendChild(this.element);
     this.element.setAttribute('client-token', clientToken);
+  }
+
+  private waitReady(): Promise<PaymentMethod[]> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.settleReady = undefined;
+        reject(new PrimerError('Primer Checkout did not become ready'));
+      }, READY_TIMEOUT_MS);
+      this.settleReady = result => {
+        clearTimeout(timer);
+        this.settleReady = undefined;
+        if (result instanceof Error) {
+          reject(result);
+        } else {
+          resolve(result);
+        }
+      };
+    });
+  }
+
+  onRenew(listener: (session: unknown, clientToken: string) => void) {
+    this.renewListeners.add(listener);
+    return () => {
+      this.renewListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Moves the checkout to a new client session in place: Primer Checkout starts again on the new token, the methods
+   * and card fields stay where the page put them. Every checkout instance using this element takes the new session.
+   */
+  async renew(session: unknown, clientToken: string) {
+    if (checkouts.get(this.clientToken) === this) {
+      checkouts.delete(this.clientToken);
+    }
+    this.clientToken = clientToken;
+    checkouts.set(clientToken, this);
+    this.attempt = undefined;
+    this.reportedAbort = undefined;
+    this.ready = this.waitReady();
+    this.element.setAttribute('client-token', clientToken);
+    for (const listener of [...this.renewListeners]) {
+      listener(session, clientToken);
+    }
+    return this.ready;
   }
 
   /** `canStart` stops a payment Primer would start: its own inputs are valid, while the skin's fields are not. */
@@ -281,7 +325,7 @@ class SharedCheckout {
   /** A checkout released while paying is removed only now: removing it earlier would drop the payment's outcome. */
   private endAttempt() {
     this.attempt = undefined;
-    removeIfUnused(this.clientToken, this);
+    removeIfUnused(this);
   }
 
   private async onApprovalRequired(event: CustomEvent<ApprovalDetail>) {
@@ -319,22 +363,18 @@ function acquireCheckout(clientToken: string, options: CheckoutOptions) {
   return checkout;
 }
 
-function releaseCheckout(clientToken: string) {
-  const checkout = checkouts.get(clientToken);
-  if (!checkout) {
-    return;
-  }
+function releaseCheckout(checkout: SharedCheckout) {
   checkout.users -= 1;
-  removeIfUnused(clientToken, checkout);
+  removeIfUnused(checkout);
 }
 
-function removeIfUnused(clientToken: string, checkout: SharedCheckout) {
+function removeIfUnused(checkout: SharedCheckout) {
   if (checkout.users > 0 || checkout.isPaying) {
     return;
   }
   checkout.remove();
-  if (checkouts.get(clientToken) === checkout) {
-    checkouts.delete(clientToken);
+  if (checkouts.get(checkout.clientToken) === checkout) {
+    checkouts.delete(checkout.clientToken);
   }
 }
 
@@ -433,6 +473,7 @@ class PrimerCheckoutWrapper {
   private availableMethods: PaymentMethod[] = [];
   private methodInterfaces: PaymentMethodInterface[] = [];
   private stopResume?: () => void;
+  private stopRenewListener?: () => void;
 
   constructor(private readonly hooks: PrimerCheckoutHooks) {}
 
@@ -451,6 +492,10 @@ class PrimerCheckoutWrapper {
     if (!this.checkout) {
       this.clientToken = clientToken;
       this.checkout = acquireCheckout(clientToken, options);
+      this.stopRenewListener = this.checkout.onRenew((session, token) => {
+        this.clientToken = token;
+        this.hooks.onSessionRenewed?.(session);
+      });
     }
     try {
       this.availableMethods = await this.checkout.ready;
@@ -459,7 +504,8 @@ class PrimerCheckoutWrapper {
       }
     } catch (error) {
       // A broken checkout must not be handed to the next attempt with the same session.
-      releaseCheckout(clientToken);
+      this.stopRenewListener?.();
+      releaseCheckout(this.checkout);
       this.checkout = null;
       this.clientToken = null;
       throw error;
@@ -624,6 +670,15 @@ class PrimerCheckoutWrapper {
     }
   }
 
+  /** Moves this checkout, and every other one on the same Primer Checkout, to a new client session. */
+  async renewSession(session: unknown, clientToken: string) {
+    const checkout = this.checkout;
+    if (!checkout) {
+      throw new PrimerError('Primer Checkout not initialized');
+    }
+    this.availableMethods = await checkout.renew(session, clientToken);
+  }
+
   /** Other methods of the session cannot start a payment while the one the buyer came back with is unsettled. */
   holdPayments(held: boolean) {
     this.checkout?.hold(this, held);
@@ -645,8 +700,10 @@ class PrimerCheckoutWrapper {
     for (const methodInterface of [...this.methodInterfaces]) {
       methodInterface.destroy?.();
     }
-    if (this.clientToken) {
-      releaseCheckout(this.clientToken);
+    this.stopRenewListener?.();
+    this.stopRenewListener = undefined;
+    if (this.checkout) {
+      releaseCheckout(this.checkout);
     }
     this.checkout = null;
     this.clientToken = null;

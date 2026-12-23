@@ -124,6 +124,16 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     return this.sessionRequest;
   }
 
+  /** Members move to a new session together: the old one is locked by a payment left waiting at the bank. */
+  renewSession(params: SessionParams): Promise<CreateClientSessionResponse> {
+    sessionService.invalidate({
+      ...(this.sessionKey ?? params),
+      integration: 'primer',
+    });
+    this.sessionRequest = undefined;
+    return this.session(params);
+  }
+
   updatePrice(
     newPriceId: string,
     clientMetadata?: MetadataType,

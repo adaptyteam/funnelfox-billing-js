@@ -1123,21 +1123,44 @@ describe("a buyer who closes the bank's popup", () => {
     });
   }
 
-  test('without paying, the attempt ends as not completed and the buyer can pay again', async () => {
+  /** Primer Checkout starts again on a new client token and reports its methods for it. */
+  async function answerRenewal(checkout: HTMLElement) {
+    const token = checkout.getAttribute('client-token');
+    await until(() => checkout.getAttribute('client-token') !== token);
+    dispatch('primer:methods-update', idealMethods, false, checkout);
+  }
+
+  function nextSessionOrder(orderId: string) {
+    reply('/v1/checkout/create_client_session', {
+      status: 'success',
+      data: { order_id: orderId, primer_sdk: 'checkout' },
+    });
+  }
+
+  function approvedOrders() {
+    return requests
+      .filter(r => r.endpoint === '/v1/checkout/approve_payment')
+      .map(r => r.body.order_id);
+  }
+
+  test('without paying, the attempt ends as not completed and the buyer pays again in a new session', async () => {
     reply(
       '/v1/checkout/order_status',
       paymentData({ checkout_status: 'processing' })
     );
     const onPaymentFail = jest.fn();
     const onPaymentCancel = jest.fn();
-    await renderMethod(
+    const { checkout } = await renderMethod(
       { onPaymentFail, onPaymentCancel },
       PaymentMethod.ADYEN_IDEAL,
       idealMethods
     );
+    const firstToken = checkout.getAttribute('client-token');
 
-    await pay(lastCheckout(), 'ADYEN_IDEAL');
+    await pay(checkout, 'ADYEN_IDEAL');
+    nextSessionOrder('order-2');
     closePopup();
+    await answerRenewal(checkout);
 
     await until(() => onPaymentFail.mock.calls.length > 0);
     expect(onPaymentFail.mock.calls[0][0]).toMatchObject({
@@ -1145,9 +1168,129 @@ describe("a buyer who closes the bank's popup", () => {
     });
     expect(onPaymentCancel).not.toHaveBeenCalled();
     expect(orderStatusRequests()).toHaveLength(5);
+    expect(checkout.getAttribute('client-token')).not.toBe(firstToken);
+    expect(document.querySelectorAll('primer-checkout')).toHaveLength(1);
 
-    const retry = await beginPayment(lastCheckout(), 'ADYEN_IDEAL');
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'succeeded', order_id: 'order-2' })
+    );
+    const retry = await pay(checkout, 'ADYEN_IDEAL');
     expect(retry.continuePaymentCreation).toHaveBeenCalledTimes(1);
+    expect(approvedOrders()).toEqual(['order-1', 'order-2']);
+  });
+
+  test('a card next to iDEAL in a method group pays in the new session too', async () => {
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'processing' })
+    );
+    const onPaymentFail = jest.fn();
+    const onPaymentSuccess = jest.fn();
+    const group = Billing.createMethodGroup({
+      orgId: 'org',
+      baseUrl: 'https://billing.test',
+      priceId: 'price-1',
+      externalId: `user-${Math.random()}`,
+    });
+    const rendering = Promise.all([
+      group.initMethod(
+        PaymentMethod.ADYEN_IDEAL,
+        document.createElement('div'),
+        { onPaymentFail }
+      ),
+      group.initMethod(
+        PaymentMethod.PAYMENT_CARD,
+        document.createElement('div'),
+        { onPaymentSuccess }
+      ),
+    ]);
+    await until(() => document.querySelectorAll('primer-checkout').length > 0);
+    dispatch('primer:ready', primerApi);
+    dispatch('primer:methods-update', idealMethods);
+    const methods = await rendering;
+    rendered.push(...methods);
+    const checkout = lastCheckout();
+
+    await pay(checkout, 'ADYEN_IDEAL');
+    nextSessionOrder('order-2');
+    closePopup();
+    await answerRenewal(checkout);
+    await until(() => onPaymentFail.mock.calls.length > 0);
+    expect(
+      requests.filter(r => r.endpoint === '/v1/checkout/create_client_session')
+    ).toHaveLength(2);
+
+    reply(
+      '/v1/checkout/approve_payment',
+      paymentData({ checkout_status: 'processing', order_id: 'order-2' })
+    );
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'succeeded', order_id: 'order-2' })
+    );
+    const card = await pay(checkout, 'PAYMENT_CARD');
+    expect(card.continuePaymentCreation).toHaveBeenCalledTimes(1);
+    expect(approvedOrders()).toEqual(['order-1', 'order-2']);
+    dispatch('primer:payment-success', {
+      paymentMethodType: 'PAYMENT_CARD',
+      payment: { id: 'pay-card', orderId: 'order-2' },
+    });
+    await until(() => onPaymentSuccess.mock.calls.length > 0);
+    expect(onPaymentSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ orderId: 'order-2' })
+    );
+  });
+
+  test('a failed renewal still ends the attempt as not completed and keeps the old session', async () => {
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'processing' })
+    );
+    const onPaymentFail = jest.fn();
+    const { checkout } = await renderMethod(
+      { onPaymentFail },
+      PaymentMethod.ADYEN_IDEAL,
+      idealMethods
+    );
+    const firstToken = checkout.getAttribute('client-token');
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await pay(checkout, 'ADYEN_IDEAL');
+    reply('/v1/checkout/create_client_session', { status: 'error' }, 500);
+    closePopup();
+
+    await until(() => onPaymentFail.mock.calls.length > 0);
+    expect(onPaymentFail.mock.calls[0][0]).toMatchObject({
+      message: 'The payment was not completed. Please try again.',
+    });
+    expect(checkout.getAttribute('client-token')).toBe(firstToken);
+    warn.mockRestore();
+  });
+
+  test('a checkout destroyed while the session is renewed reports nothing', async () => {
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'processing' })
+    );
+    const onPaymentFail = jest.fn();
+    const { checkout, method } = await renderMethod(
+      { onPaymentFail },
+      PaymentMethod.ADYEN_IDEAL,
+      idealMethods
+    );
+
+    await pay(checkout, 'ADYEN_IDEAL');
+    nextSessionOrder('order-2');
+    closePopup();
+    const token = checkout.getAttribute('client-token');
+    await until(() => checkout.getAttribute('client-token') !== token);
+    await method.destroy?.();
+    dispatch('primer:methods-update', idealMethods, false, checkout);
+    await flush();
+    await flush();
+
+    expect(onPaymentFail).not.toHaveBeenCalled();
   });
 
   test('a payment finished just before the popup closed is reported as paid', async () => {

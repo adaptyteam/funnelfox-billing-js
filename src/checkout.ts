@@ -115,6 +115,7 @@ export const TAX_RECALC_DEBOUNCE_MS = 600;
 
 export interface CheckoutGroup {
   session(params: SessionParams): Promise<CreateClientSessionResponse>;
+  renewSession(params: SessionParams): Promise<CreateClientSessionResponse>;
   updatePrice(
     newPriceId: string,
     clientMetadata?: MetadataType,
@@ -380,7 +381,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const response = this.group
       ? await this.group.session(this.sessionParams())
       : await sessionService.createSession(this.sessionParams());
+    this.useSession(response);
 
+    if (
+      this.cachedSessionResponse?.data?.primer_sdk === 'checkout' &&
+      !(this.primerWrapper instanceof PrimerCheckoutWrapper)
+    ) {
+      this.primerWrapper = new PrimerCheckoutWrapper(
+        this.primerCheckoutHooks()
+      );
+    }
+  }
+
+  private useSession(response: CreateClientSessionResponse) {
     const sessionResponse = response as CachedClientSessionResponse;
     if (response.data?.stripe_public_key && !sessionResponse.radarSessionId) {
       const stripePublicKey = response.data.stripe_public_key;
@@ -418,14 +431,33 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const sessionData = this.apiClient.processSessionResponse(sessionResponse);
     this.orderId = sessionData.orderId;
     this.clientToken = sessionData.clientToken;
+  }
 
-    if (
-      sessionResponse.data?.primer_sdk === 'checkout' &&
-      !(this.primerWrapper instanceof PrimerCheckoutWrapper)
-    ) {
-      this.primerWrapper = new PrimerCheckoutWrapper(
-        this.primerCheckoutHooks()
-      );
+  /**
+   * Primer locks a client session once a payment of it waits at the bank: any later payment in it is refused. The
+   * checkout gets a new session, with its own order, and Primer Checkout moves to it in place, so the buyer can pay
+   * again on the same page. A failed renewal leaves the old session: the next attempt then gets Primer's refusal.
+   */
+  private async renewPrimerSession() {
+    const primerWrapper = this.primerWrapper as PrimerCheckoutWrapper;
+    try {
+      let response: CreateClientSessionResponse;
+      if (this.group) {
+        response = await this.group.renewSession(this.sessionParams());
+      } else {
+        sessionService.invalidate(this.sessionParams());
+        response = await sessionService.createSession(this.sessionParams());
+      }
+      if (this.isDestroyed) {
+        return;
+      }
+      const { clientToken } = this.apiClient.processSessionResponse(response);
+      await primerWrapper.renewSession(response, clientToken);
+      if (this.isTaxEnabled()) {
+        this.scheduleTaxRecalc();
+      }
+    } catch (error) {
+      console.warn('[funnelfox-billing] Primer client session renewal failed', error);
     }
   }
 
@@ -549,6 +581,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         }
         finish();
       },
+      onSessionRenewed: session => {
+        this.useSession(session as CreateClientSessionResponse);
+      },
       onCancel: () => {
         clearRedirectOrder();
         if (isAtBank) {
@@ -639,37 +674,51 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const primerWrapper = this.primerWrapper as PrimerCheckoutWrapper;
     primerWrapper.holdPayments(true);
     try {
-      const status = await this.waitForOrder(
-        REDIRECT_CLOSED_POLL_ATTEMPTS,
-        REDIRECT_CLOSED_POLL_INTERVAL_MS
-      );
+      const outcome = await this.checkClosedBankPage();
       if (this.isDestroyed) {
         this.isPaymentAttemptOpen = false;
         return;
       }
-      if (status === 'succeeded') {
+      if (outcome === 'succeeded') {
         this.completeOrder();
         releaseLoader();
         return;
       }
-      this.emitPaymentNotCompleted();
-    } catch (error: unknown) {
-      if (this.isDestroyed) {
-        this.isPaymentAttemptOpen = false;
-        return;
-      }
-      if (isCancelledOrder(error)) {
-        this.emitPaymentNotCompleted();
+      if (outcome === 'not_completed') {
+        const closedOrderId = this.orderId;
+        await this.renewPrimerSession();
+        if (this.isDestroyed) {
+          this.isPaymentAttemptOpen = false;
+          return;
+        }
+        this.emitPaymentNotCompleted(closedOrderId);
       } else {
         this.emit(
           EVENTS.PURCHASE_FAILURE,
-          toPaymentFailure(error, this.orderId)
+          toPaymentFailure(outcome.error, this.orderId)
         );
       }
     } finally {
       primerWrapper.holdPayments(false);
     }
     finish();
+  }
+
+  private async checkClosedBankPage(): Promise<
+    'succeeded' | 'not_completed' | { error: unknown }
+  > {
+    try {
+      const status = await this.waitForOrder(
+        REDIRECT_CLOSED_POLL_ATTEMPTS,
+        REDIRECT_CLOSED_POLL_INTERVAL_MS
+      );
+      return status === 'succeeded' ? 'succeeded' : 'not_completed';
+    } catch (error: unknown) {
+      if (isCancelledOrder(error)) {
+        return 'not_completed';
+      }
+      return { error };
+    }
   }
 
   /** Syncs the order from Primer, so the purchase exists before the host reacts and does not wait for the webhook. */
@@ -806,12 +855,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     }
   }
 
-  private emitPaymentNotCompleted() {
+  private emitPaymentNotCompleted(orderId = this.orderId) {
     this.emit(
       EVENTS.PURCHASE_FAILURE,
       toPaymentFailure(
         new Error(resolveTexts(this.checkoutConfig.texts).paymentNotCompleted),
-        this.orderId
+        orderId
       )
     );
   }
