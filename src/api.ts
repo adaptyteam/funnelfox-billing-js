@@ -42,6 +42,13 @@ import { PaymentMethod } from './enums';
 import { getErrorImage } from './utils/error-image';
 import { loadReportNow, reportCheckoutLoad } from './utils/load-report';
 import { sleep } from './utils/helpers';
+import { isUnknownOutcomeError } from './utils/unknown-outcome';
+import {
+  LOCK_BUSY,
+  RETRY_DELAYS_MS,
+  isLockBusyError,
+  retryPauseMs,
+} from './utils/refused-retry';
 import sessionService from './shared/services/session-service';
 import { normalizeDisplayCurrency } from './utils/display-locale';
 import { methodCheckoutConfig } from './method-config';
@@ -257,8 +264,6 @@ async function silentPurchaseLegacy(options: SilentPurchaseOptions) {
 const ONE_CLICK_IN_PROGRESS = 'one_click_in_progress';
 export const DOUBLE_PURCHASE = 'double_purchase';
 const IDEMPOTENCY_KEY_IN_PROGRESS = 'idempotency_key_in_progress';
-const LOCK_BUSY = 'lock_busy';
-const ONE_CLICK_RETRY_DELAYS_MS = [1000, 2000, 4000];
 /** Longer than the backend's wait for the user's lock (~12.6 s). */
 const ONE_CLICK_TIMEOUT_MS = 25000;
 /** org + external id of the customers with a one-click purchase running (silent or wallet). */
@@ -274,17 +279,11 @@ export function oneClickInFlightKey(orgId: string, externalId: string): string {
  * A 2xx APIError means the body could not be parsed.
  */
 export function isRetryableOneClickError(error: unknown): boolean {
-  if (error instanceof NetworkError) {
+  if (isUnknownOutcomeError(error)) {
     return true;
   }
-  if (!(error instanceof APIError) || error.statusCode === null) {
+  if (!(error instanceof APIError)) {
     return false;
-  }
-  if (error.statusCode >= 500) {
-    return true;
-  }
-  if (error.statusCode >= 200 && error.statusCode < 300) {
-    return true;
   }
   if (error.statusCode === 400) {
     // Older backends answer a request that is still running with 400.
@@ -313,14 +312,6 @@ export function isLockBusyRefusal(error: unknown): boolean {
     : false;
 }
 
-function isLockBusyError(error: unknown): boolean {
-  return (
-    error instanceof APIError &&
-    error.statusCode === 409 &&
-    error.errorCode === LOCK_BUSY
-  );
-}
-
 /** `one_click`, retried with the same idempotency key; sent once when there is no key. */
 export async function postOneClick(
   apiClient: APIClient,
@@ -330,7 +321,7 @@ export async function postOneClick(
     return apiClient.oneClickOnce(payload);
   }
   let allLockBusy = true;
-  for (const delay of ONE_CLICK_RETRY_DELAYS_MS) {
+  for (const delay of RETRY_DELAYS_MS) {
     let waitMs = delay;
     try {
       const response = await apiClient.oneClickOnce(
@@ -346,10 +337,7 @@ export async function postOneClick(
         throw error;
       }
       allLockBusy &&= isLockBusyError(error);
-      // Retry-After (409) only lengthens the pause, never shortens the 1/2/4 s schedule.
-      if (error instanceof APIError && error.retryAfterMs) {
-        waitMs = Math.max(delay, error.retryAfterMs);
-      }
+      waitMs = retryPauseMs(error, delay);
     }
     await sleep(waitMs);
   }

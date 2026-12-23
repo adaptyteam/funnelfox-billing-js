@@ -99,11 +99,10 @@ class APIClient {
   }
 
   /**
-   * Sends the request exactly once: no retry and, without `timeoutMs`, no client timeout
-   * (FFB-704, decision 9).
-   * Same URL, headers and error classes as `request()`. Used only by `silentPurchase`'s
-   * `handle3DS` mode for `one_click` and `resume_payment`, which must not be POSTed twice;
-   * `one_click` is re-sent by the caller only with the same idempotency key.
+   * Sends the request exactly once: no retry and, without `timeoutMs`, no client timeout.
+   * Same URL, headers and error classes as `request()`. For requests that must not be POSTed
+   * twice blindly: `one_click` (re-sent by the caller only with the same idempotency key) and
+   * `resume_payment` (re-sent only after an answer refusing it before any work).
    */
   async requestOnce(
     endpoint: string,
@@ -348,20 +347,6 @@ class APIClient {
     return raw.data;
   }
 
-  async resumePayment(params: {
-    orderId: string;
-    resumeToken: string;
-  }): Promise<CreatePaymentResponse> {
-    const payload = {
-      order_id: params.orderId,
-      resume_token: params.resumeToken,
-    };
-    return (await this.request(API_ENDPOINTS.RESUME_PAYMENT, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    })) as CreatePaymentResponse;
-  }
-
   processSessionResponse(response: CreateClientSessionResponse) {
     if (response.status === 'error') {
       const firstError = response.error?.[0];
@@ -486,17 +471,24 @@ class APIClient {
   }
 
   /** `resume_payment`, POSTed exactly once (see `requestOnce`). */
-  async resumePaymentOnce(params: {
-    orderId: string;
-    resumeToken: string;
-  }): Promise<CreatePaymentResponse> {
-    return (await this.requestOnce(API_ENDPOINTS.RESUME_PAYMENT, {
-      method: 'POST',
-      body: JSON.stringify({
-        order_id: params.orderId,
-        resume_token: params.resumeToken,
-      }),
-    })) as CreatePaymentResponse;
+  async resumePaymentOnce(
+    params: {
+      orderId: string;
+      resumeToken: string;
+    },
+    timeoutMs?: number
+  ): Promise<CreatePaymentResponse> {
+    return (await this.requestOnce(
+      API_ENDPOINTS.RESUME_PAYMENT,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          order_id: params.orderId,
+          resume_token: params.resumeToken,
+        }),
+      },
+      timeoutMs
+    )) as CreatePaymentResponse;
   }
 
   async createSimpleClientSession(params: { countryCode?: string }) {

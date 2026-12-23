@@ -636,6 +636,54 @@ test('no second payment starts while an order is pending', async () => {
   ).toHaveLength(1);
 });
 
+test('no second payment starts while Billing settles the order, before it is reported pending', async () => {
+  let releaseStatus: () => void = () => undefined;
+  const statusHeld = new Promise<void>(resolve => {
+    releaseStatus = resolve;
+  });
+  const respond = (global.fetch as jest.Mock).getMockImplementation()!;
+  (global.fetch as jest.Mock).mockImplementation(
+    async (url: string, options: RequestInit) => {
+      if (url.includes('/v1/checkout/order_status')) {
+        await statusHeld;
+      }
+      return respond(url, options);
+    }
+  );
+  const onPaymentPending = jest.fn();
+  const onPaymentSuccess = jest.fn();
+  const onPaymentFail = jest.fn();
+  const onLoaderChange = jest.fn();
+  await renderCard({
+    onPaymentSuccess,
+    onPaymentPending,
+    onPaymentFail,
+    onLoaderChange,
+  });
+
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await flush();
+  onLoaderChange.mockClear();
+
+  const { continuePaymentCreation, abortPaymentCreation } =
+    await beginPayment();
+  dispatch('primer:payment-failure', { paymentMethodType: 'PAYMENT_CARD' });
+  expect(abortPaymentCreation).toHaveBeenCalled();
+  expect(continuePaymentCreation).not.toHaveBeenCalled();
+  expect(onPaymentPending).not.toHaveBeenCalled();
+  expect(onPaymentFail.mock.calls[0][0].message).toBe(
+    'The previous payment is still processing. Please check back later.'
+  );
+  expect(onLoaderChange).not.toHaveBeenCalledWith(false);
+
+  releaseStatus();
+  await until(() => onPaymentSuccess.mock.calls.length > 0);
+  expect(onPaymentPending).not.toHaveBeenCalled();
+});
+
 test('a declined payment reports the decline reason from our order', async () => {
   reply(
     '/v1/checkout/order_status',

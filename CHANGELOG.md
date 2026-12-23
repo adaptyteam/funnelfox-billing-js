@@ -350,3 +350,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.19.3] - 2026-12-18
 
 - Checkout template preview (`renderCheckoutTemplatePreview`): the Apple Pay, Google Pay and PayPal stand-ins show the wallet wordmark after the words of the button type, like the real buttons, instead of plain text. The live checkout is unchanged. (FFB-1299)
+
+## [Unreleased]
+
+- Standard checkout (checkout-web v2): after a 3DS challenge `resume_payment` is waited for 30 s and no longer retried blindly with the spent resume token. It is sent again with the same token, after the 1/2/4 s pauses (`Retry-After` honoured), only on `409 lock_busy` and `429`, which the backend answers before doing anything. Without an answer (timeout, network, 5xx), on `processing`, or when every attempt was refused, the SDK reads the order through `order_status`, as Primer Checkout does: a settled order goes to `onSuccess` or the failure callback (with Billing's message for the shopper), one Billing has not settled in time is reported through `onPending` and keeps the checkout locked until it settles (`checkOrderStatus`). **Hosts on the standard checkout should now handle `onPending`.** From the moment the SDK starts settling a payment, the other methods of the same order refuse a new one. (FFB-1275)

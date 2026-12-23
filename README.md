@@ -188,7 +188,7 @@ When using the default skin, the container element must have the following CSS p
 - `options.onPaymentStarted`, `options.onPaymentFail`, `options.onPaymentCancel`, `options.onLoaderChange`, `options.onMethodsAvailable`, `options.onRenderError` (functions, optional) - Same as in `initMethod`; also available as the events below
 - `options.onInitialized` (function, optional) - Initialized callback
 - `options.onSuccess` (function, optional) - Success callback
-- `options.onPending` (function, optional) - Called with `{ orderId }` when the payment went through on Primer Checkout but Billing has not confirmed the order yet; `onSuccess` or a failure follows once it settles. If it is still not settled after 15 minutes it stays pending: `checkout.checkOrderStatus()` (also on the object `initMethod` returns) asks Billing again and resolves to `'succeeded'`, `'failed'` or `'processing'`
+- `options.onPending` (function, optional) - Called with `{ orderId }` when Billing has not confirmed the order in time: on Primer Checkout after the payment went through, and on the standard checkout after a 3DS challenge whose outcome is not known in time (`resume_payment` timed out, failed or answered `processing`). Hosts on the standard checkout should handle it too. `onSuccess` or a failure follows once the order settles; until then the checkout keeps its loader and takes no new payment, from any method of the order. If it is still not settled after 15 minutes it stays pending and locked: `checkout.checkOrderStatus()` (also on the object `initMethod` returns) asks Billing again and resolves to `'succeeded'`, `'failed'` or `'processing'`
 - `options.onError` (function, optional) - Error callback
 - `options.onStatusChange` (function, optional) - State change callback
 
