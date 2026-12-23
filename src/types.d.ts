@@ -34,6 +34,7 @@ export enum PaymentMethod {
   APPLE_PAY = 'APPLE_PAY',
   PAYPAL = 'PAYPAL',
   PAYMENT_CARD = 'PAYMENT_CARD',
+  ADYEN_IDEAL = 'ADYEN_IDEAL',
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -141,6 +142,7 @@ export interface CheckoutTexts {
   secure: string;
   paymentMethod: string;
   methodCard: string;
+  payWithIdeal: string;
   success: string;
   cardNumber: string;
   cardNumberPlaceholder: string;
@@ -244,6 +246,8 @@ export interface PaymentButtonSelectors {
   paypal: string;
   googlePay: string;
   applePay: string;
+  /** Container for the iDEAL button; without it iDEAL is not offered even when Primer has it. */
+  ideal?: string;
 }
 
 export interface CheckoutOptions extends Omit<
@@ -273,6 +277,8 @@ export interface CheckoutRenderOptions {
   isPostalCodeRequired?: () => boolean;
   onMethodRender?: (method: PaymentMethod) => void;
   onMethodRenderError?: (method: PaymentMethod) => void;
+  /** A redirect method (iDEAL) could not start its flow after the buyer clicked it. */
+  onPaymentStartError?: (method: PaymentMethod, error: unknown) => void;
   onMethodsAvailable?: (methods: PaymentMethod[]) => void;
   /** Style for Primer hosted card inputs. Defaults to the classic input style. */
   cardInputStyle?: CheckoutStyle;
@@ -512,6 +518,12 @@ export declare class PrimerError extends FunnefoxSDKError {
   constructor(message: string, primerError?: unknown);
 }
 
+/** The session does not offer this payment method, e.g. iDEAL outside EUR. */
+export declare class PaymentMethodUnavailableError extends PrimerError {
+  method: string;
+  constructor(method: string);
+}
+
 export declare class CheckoutError extends FunnefoxSDKError {
   phase: string | null;
   constructor(message: string, phase?: string | null);
@@ -611,7 +623,7 @@ export interface InitMethodOptions
   email?: string;
   meta?: MetadataType;
   sessionScope?: string;
-  /** See `texts` in `CheckoutConfig`; the card form uses its labels, placeholders and errors. */
+  /** See `texts` in `CheckoutConfig`; the card form uses its labels, placeholders and errors, the iDEAL button `payWithIdeal`. */
   texts?: Partial<CheckoutTexts>;
   /** See `locale` in `CheckoutConfig`. */
   locale?: string;
@@ -988,6 +1000,7 @@ export interface PaymentButtonElements {
   paypal: HTMLElement;
   googlePay: HTMLElement;
   applePay: HTMLElement;
+  ideal?: HTMLElement | null;
 }
 
 export interface CreateClientSessionRequest {

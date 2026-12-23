@@ -614,8 +614,22 @@ const checkout = await createCheckout({
 - `'PAYPAL'` - PayPal payment
 - `'GOOGLE_PAY'` - Google Pay payment
 - `'APPLE_PAY'` - Apple Pay payment
+- `'ADYEN_IDEAL'` - iDEAL (see [iDEAL](#ideal))
 
 By default, payment methods are shown in the order: Card, PayPal, Google Pay, Apple Pay. You can reorder them to match your business priorities or regional preferences.
+
+### iDEAL
+
+iDEAL is offered when the org's Primer checkout has `ADYEN_IDEAL` for the session (Adyen processor, EUR). The built-in checkout shows it on its own; with `paymentButtonSelectors` pass an `ideal` container, otherwise iDEAL stays hidden so an existing page does not change when Primer starts offering it. Its text is `texts.payWithIdeal`. `Billing.initMethod` and `createMethodGroup().initMethod` for iDEAL a session does not offer reject with `PaymentMethodUnavailableError` (a `PrimerError`) and send no crash report, so the host can leave the method out quietly. A click that Primer fails to start (for example the bank's page cannot be opened) ends with `purchase-failure`.
+
+The button opens the bank's page in a popup. What the host hears after the buyer pays depends on the flow:
+
+- **checkout-web v2**: when the buyer comes back through the bank's page, the SDK resumes the payment with Billing and reports what Billing answers, usually `success` right away. If Billing still reports the payment as processing, `purchase-completed` fires and the state returns to `ready` right away, so that event is not the final outcome here: the attempt ends after 30 s with `purchase-failure` ("Payment is still processing"), as for any other method on this flow, and the order settles later by webhook.
+- **Primer Checkout**: the outcome comes from our order, as for the other methods: `success`, or `onPending` while Billing has not confirmed it (see `checkOrderStatus()`).
+
+If the browser blocks the popup (common in in-app browsers such as Instagram or TikTok), the bank's page opens without it. The SDK passes no return URL, so after paying there the buyer stays on Primer's "Please wait" page instead of coming back to the checkout, and only Billing's webhook settles the payment. Check those browsers before sending their traffic to a checkout with iDEAL.
+
+The SDK offers iDEAL whenever Primer does, recurring price points included: which sessions get it is the org's Primer checkout configuration. Renewals and one-click upsells after an iDEAL payment are charged through the SEPA Direct Debit mandate it creates, so the Adyen store needs SEPA Direct Debit enabled.
 
 ### Local Currencies
 
@@ -750,6 +764,7 @@ const checkout = await createCheckout({
 | `secure`                                      | Secure, encrypted payment                                                       |
 | `paymentMethod`                               | Payment method (tiles, for screen readers)                                      |
 | `methodCard`                                  | Card (tiles)                                                                    |
+| `payWithIdeal`                                | Pay with iDEAL                                                                  |
 | `success`                                     | Payment completed successfully                                                  |
 | `cardNumber`, `cardNumberPlaceholder`         | Card number, 1234 1234 1234 1234                                                |
 | `expiry`, `expiryPlaceholder`, `expiryAria`   | Expiration date, MM/YY, Expiry date                                             |

@@ -1716,6 +1716,7 @@ describe('isolation', () => {
         'FunnefoxSDKError',
         'NetworkError',
         'PaymentMethod',
+        'PaymentMethodUnavailableError',
         'PrimerError',
         'SDK_VERSION',
         'ValidationError',

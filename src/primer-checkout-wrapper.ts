@@ -7,7 +7,7 @@
 
 import { ALLOWED_PAYMENT_METHODS } from './constants';
 import { PaymentMethod } from './enums';
-import { PrimerError } from './errors';
+import { PaymentMethodUnavailableError, PrimerError } from './errors';
 import { generateId } from './utils/helpers';
 import { methodsToRender, renderEachMethod } from './utils/render-methods';
 import { loadPrimerCheckout } from './utils/primer-checkout-loader';
@@ -454,9 +454,7 @@ class PrimerCheckoutWrapper {
     }
     if (!this.availableMethods.includes(method)) {
       options.onMethodRenderError?.(method);
-      throw new PrimerError(
-        `Payment method ${method} is not available in this checkout`
-      );
+      throw new PaymentMethodUnavailableError(method);
     }
     checkout.register(method, this.hooks);
 
@@ -535,12 +533,20 @@ class PrimerCheckoutWrapper {
     )) {
       this.checkout?.element.style.setProperty(name, value);
     }
+    if (!renderOptions.paymentButtonElements?.ideal) {
+      // An integration without an iDEAL container keeps today's methods when Primer starts offering iDEAL.
+      this.availableMethods = this.availableMethods.filter(
+        method => method !== PaymentMethod.ADYEN_IDEAL
+      );
+    }
     renderOptions.onMethodsAvailable?.(this.availableMethods);
     const buttonNodes: Partial<Record<PaymentMethod, HTMLElement>> = {
       [PaymentMethod.PAYPAL]: renderOptions.paymentButtonElements?.paypal,
       [PaymentMethod.GOOGLE_PAY]:
         renderOptions.paymentButtonElements?.googlePay,
       [PaymentMethod.APPLE_PAY]: renderOptions.paymentButtonElements?.applePay,
+      [PaymentMethod.ADYEN_IDEAL]:
+        renderOptions.paymentButtonElements?.ideal ?? undefined,
     };
     await renderEachMethod(
       methodsToRender(this.availableMethods, renderOptions.paymentMethodOrder),
