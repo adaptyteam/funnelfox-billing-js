@@ -7,7 +7,11 @@
 
 import { ALLOWED_PAYMENT_METHODS } from './constants';
 import { PaymentMethod } from './enums';
-import { PaymentMethodUnavailableError, PrimerError } from './errors';
+import {
+  CheckoutError,
+  PaymentMethodUnavailableError,
+  PrimerError,
+} from './errors';
 import { generateId } from './utils/helpers';
 import { methodsToRender, renderEachMethod } from './utils/render-methods';
 import { loadPrimerCheckout } from './utils/primer-checkout-loader';
@@ -93,6 +97,8 @@ class SharedCheckout {
   /** A payment stopped with an error already reported: Primer's failure event that follows says nothing new. */
   private reportedAbort?: PaymentMethod;
   private attempt?: PaymentAttempt;
+  /** Checkouts finishing a payment the buyer came back to from the bank: until its outcome nothing else is paid. */
+  private readonly holders = new Set<object>();
 
   constructor(
     private readonly clientToken: string,
@@ -190,6 +196,14 @@ class SharedCheckout {
     return !!this.attempt;
   }
 
+  hold(owner: object, held: boolean) {
+    if (held) {
+      this.holders.add(owner);
+    } else {
+      this.holders.delete(owner);
+    }
+  }
+
   remove() {
     this.element.remove();
   }
@@ -232,8 +246,13 @@ class SharedCheckout {
       return;
     }
     const gate =
-      this.gatesByMethod.get(detail.paymentMethodType as PaymentMethod)?.() ??
-      true;
+      this.holders.size > 0
+        ? new CheckoutError(
+            'The previous payment is still processing. Please check back later.'
+          )
+        : (this.gatesByMethod.get(
+            detail.paymentMethodType as PaymentMethod
+          )?.() ?? true);
     if (gate !== true) {
       detail.abortPaymentCreation();
       if (gate instanceof Error) {
@@ -413,6 +432,7 @@ class PrimerCheckoutWrapper {
   private checkout: SharedCheckout | null = null;
   private availableMethods: PaymentMethod[] = [];
   private methodInterfaces: PaymentMethodInterface[] = [];
+  private stopResume?: () => void;
 
   constructor(private readonly hooks: PrimerCheckoutHooks) {}
 
@@ -584,6 +604,7 @@ class PrimerCheckoutWrapper {
           clearTimeout(timer);
           resolve();
         };
+        this.stopResume = done;
         element.addEventListener('primer:payment-success', done);
         element.addEventListener('primer:payment-failure', done);
         element.addEventListener('primer:state-change', event => {
@@ -598,8 +619,14 @@ class PrimerCheckoutWrapper {
         element.setAttribute('client-token', clientToken);
       });
     } finally {
+      this.stopResume = undefined;
       element.remove();
     }
+  }
+
+  /** Other methods of the session cannot start a payment while the one the buyer came back with is unsettled. */
+  holdPayments(held: boolean) {
+    this.checkout?.hold(this, held);
   }
 
   disableButtons(disabled: boolean) {
@@ -613,6 +640,8 @@ class PrimerCheckoutWrapper {
   }
 
   async destroy() {
+    this.stopResume?.();
+    this.checkout?.hold(this, false);
     for (const methodInterface of [...this.methodInterfaces]) {
       methodInterface.destroy?.();
     }

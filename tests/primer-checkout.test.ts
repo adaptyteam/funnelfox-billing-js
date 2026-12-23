@@ -925,14 +925,22 @@ describe('a buyer who leaves for the bank page and comes back', () => {
     expect(savedOrder()).toBeNull();
   });
 
-  test('the checkout on the return page finishes the payment and reports the order the buyer paid', async () => {
+  function shownCheckout() {
+    return document.querySelector(
+      'primer-checkout:not([hidden])'
+    ) as HTMLElement;
+  }
+
+  const renderIdeal = (options: Parameters<typeof renderMethod>[0] = {}) =>
+    renderMethod(options, PaymentMethod.ADYEN_IDEAL, idealMethods);
+
+  test('the iDEAL method on the return page finishes the payment and reports the order the buyer paid', async () => {
     returnFromBank('order-paid');
     const onPaymentSuccess = jest.fn();
-    await renderCard({ onPaymentSuccess });
+    await renderIdeal({ onPaymentSuccess });
 
     await until(() => resumeCheckout() !== null);
     expect(resumeCheckout()?.hidden).toBe(true);
-    expect(window.location.href).toBe('http://localhost/funnel/pay?step=2');
     dispatch(
       'primer:payment-success',
       { payment: { id: 'pay-ideal' } },
@@ -950,6 +958,7 @@ describe('a buyer who leaves for the bank page and comes back', () => {
     ).toMatchObject({ order_id: 'order-paid' });
     expect(resumeCheckout()).toBeNull();
     expect(savedOrder()).toBeNull();
+    expect(window.location.href).toBe('http://localhost/funnel/pay?step=2');
   });
 
   test('after a failed bank payment the buyer pays again on the order of the new session', async () => {
@@ -962,7 +971,7 @@ describe('a buyer who leaves for the bank page and comes back', () => {
       })
     );
     const onPaymentFail = jest.fn();
-    await renderCard({ onPaymentFail });
+    await renderIdeal({ onPaymentFail });
 
     await until(() => resumeCheckout() !== null);
     dispatch(
@@ -977,20 +986,129 @@ describe('a buyer who leaves for the bank page and comes back', () => {
     });
 
     expect(resumeCheckout()).toBeNull();
-    await pay(lastCheckout());
+    await pay(shownCheckout(), 'ADYEN_IDEAL');
     expect(
       requests.find(r => r.endpoint === '/v1/checkout/approve_payment')?.body
     ).toMatchObject({ order_id: 'order-1' });
   });
 
+  test('a bank payment declined only after it was reported pending gives the next attempt the session order', async () => {
+    returnFromBank('order-paid');
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'processing' })
+    );
+    const onPaymentFail = jest.fn();
+    const { method } = await renderIdeal({ onPaymentFail });
+    await until(() => resumeCheckout() !== null);
+    dispatch(
+      'primer:payment-success',
+      { payment: { id: 'pay-ideal' } },
+      false,
+      resumeCheckout() as HTMLElement
+    );
+    await until(() => orderStatusRequests().length >= 8);
+    await flush();
+
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({
+        checkout_status: 'failed',
+        failed_message_for_user: 'Payment cancelled at the bank',
+      })
+    );
+    await expect(
+      (method as InitializedPaymentMethod).checkOrderStatus()
+    ).resolves.toBe('failed');
+    expect(onPaymentFail).toHaveBeenCalledTimes(1);
+
+    await pay(shownCheckout(), 'ADYEN_IDEAL');
+    expect(
+      requests.find(r => r.endpoint === '/v1/checkout/approve_payment')?.body
+    ).toMatchObject({ order_id: 'order-1' });
+  });
+
+  test('the card next to iDEAL neither resumes the payment nor starts another one until it settles', async () => {
+    returnFromBank('order-paid');
+    const onCardFail = jest.fn();
+    await renderMethod(
+      { externalId: 'same-customer', onPaymentFail: onCardFail },
+      PaymentMethod.PAYMENT_CARD,
+      idealMethods
+    );
+    await renderMethod(
+      { externalId: 'same-customer' },
+      PaymentMethod.ADYEN_IDEAL,
+      idealMethods
+    );
+    await until(() => resumeCheckout() !== null);
+    expect(
+      document.querySelectorAll(
+        `primer-checkout[client-token="${returnToken}"]`
+      )
+    ).toHaveLength(1);
+
+    const held = await beginPayment(shownCheckout());
+    expect(held.abortPaymentCreation).toHaveBeenCalledTimes(1);
+    expect(held.continuePaymentCreation).not.toHaveBeenCalled();
+    await until(() => onCardFail.mock.calls.length > 0);
+    expect(onCardFail.mock.calls[0][0]).toMatchObject({
+      message:
+        'The previous payment is still processing. Please check back later.',
+    });
+
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'failed' })
+    );
+    dispatch(
+      'primer:payment-failure',
+      { payment: { id: 'pay-ideal' } },
+      false,
+      resumeCheckout() as HTMLElement
+    );
+    await until(() => resumeCheckout() === null);
+    await until(() => savedOrder() === null);
+
+    const card = await beginPayment(shownCheckout());
+    expect(card.continuePaymentCreation).toHaveBeenCalledTimes(1);
+  });
+
+  test('a checkout destroyed while resuming leaves the payment to the next one', async () => {
+    returnFromBank('order-paid');
+    const first = await renderIdeal();
+    await until(() => resumeCheckout() !== null);
+
+    await first.method.destroy?.();
+    expect(resumeCheckout()).toBeNull();
+    expect(savedOrder()).toMatchObject({ orderId: 'order-paid' });
+    expect(window.location.href).toContain('clientToken=');
+
+    const onPaymentSuccess = jest.fn();
+    await renderIdeal({ onPaymentSuccess });
+    await until(() => resumeCheckout() !== null);
+    dispatch(
+      'primer:payment-success',
+      { payment: { id: 'pay-ideal' } },
+      false,
+      resumeCheckout() as HTMLElement
+    );
+    await until(() => onPaymentSuccess.mock.calls.length > 0);
+    expect(onPaymentSuccess).toHaveBeenCalledWith({
+      orderId: 'order-paid',
+      status: 'succeeded',
+    });
+  });
+
   test('a return token without a saved order leaves the checkout as it is', async () => {
     window.location.href = `http://localhost/funnel/pay?clientToken=${returnToken}`;
     const onLoaderChange = jest.fn();
-    await renderCard({ onLoaderChange });
+    await renderIdeal({ onLoaderChange });
     await flush();
 
     expect(resumeCheckout()).toBeNull();
     expect(onLoaderChange).not.toHaveBeenCalledWith(true);
+    expect(window.location.href).toBe('http://localhost/funnel/pay');
   });
 });
 

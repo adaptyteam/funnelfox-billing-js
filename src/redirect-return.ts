@@ -72,26 +72,75 @@ function readSavedOrder(): SavedRedirectOrder | null {
   }
 }
 
-/**
- * The payment the buyer comes back to from the bank's page, taken once: the return token leaves the address, so a
- * reload does not resume the payment again, and the saved order is forgotten.
- */
-export function takeRedirectReturn(orgId: string): RedirectReturn | null {
-  const url = new URL(window.location.href);
-  const clientToken = url.searchParams.get(TOKEN_PARAM);
+function returnToken(): string | null {
+  const clientToken = new URL(window.location.href).searchParams.get(
+    TOKEN_PARAM
+  );
   if (!clientToken || getPrimerTokenIntent(clientToken) !== RETURN_INTENT) {
     return null;
   }
+  return clientToken;
+}
+
+function removeReturnToken() {
+  const url = new URL(window.location.href);
   url.searchParams.delete(TOKEN_PARAM);
   window.history.replaceState(window.history.state, '', url.toString());
+}
 
+let claimedBy: object | undefined;
+const waiting = new Set<() => void>();
+
+/**
+ * The payment the buyer comes back to from the bank's page, resumed by one checkout at a time. The saved order and
+ * the return token stay until that checkout releases the return as finished, so a checkout destroyed on the way
+ * leaves the payment to the next one, which `retry` starts when it was created in the meantime.
+ */
+export function claimRedirectReturn(
+  orgId: string,
+  owner: object,
+  retry: () => void
+): RedirectReturn | null {
+  const clientToken = returnToken();
+  if (!clientToken) {
+    return null;
+  }
+  if (claimedBy && claimedBy !== owner) {
+    waiting.add(retry);
+    return null;
+  }
   const saved = readSavedOrder();
-  if (!saved || saved.orgId !== orgId) {
+  if (!saved) {
+    removeReturnToken();
     return null;
   }
-  clearRedirectOrder();
+  // Another org's checkout on the same page may still resume it.
+  if (saved.orgId !== orgId) {
+    return null;
+  }
   if (Date.now() - saved.savedAt > MAX_AGE_MS) {
+    clearRedirectOrder();
+    removeReturnToken();
     return null;
   }
+  claimedBy = owner;
   return { orderId: saved.orderId, clientToken };
+}
+
+/** A finished return is forgotten, so a reload does not resume the payment again. */
+export function releaseRedirectReturn(owner: object, finished: boolean) {
+  if (claimedBy !== owner) {
+    return;
+  }
+  claimedBy = undefined;
+  const retries = [...waiting];
+  waiting.clear();
+  if (finished) {
+    clearRedirectOrder();
+    removeReturnToken();
+    return;
+  }
+  for (const retry of retries) {
+    retry();
+  }
 }

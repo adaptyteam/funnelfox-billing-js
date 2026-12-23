@@ -77,9 +77,10 @@ import { loadAirwallexDeviceFingerprint } from './utils/airwallex-loader';
 import { startUnhandledErrorTelemetry } from './utils/unhandled-error-telemetry';
 import { resolveTexts } from './texts';
 import {
+  claimRedirectReturn,
   clearRedirectOrder,
+  releaseRedirectReturn,
   saveRedirectOrder,
-  takeRedirectReturn,
 } from './redirect-return';
 
 type CachedClientSessionResponse = CreateClientSessionResponse & {
@@ -533,22 +534,32 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   /**
    * The buyer is back from the bank's page with the payment Primer took them there for. The checkout of this page
    * keeps its own session for another attempt; that payment is finished on Primer's side and settled as our order.
+   * In a method group only the iDEAL method resumes it, and the group's other methods wait for its outcome.
    */
-  private async resumeRedirectReturn() {
-    if (!(this.primerWrapper instanceof PrimerCheckoutWrapper)) {
+  private async resumeRedirectReturn(method?: PaymentMethod) {
+    const primerWrapper = this.primerWrapper;
+    if (
+      this.isDestroyed ||
+      !(primerWrapper instanceof PrimerCheckoutWrapper) ||
+      (method && method !== PaymentMethod.ADYEN_IDEAL)
+    ) {
       return;
     }
-    const redirectReturn = takeRedirectReturn(this.orgId);
+    const redirectReturn = claimRedirectReturn(this.orgId, this, () => {
+      void this.resumeRedirectReturn(method);
+    });
     if (!redirectReturn) {
       return;
     }
     const sessionOrderId = this.orderId;
     this.orderId = redirectReturn.orderId;
     this.isPaymentAttemptOpen = true;
+    primerWrapper.holdPayments(true);
     this.onLoaderChangeWithRace(true);
     this._setState('processing');
     let loaderShown = true;
     const releaseLoader = () => {
+      primerWrapper.holdPayments(false);
       if (loaderShown) {
         loaderShown = false;
         this.onLoaderChangeWithRace(false);
@@ -559,24 +570,29 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       if (this.isDestroyed) {
         return;
       }
+      // The next attempt pays the order of this page's session, not the one the bank declined.
+      this.orderId = sessionOrderId;
       releaseLoader();
       this._setState('ready');
     };
+    let finished = false;
     try {
-      await this.primerWrapper.resumeRedirectPayment(
-        redirectReturn.clientToken,
-        this.getCheckoutOptions({})
-      );
-    } catch {
-      // Billing settles the order from the webhook even when Primer Checkout could not resume it here.
-    }
-    if (this.isDestroyed) {
-      this.isPaymentAttemptOpen = false;
-      return;
-    }
-    const outcome = await this.settleOrder(finish, releaseLoader);
-    if (outcome === 'failed' && !this.isDestroyed) {
-      this.orderId = sessionOrderId;
+      try {
+        await primerWrapper.resumeRedirectPayment(
+          redirectReturn.clientToken,
+          this.getCheckoutOptions({})
+        );
+      } catch {
+        // Billing settles the order from the webhook even when Primer Checkout could not resume it here.
+      }
+      if (this.isDestroyed) {
+        this.isPaymentAttemptOpen = false;
+        return;
+      }
+      await this.settleOrder(finish, releaseLoader);
+      finished = !this.isDestroyed;
+    } finally {
+      releaseRedirectReturn(this, finished);
     }
   }
 
@@ -1548,6 +1564,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   async destroy() {
     if (this.isDestroyed) return;
+    // A payment the buyer came back with and this checkout did not settle is left to the next checkout.
+    releaseRedirectReturn(this, false);
     try {
       this.stopUnhandledTelemetry();
       if (this.group) {
@@ -1849,7 +1867,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (this.isTaxEnabled() && !this.lastTaxInfo) {
       this.emitSessionTaxEstimate();
     }
-    void this.resumeRedirectReturn();
+    void this.resumeRedirectReturn(method);
     return {
       ...methodInterface,
       destroy: async () => {

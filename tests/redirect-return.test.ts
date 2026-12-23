@@ -1,8 +1,9 @@
 import {
+  claimRedirectReturn,
   clearRedirectOrder,
   redirectReturnUrl,
+  releaseRedirectReturn,
   saveRedirectOrder,
-  takeRedirectReturn,
 } from '../src/redirect-return';
 
 function token(payload: Record<string, unknown>) {
@@ -57,16 +58,43 @@ describe('redirect return', () => {
     );
   });
 
-  it('gives back the saved order of the org once the buyer returns with a return token', () => {
+  const owner = {};
+  const other = {};
+
+  afterEach(() => {
+    releaseRedirectReturn(owner, false);
+    releaseRedirectReturn(other, false);
+  });
+
+  it('gives back the saved order of the org and forgets it once the payment is finished', () => {
     saveRedirectOrder('org-1', 'order-1');
     openPage(`?step=pay&clientToken=${RETURN_TOKEN}`);
 
-    expect(takeRedirectReturn('org-1')).toEqual({
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).toEqual({
       orderId: 'order-1',
       clientToken: RETURN_TOKEN,
     });
+    expect(currentSearch()).toBe(`?step=pay&clientToken=${RETURN_TOKEN}`);
+
+    releaseRedirectReturn(owner, true);
     expect(currentSearch()).toBe('?step=pay');
-    expect(takeRedirectReturn('org-1')).toBeNull();
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).toBeNull();
+  });
+
+  it('leaves an unfinished payment to the checkout that waited for it', () => {
+    saveRedirectOrder('org-1', 'order-1');
+    openPage(`?clientToken=${RETURN_TOKEN}`);
+    const retry = jest.fn();
+
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).not.toBeNull();
+    expect(claimRedirectReturn('org-1', other, retry)).toBeNull();
+
+    releaseRedirectReturn(owner, false);
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(claimRedirectReturn('org-1', other, jest.fn())).toEqual({
+      orderId: 'order-1',
+      clientToken: RETURN_TOKEN,
+    });
   });
 
   it('ignores a token that is not a return from the bank', () => {
@@ -74,16 +102,19 @@ describe('redirect return', () => {
     const checkoutToken = token({ intent: 'CHECKOUT' });
     openPage(`?clientToken=${checkoutToken}`);
 
-    expect(takeRedirectReturn('org-1')).toBeNull();
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).toBeNull();
     expect(currentSearch()).toBe(`?clientToken=${checkoutToken}`);
   });
 
-  it('does not resume an order of another org', () => {
+  it('leaves an order of another org to that org', () => {
     saveRedirectOrder('org-2', 'order-2');
     openPage(`?clientToken=${RETURN_TOKEN}`);
 
-    expect(takeRedirectReturn('org-1')).toBeNull();
-    expect(currentSearch()).toBe('');
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).toBeNull();
+    expect(currentSearch()).toBe(`?clientToken=${RETURN_TOKEN}`);
+    expect(claimRedirectReturn('org-2', other, jest.fn())).toMatchObject({
+      orderId: 'order-2',
+    });
   });
 
   it('forgets an order saved too long ago', () => {
@@ -92,14 +123,16 @@ describe('redirect return', () => {
     jest.setSystemTime(new Date('2026-12-23T11:30:00Z'));
     openPage(`?clientToken=${RETURN_TOKEN}`);
 
-    expect(takeRedirectReturn('org-1')).toBeNull();
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).toBeNull();
+    expect(currentSearch()).toBe('');
   });
 
-  it('has nothing to resume once the payment ended on the page', () => {
+  it('drops the return token when no payment waits for it', () => {
     saveRedirectOrder('org-1', 'order-1');
     clearRedirectOrder();
     openPage(`?clientToken=${RETURN_TOKEN}`);
 
-    expect(takeRedirectReturn('org-1')).toBeNull();
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).toBeNull();
+    expect(currentSearch()).toBe('');
   });
 });
