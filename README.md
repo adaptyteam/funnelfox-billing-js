@@ -620,7 +620,7 @@ By default, payment methods are shown in the order: Card, PayPal, Google Pay, Ap
 
 ### iDEAL
 
-iDEAL is offered when the org's Primer checkout has `ADYEN_IDEAL` for the session (Adyen processor, EUR). The built-in checkout shows it on its own; with `paymentButtonSelectors` pass an `ideal` container, otherwise iDEAL stays hidden so an existing page does not change when Primer starts offering it. Its text is `texts.payWithIdeal`. A click that Primer fails to start (for example the bank's page cannot be opened) ends with `purchase-failure`.
+iDEAL is offered when the org's Primer checkout has `ADYEN_IDEAL` for the session (Adyen processor, EUR). The built-in checkout shows it on its own; with `paymentButtonSelectors` pass an `ideal` container, otherwise iDEAL stays hidden so an existing page does not change when Primer starts offering it. Its text is `texts.payWithIdeal`. `Billing.initMethod` and `createMethodGroup().initMethod` for iDEAL a session does not offer reject with `PaymentMethodUnavailableError` (a `PrimerError`) and send no crash report, so the host can leave the method out quietly. A click that Primer fails to start (for example the bank's page cannot be opened) ends with `purchase-failure`.
 
 The button opens the bank's page in a popup. What the host hears after the buyer pays depends on the flow:
 

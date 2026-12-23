@@ -3,6 +3,7 @@ import PrimerWrapper from '../src/primer-wrapper';
 import { PaymentMethod } from '../src/enums';
 import { ALLOWED_PAYMENT_METHODS, EVENTS } from '../src/constants';
 import { DEFAULT_TEXTS } from '../src/texts';
+import { PaymentMethodUnavailableError } from '../src/errors';
 import CheckoutInstance from '../src/checkout';
 import type {
   CheckoutConfigWithCallbacks,
@@ -122,6 +123,24 @@ describe('iDEAL', () => {
       expect(node.querySelector('button img')).toBeNull();
     }
   );
+
+  it('reports iDEAL that Primer does not offer for the session as unavailable', async () => {
+    const wrapper = new PrimerWrapper();
+    const { headless } = redirectHeadless();
+    headless.createPaymentMethodManager.mockResolvedValue(null);
+    (wrapper as any).currentHeadless = Promise.resolve(headless);
+    const node = host();
+    const onMethodRenderError = jest.fn();
+
+    await expect(
+      wrapper.initMethod(PaymentMethod.ADYEN_IDEAL, node, {
+        onMethodRender: noop,
+        onMethodRenderError,
+      } as any)
+    ).rejects.toBeInstanceOf(PaymentMethodUnavailableError);
+    expect(onMethodRenderError).toHaveBeenCalledWith(PaymentMethod.ADYEN_IDEAL);
+    expect(node.querySelector('button')).toBeNull();
+  });
 
   it('takes the button text from the checkout texts', async () => {
     const wrapper = new PrimerWrapper();

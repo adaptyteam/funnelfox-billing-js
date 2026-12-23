@@ -5,6 +5,8 @@
 import { Billing, configure, createCheckout } from '../src';
 import { PaymentMethod } from '../src/enums';
 import PrimerCheckoutWrapper from '../src/primer-checkout-wrapper';
+import { PaymentMethodUnavailableError } from '../src/errors';
+import * as errorImage from '../src/utils/error-image';
 import type { InitializedPaymentMethod, PaymentFailure } from '../src/types';
 
 jest.mock('../src/skins/card/template.html', () => ({
@@ -1375,3 +1377,18 @@ test.each([
     await wrapper.destroy();
   }
 );
+
+test('iDEAL that Primer does not offer fails as unavailable without a crash report', async () => {
+  const crashReport = jest.spyOn(errorImage, 'getErrorImage');
+  const onRenderError = jest.fn();
+
+  await expect(
+    renderMethod({ onRenderError }, PaymentMethod.ADYEN_IDEAL, [
+      { type: 'PAYMENT_CARD' },
+    ])
+  ).rejects.toBeInstanceOf(PaymentMethodUnavailableError);
+
+  expect(onRenderError).toHaveBeenCalled();
+  expect(crashReport).not.toHaveBeenCalled();
+  crashReport.mockRestore();
+});

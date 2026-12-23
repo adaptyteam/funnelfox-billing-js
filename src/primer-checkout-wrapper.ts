@@ -7,7 +7,7 @@
 
 import { ALLOWED_PAYMENT_METHODS } from './constants';
 import { PaymentMethod } from './enums';
-import { PrimerError } from './errors';
+import { PaymentMethodUnavailableError, PrimerError } from './errors';
 import { generateId } from './utils/helpers';
 import { methodsToRender, renderEachMethod } from './utils/render-methods';
 import { loadPrimerCheckout } from './utils/primer-checkout-loader';
@@ -456,9 +456,7 @@ class PrimerCheckoutWrapper {
     }
     if (!this.availableMethods.includes(method)) {
       options.onMethodRenderError?.(method);
-      throw new PrimerError(
-        `Payment method ${method} is not available in this checkout`
-      );
+      throw new PaymentMethodUnavailableError(method);
     }
     checkout.register(method, this.hooks);
 
