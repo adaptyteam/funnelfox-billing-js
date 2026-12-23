@@ -1,6 +1,7 @@
 import type { CreateClientSessionResponse, CheckoutConfig } from '../types';
 import { PaymentMethod } from '../enums';
 import { loadScript } from '../utils/script-loader';
+import { withTimeout } from '../utils/helpers';
 import { opaque, type Pair } from './payment';
 
 const script = 'https://sdk-web.y.uno/v2.11.2/main.js';
@@ -52,7 +53,7 @@ export function validCheckoutSecret(value: unknown): value is string {
   );
 }
 
-export function validateOrigin(baseUrl: string, orgId: string) {
+export function supportsNegotiation(baseUrl: string, orgId: string) {
   let url: URL;
   try {
     url = new URL(baseUrl);
@@ -63,12 +64,12 @@ export function validateOrigin(baseUrl: string, orgId: string) {
     url.protocol !== 'https:' ||
     url.username ||
     url.password ||
-    url.pathname !== '/' ||
     baseUrl.includes('#') ||
     baseUrl.includes('?') ||
     !/^[-_a-zA-Z0-9]+$/.test(orgId)
   )
     throw new InvalidOrigin();
+  return url.pathname === '/';
 }
 
 // This card flow prices tax once, before mounting. Editing an address or
@@ -108,6 +109,7 @@ export function descriptor(
     adyen_client_key?: unknown;
     adyen_payment_methods?: unknown;
     adyen_google_pay_merchant_id?: unknown;
+    is_link_enabled?: boolean;
     stripe_link_enabled?: boolean;
   };
   const y = data.yuno;
@@ -146,6 +148,7 @@ export function descriptor(
     data.primer_sdk ||
     data.stripe_public_key ||
     data.stripe_intent ||
+    data.is_link_enabled ||
     data.stripe_link_enabled ||
     data.adyen_client_key != null ||
     data.adyen_payment_methods != null ||
@@ -205,7 +208,6 @@ let occupied = false;
 async function initialize(key: string): Promise<Client> {
   const ready = 'sdk-payments-ready';
   let notify: () => void;
-  let timer: ReturnType<typeof setTimeout>;
   const available = new Promise<void>(resolve => {
     notify = resolve;
   });
@@ -213,7 +215,16 @@ async function initialize(key: string): Promise<Client> {
   let expired = false;
   const load = async () => {
     if (!sdk()) {
-      await loadScript({ src: script, appendTo: 'head' });
+      try {
+        await loadScript({
+          src: script,
+          appendTo: 'head',
+          removeOnError: true,
+        });
+      } catch (error) {
+        if (!expired && !sdk() && page?.key === key) page = undefined;
+        throw error;
+      }
       if (!sdk()) await available;
     }
     if (expired) throw new Error('Card SDK unavailable');
@@ -223,18 +234,9 @@ async function initialize(key: string): Promise<Client> {
     return client;
   };
   try {
-    return await Promise.race([
-      load(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('Card SDK unavailable')),
-          30000
-        );
-      }),
-    ]);
+    return await withTimeout(load(), 30000, 'Card SDK unavailable');
   } finally {
     expired = true;
-    clearTimeout(timer);
     window.removeEventListener(ready, notify);
   }
 }

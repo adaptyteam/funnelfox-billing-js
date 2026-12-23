@@ -8,6 +8,7 @@ import {
   reply,
   card,
   order,
+  proof,
   descriptor,
   selected,
   options,
@@ -352,6 +353,54 @@ test.each([
     noProvider();
   }
 );
+test('an ordinary checkout keeps its HTTPS API prefix outside card negotiation', async () => {
+  shop.routes[session] = () => reply(primer);
+  const baseUrl = 'https://shop.test/billing';
+  const checkout = await shop.checkout({ apiConfig: { baseUrl } });
+  expect(checkout.isReady()).toBe(true);
+  expect(shop.calls[0].url).toBe(baseUrl + '/fixture/v1/checkout/' + session);
+  expect(shop.calls[0].body).not.toHaveProperty('yuno_card_v2');
+  expect(shop.render).toHaveBeenCalledTimes(1);
+  await checkout.destroy();
+  await expect(
+    shop.checkout({ apiConfig: { baseUrl }, checkoutGrant: proof })
+  ).rejects.toThrow();
+  expect(shop.calls).toHaveLength(1);
+});
+
+test.each(['container', 'control'])(
+  'ordinary missing %s reports initialization failure once',
+  async kind => {
+    const onError = jest.fn();
+    const onStatusChange = jest.fn();
+    const selectors =
+      kind === 'container'
+        ? { container: '#absent' }
+        : {
+            cardSelectors: {
+              cardNumber: '#absent',
+              expiryDate: '#expiry',
+              cvv: '#code',
+              button: '#submit',
+            },
+            paymentButtonSelectors: {
+              paypal: '#paypal',
+              applePay: '#apple',
+              googlePay: '#google',
+            },
+          };
+    const failure = await rejected(
+      shop.checkout({ ...selectors, onError, onStatusChange })
+    );
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(failure);
+    expect(onStatusChange.mock.calls.map(([state]) => state)).toEqual([
+      'error',
+    ]);
+    expect(shop.calls).toHaveLength(0);
+  }
+);
+
 test('hidden required name rejects before creating fields', async () => {
   shop.routes[session] = () =>
     reply({ ...selected, show_cardholder_name_field: true });
@@ -487,6 +536,7 @@ test.each([
   { adyen_payment_methods: { paymentMethods: [] } },
   { adyen_client_key: 'fixture' },
   { stripe_link_enabled: true },
+  { is_link_enabled: true },
 ])(
   'selected session excludes other backend payment instructions %#',
   async conflict => {

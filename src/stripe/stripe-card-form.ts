@@ -274,7 +274,7 @@ export async function mountStripeCardForm(
         };
         settle = params.mount?.dispatch();
         const raw = await params.apiClient.createPayment(payment);
-        const result = params.apiClient.processPaymentResponse(raw);
+        const result = params.apiClient.processPaymentResponse(raw, settle);
 
         if (result.type === 'action_required') {
           const { error: actionError } = await stripe.handleNextAction({

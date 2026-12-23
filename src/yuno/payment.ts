@@ -69,12 +69,15 @@ function evidence(response: unknown, binding: Binding): Evidence {
     return state;
 }
 
+const pollLimit = ORDER_STATUS_POLL_ATTEMPTS + PENDING_ORDER_POLL_ATTEMPTS;
+
 export class Payment {
   private create = new AbortController();
   private read?: AbortController;
   private active?: Promise<Outcome>;
   private timer?: ReturnType<typeof setTimeout>;
-  private count = 0;
+  private polls = 0;
+  private nextPollAt = 0;
   private retryAt = 0;
   private refresh = false;
   private closed = false;
@@ -143,13 +146,15 @@ export class Payment {
     if (this.closed) return Promise.resolve(this.outcome);
     if (this.active) return this.active;
     clearTimeout(this.timer);
-    if (Date.now() < this.retryAt) {
-      this.schedule(this.retryAt - Date.now());
+    const now = Date.now();
+    if (now < this.retryAt) {
+      if (this.polls < pollLimit)
+        this.schedule(Math.max(this.nextPollAt, this.retryAt) - now);
       return Promise.resolve('processing');
     }
     const read = new AbortController();
     this.read = read;
-    this.count++;
+    const scheduled = now >= this.nextPollAt && this.polls < pollLimit;
     let resolve: (value: Outcome) => void;
     this.active = new Promise<Outcome>(done => {
       resolve = done;
@@ -174,20 +179,19 @@ export class Payment {
         resolve(this.outcome);
         this.active = undefined;
         if (this.closed) return;
-        if (this.count === ORDER_STATUS_POLL_ATTEMPTS) this.onPending();
-        if (
-          this.closed ||
-          this.active ||
-          this.count >= ORDER_STATUS_POLL_ATTEMPTS + PENDING_ORDER_POLL_ATTEMPTS
-        )
-          return;
-        const interval =
-          this.count < ORDER_STATUS_POLL_ATTEMPTS
-            ? ORDER_STATUS_POLL_INTERVAL_MS
-            : PENDING_ORDER_POLL_INTERVAL_MS;
-        const wait = Math.max(fresh ? 0 : interval, this.retryAt - Date.now());
-        if (wait === 0) void this.check();
-        else this.schedule(wait);
+        if (scheduled) {
+          this.polls++;
+          const interval =
+            this.polls < ORDER_STATUS_POLL_ATTEMPTS
+              ? ORDER_STATUS_POLL_INTERVAL_MS
+              : PENDING_ORDER_POLL_INTERVAL_MS;
+          this.nextPollAt = Date.now() + interval;
+          if (this.polls === ORDER_STATUS_POLL_ATTEMPTS) this.onPending();
+        }
+        if (this.closed || this.active || this.polls >= pollLimit) return;
+        const waitUntil = Math.max(fresh ? 0 : this.nextPollAt, this.retryAt);
+        if (waitUntil <= Date.now()) void this.check();
+        else this.schedule(waitUntil - Date.now());
       }
     );
     return this.active;

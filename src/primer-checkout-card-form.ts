@@ -349,9 +349,9 @@ export function renderPrimerCardForm(
       for (const node of addedNodes) {
         node.remove();
       }
-      const anchor = provider.parentNode === formRoot ? provider : null;
+      if (provider.parentNode !== formRoot) return;
       for (const node of Array.from(slot.childNodes)) {
-        formRoot.insertBefore(node, anchor);
+        formRoot.insertBefore(node, provider);
       }
     },
   };

@@ -565,6 +565,50 @@ test.each([
   }
 );
 
+test.each(['none', 'manual', 'notification'])(
+  'extra %s reads preserve the automatic confirmation window',
+  async mode => {
+    const started = Date.now();
+    shop.routes.order_status = () =>
+      reply(
+        status(Date.now() - started >= 905000 ? 'succeeded' : 'processing')
+      );
+    const { checkout, tx } = await begin();
+    await tx.deliver();
+    await tick(28000);
+    expect(shop.observe()).toContainEqual(['pending', { orderId: order }]);
+    for (let i = 0; i < 6; i++) {
+      await tick(5000);
+      if (mode === 'manual')
+        await expect(checkout.checkOrderStatus()).resolves.toBe('processing');
+      if (mode === 'notification') tx.signal('SUCCEEDED');
+    }
+    await tick(870000);
+    expect(shop.observe().slice(-2)).toEqual([success, ['loader', false]]);
+    expect(shop.matching('create_payment')).toHaveLength(1);
+    await checkout.destroy();
+  }
+);
+
+test.each(['succeeded', 'failed', 'cancelled'])(
+  'checks after %s never return an old result',
+  async state => {
+    const { checkout, tx } = await begin();
+    const read = deferred<Answer>();
+    shop.routes.order_status = () => read.promise;
+    await tx.deliver();
+    const checks = [checkout.checkOrderStatus(), checkout.checkOrderStatus()];
+    read.resolve(reply(status(state)));
+    const result = state === 'succeeded' ? 'succeeded' : 'failed';
+    expect(await Promise.all(checks)).toEqual([result, result]);
+    await expect(checkout.checkOrderStatus()).rejects.toThrow(
+      'No payment is waiting'
+    );
+    expect(shop.matching('order_status')).toHaveLength(1);
+    await checkout.destroy();
+  }
+);
+
 test('exhaustion and invalidated fetch never overlap manual status or repeat a payment', async () => {
   const { checkout, tx } = await begin();
   let active = 0,
@@ -917,6 +961,83 @@ test.each(['destroy', 'selection conflict'])(
   }
 );
 
+test.each(['fields', 'mount'])(
+  'a stalled %s setup expires once and does not resume on a replacement',
+  async step => {
+    const late = deferred();
+    const onRenderError = jest.fn();
+    shop.prepare.mockImplementationOnce(tx => {
+      if (step === 'fields') {
+        tx.secureFields.mockImplementationOnce(async () => {
+          await late.promise;
+          return { create: tx.create };
+        });
+      } else {
+        const create = tx.create.getMockImplementation();
+        tx.create.mockImplementationOnce(config => {
+          const field = create(config);
+          field.mount.mockImplementationOnce(() => late.promise);
+          return field;
+        });
+      }
+    });
+    const failure = jest.fn();
+    const pending = shop.checkout({ onRenderError }).catch(failure);
+    await tick(31000);
+    expect(failure).toHaveBeenCalledTimes(1);
+    await pending;
+    expect(onRenderError.mock.calls).toEqual([[card]]);
+    const old = shop.current();
+    expect(old.unmount).toHaveBeenCalledTimes(1);
+    const replacement = await shop.checkout();
+    await tick();
+    const html = document.querySelector('#checkout').innerHTML;
+    late.resolve();
+    await tick();
+    expect(old.create).toHaveBeenCalledTimes(step === 'fields' ? 0 : 1);
+    expect(document.querySelector('#checkout').innerHTML).toBe(html);
+    expect(shop.current()).not.toBe(old);
+    await expect(old.deliver()).resolves.toBe('rejected');
+    await replacement.destroy();
+  }
+);
+
+test('a stalled unmount settles destroy without permitting an unsafe replacement', async () => {
+  const checkout = await shop.checkout();
+  const tx = shop.current();
+  const late = deferred();
+  tx.unmount.mockReturnValueOnce(late.promise);
+  const done = jest.fn();
+  void checkout.destroy().then(done);
+  await tick(31000);
+  expect(done).toHaveBeenCalledTimes(1);
+  await expect(shop.checkout()).rejects.toThrow();
+  expect(tx.unmount).toHaveBeenCalledTimes(1);
+  late.resolve();
+  await tick();
+  expect(shop.transactions).toHaveLength(1);
+  await expect(tx.deliver()).resolves.toBe('rejected');
+});
+
+test('a failed remount reports the card render error and retires that transaction once', async () => {
+  const onRenderError = jest.fn();
+  const checkout = await shop.checkout({ onRenderError });
+  shop.prepare.mockImplementationOnce(tx =>
+    tx.secureFields.mockRejectedValueOnce(Error(token.token))
+  );
+  await shop.press();
+  shop.current().signal('FORM_INVALID');
+  await tick();
+  expect(checkout.getStatus().state).toBe('error');
+  expect(onRenderError.mock.calls).toEqual([[card]]);
+  const failed = shop.current();
+  expect(failed.unmount).toHaveBeenCalledTimes(1);
+  await expect(failed.deliver()).resolves.toBe('rejected');
+  await checkout.destroy();
+  expect(failed.unmount).toHaveBeenCalledTimes(1);
+  shop.clean();
+});
+
 test('partial secure-field mount rejection disposes once and permits a fresh checkout', async () => {
   shop.prepare.mockImplementationOnce(tx => {
     const real = tx.create.getMockImplementation();
@@ -925,12 +1046,14 @@ test('partial secure-field mount rejection disposes once and permits a fresh che
       return real(config);
     });
   });
-  const result = await shop.checkout().then(
+  const onRenderError = jest.fn();
+  const result = await shop.checkout({ onRenderError }).then(
     () => null,
     e => e
   );
   expect(result).toBeInstanceOf(Error);
   expect(shop.current().unmount).toHaveBeenCalledTimes(1);
+  expect(onRenderError.mock.calls).toEqual([[card]]);
   expect(document.querySelectorAll('#checkout iframe')).toHaveLength(0);
   shop.clean(result);
   const retry = await shop.checkout();
@@ -954,6 +1077,66 @@ test('a session cannot initialize a different browser key on the same page', asy
   expect(shop.load).toHaveBeenCalledTimes(1);
   expect(shop.transactions).toHaveLength(1);
 });
+
+test('missing secure fields show inline feedback and retry clears the purchase error', async () => {
+  const checkout = await shop.checkout();
+  const tx = shop.current();
+  const holder = document.querySelector<HTMLInputElement>(
+    '#checkout input[type=text]'
+  );
+  holder.value = 'Test Buyer';
+  for (const field of ['pan', 'expiration']) {
+    const changed = tx.fields.get(field).options.onChange as (
+      event: unknown
+    ) => void;
+    changed({ isDirty: true, error: false });
+  }
+  const error = document
+    .querySelector('#checkout iframe[title=cvv]')
+    .closest('[id]')
+    .parentElement.parentElement.querySelector('.errorContainer');
+  expect(error.textContent).toBe('');
+  shop.button().click();
+  expect(error.textContent).toBeTruthy();
+  expect(tx.start).not.toHaveBeenCalled();
+  await shop.press();
+  expect(error.textContent).toBe('');
+  tx.signal('COLLECT_FAILED');
+  await tick();
+  const banner = document.querySelector(
+    '#checkout .ff-payment-method-card .payment-errors-container'
+  );
+  expect(banner.textContent).toMatch(/Payment could not be completed/);
+  await shop.press();
+  expect(shop.current().start).toHaveBeenCalledTimes(1);
+  expect(banner.textContent).toBe('');
+  await checkout.destroy();
+});
+
+test.each([
+  ['buyer@example.invalid', undefined],
+  ['edited@example.test', 'test+edited@example.test'],
+])(
+  'payment email template only applies to a valid edited email %s',
+  async (value, expected) => {
+    const checkout = await shop.checkout({
+      card: { emailAddress: { visible: true, template: 'test+{{email}}' } },
+    });
+    const email = document.querySelector<HTMLInputElement>(
+      '#checkout input[type=email]'
+    );
+    email.value = 'invalid';
+    await shop.press();
+    expect(shop.current().start).not.toHaveBeenCalled();
+    email.value = value;
+    await shop.press();
+    await shop.current().deliver();
+    expect(shop.matching('create_payment')[0].body.email_address).toBe(
+      expected
+    );
+    await checkout.destroy();
+  }
+);
 
 test('dirty hosted-field feedback and editable email remain separate from provider data', async () => {
   shop.routes.create_client_session = () =>
@@ -1004,13 +1187,38 @@ test('dirty hosted-field feedback and editable email remain separate from provid
   await checkout.destroy();
 });
 
-test.each(['rejection', 'timeout', 'conflict'])(
+test('a failed owned script download can be retried on the same page', async () => {
+  const { loadScript } = jest.requireActual<
+    typeof import('../src/utils/script-loader')
+  >('../src/utils/script-loader');
+  shop.load.mockImplementationOnce(opts =>
+    loadScript({ ...opts, type: 'application/x-test' })
+  );
+  const failure = expect(shop.checkout()).rejects.toThrow(
+    'Card checkout unavailable'
+  );
+  await tick();
+  const node = document.querySelector('script[src="' + script + '"]');
+  node.dispatchEvent(new Event('error'));
+  await failure;
+  expect(node.isConnected).toBe(false);
+  expect(shop.initialize).not.toHaveBeenCalled();
+  const retry = await shop.checkout();
+  expect(retry.isReady()).toBe(true);
+  expect(shop.load).toHaveBeenCalledTimes(2);
+  expect(shop.initialize).toHaveBeenCalledTimes(1);
+  await retry.destroy();
+});
+
+test.each(['rejection', 'timeout', 'conflict', 'initialization'])(
   'pinned script %s fails closed',
   async reason => {
     if (reason === 'rejection')
       shop.load.mockRejectedValueOnce(Error(token.token));
     if (reason === 'timeout')
       shop.load.mockReturnValueOnce(new Promise(() => {}));
+    if (reason === 'initialization')
+      shop.initialize.mockRejectedValueOnce(Error(token.token));
     if (reason === 'conflict') {
       const existing = document.createElement('script');
       existing.type = 'application/x-test';
@@ -1028,6 +1236,19 @@ test.each(['rejection', 'timeout', 'conflict'])(
     expect(shop.calls).toHaveLength(1);
     expect(shop.transactions).toHaveLength(0);
     shop.clean(error);
+    if (reason === 'rejection') {
+      const retry = await shop.checkout();
+      expect(shop.load).toHaveBeenCalledTimes(2);
+      await retry.destroy();
+    } else {
+      await expect(shop.checkout()).rejects.toThrow(
+        'Card checkout unavailable'
+      );
+      expect(shop.load).toHaveBeenCalledTimes(reason === 'conflict' ? 0 : 1);
+      expect(shop.initialize).toHaveBeenCalledTimes(
+        reason === 'initialization' ? 1 : 0
+      );
+    }
   }
 );
 

@@ -467,7 +467,8 @@ class APIClient {
   }
 
   processPaymentResponse(
-    response: CreatePaymentResponse
+    response: CreatePaymentResponse,
+    onDecline?: () => void
   ): PaymentProcessResult {
     if (response.status === 'error') {
       const firstError = response.error?.[0];
@@ -498,6 +499,7 @@ class APIClient {
             status: 'succeeded',
           };
         case 'failed':
+          if (response.status === 'success') onDecline?.();
           throw new APIError(
             data.failed_message_for_user || 'Payment failed',
             null,
@@ -509,6 +511,7 @@ class APIClient {
             }
           );
         case 'cancelled':
+          if (response.status === 'success') onDecline?.();
           throw new APIError('Payment was cancelled by user', null, {
             response,
             orderId: data.order_id,

@@ -211,6 +211,7 @@ test('displaced Stripe rejection and normalized callback are separate disclosure
 test.each([
   ['same', 'selected'],
   ['nested', 'selected'],
+  ['whole', 'selected'],
   ['same', 'primer'],
   ['nested', 'failed'],
 ])(
@@ -223,7 +224,7 @@ test.each([
     const failed = jest.fn();
     const success = jest.fn();
     const target =
-      nesting === 'same'
+      nesting !== 'nested'
         ? root()
         : root().appendChild(document.createElement('section'));
     const a = await shop.Billing.stripe.createCardForm(target, {
@@ -240,7 +241,8 @@ test.each([
     const result = submit();
     await tick();
     expect(issue).toHaveBeenCalledTimes(1);
-    root().replaceChildren();
+    if (nesting === 'whole') root().replaceWith(root().cloneNode(false));
+    else root().replaceChildren();
     const session = deferred<Answer>();
     shop.routes.create_client_session = () => session.promise;
     const pending = shop.checkout().then(
@@ -285,6 +287,39 @@ test.each([
     expect(shop.matching('create_payment')).toHaveLength(0);
   }
 );
+test('Stripe remounts retire only removed idle forms and keep containment work bounded', async () => {
+  stripeFixture();
+  const pending = deferred<Answer>();
+  shop.routes.create_payment = () => pending.promise;
+  const mount = (id: string) =>
+    shop.Billing.stripe.createCardForm(root(), stripeParams(id));
+  const first = await mount('first');
+  const payment = first.submit();
+  await tick();
+  expect(shop.matching('create_payment')).toHaveLength(1);
+  const contains = jest.spyOn(root(), 'contains');
+  const costs: number[] = [];
+  const forms = [];
+  for (let i = 0; i < 24; i++) {
+    root().replaceChildren();
+    contains.mockClear();
+    forms.push(await mount('form-' + i));
+    costs.push(contains.mock.calls.length);
+  }
+  expect(costs[23]).toBeLessThanOrEqual(costs[2]);
+  await expect(forms[0].submit()).rejects.toThrow('Checkout no longer active');
+  root().replaceChildren();
+  const blocked = await shop.checkout({ priceId: 'blocked' });
+  expect(shop.transactions).toHaveLength(0);
+  await blocked.destroy();
+  pending.resolve(reply({ order_id: 'first', checkout_status: 'succeeded' }));
+  await payment;
+  root().replaceChildren();
+  const fresh = await shop.checkout({ priceId: 'fresh' });
+  expect(shop.transactions).toHaveLength(1);
+  await fresh.destroy();
+});
+
 test('preserves a dispatched Stripe charge and its challenge after DOM removal', async () => {
   const { challenge } = stripeFixture();
   const payment = deferred<Answer>();
@@ -469,6 +504,139 @@ test('a failed Stripe reservation leaves the root available for a new selection'
   await checkout.destroy();
 });
 
+test('each initialization removes only its own loader', async () => {
+  const left = deferred<Answer>(),
+    right = deferred<Answer>();
+  shop.routes.create_client_session = ({ body }) =>
+    body.pp_ident === 'plan' ? left.promise : right.promise;
+  const first = shop.checkout();
+  const second = shop.checkout({ container: '#other', priceId: 'other' });
+  await tick();
+  const loaders = () => document.querySelectorAll('.ff-sdk-loader-container');
+  expect(loaders()).toHaveLength(2);
+  const sibling = document.querySelector('#other .ff-sdk-loader-container');
+  left.resolve(reply(selected));
+  const ready = await first;
+  expect(Array.from(loaders())).toEqual([sibling]);
+  await ready.destroy();
+  expect(sibling.isConnected).toBe(true);
+  right.resolve(reply(primer));
+  const other = await second;
+  expect(loaders()).toHaveLength(0);
+  await other.destroy();
+});
+
+describe.each(['stripe', 'tokenize', 'resume', 'approve'])(
+  '%s payment ownership',
+  path => {
+    test.each(['failed', 'cancelled', 'succeeded', 'processing', 'lost'])(
+      'handoff after %s',
+      async outcome => {
+        stripeFixture();
+        const terminal = ['failed', 'cancelled', 'succeeded'].includes(outcome);
+        const refused = outcome === 'failed' || outcome === 'cancelled';
+        const initial = shop.routes.create_client_session;
+        shop.routes.create_client_session = call =>
+          path === 'approve' && call.body.pp_ident === 'plan'
+            ? reply({ ...primer, primer_sdk: 'checkout' })
+            : initial(call);
+        const endpoint =
+          path === 'resume'
+            ? 'resume_payment'
+            : path === 'approve'
+              ? 'approve_payment'
+              : 'create_payment';
+        if (path === 'resume')
+          shop.routes.create_payment = () =>
+            reply({
+              order_id: primer.order_id,
+              action_required_token: 'next-step',
+            });
+        shop.routes[endpoint] = () => {
+          if (outcome === 'lost') throw Error('lost');
+          return reply({ order_id: primer.order_id, checkout_status: outcome });
+        };
+        shop.routes.order_status = () =>
+          reply({ order_id: primer.order_id, checkout_status: outcome });
+        if (path === 'stripe') {
+          const form = await shop.Billing.stripe.createCardForm(
+            root(),
+            stripeParams(primer.order_id)
+          );
+          const result = form.submit().then(
+            () => null,
+            err => err
+          );
+          await tick(16000);
+          if (refused || outcome === 'lost')
+            expect(await result).toBeInstanceOf(Error);
+          else expect(await result).toBeNull();
+        } else {
+          const checkout = await shop.checkout({
+            paymentMethodOrder: undefined,
+          });
+          if (path === 'approve') {
+            const [hooks] = shop.manual;
+            await hooks.beforePayment(card);
+            const error = await hooks.approve('attempt').then(
+              () => null,
+              err => err
+            );
+            if (error) await hooks.onFailure(error, true);
+            else hooks.onSuccess();
+            await tick();
+          } else {
+            const config = shop.render.mock.calls[0][1] as {
+              onTokenizeSuccess: (
+                value: unknown,
+                handler: unknown
+              ) => Promise<void>;
+              onResumeSuccess: (
+                value: unknown,
+                handler: unknown
+              ) => Promise<void>;
+            };
+            const handler = {
+              handleFailure: jest.fn(),
+              handleSuccess: jest.fn(),
+              continueWithNewClientToken: jest.fn(),
+            };
+            const create = config.onTokenizeSuccess(
+              { token: 'method' },
+              handler
+            );
+            await tick(16000);
+            await create;
+            if (path === 'resume') {
+              expect(handler.continueWithNewClientToken).toHaveBeenCalledTimes(
+                1
+              );
+              const resume = config.onResumeSuccess(
+                { resumeToken: 'resume' },
+                handler
+              );
+              await tick(16000);
+              await resume;
+            }
+            expect(handler.handleFailure).toHaveBeenCalledTimes(
+              refused || outcome === 'lost' ? 1 : 0
+            );
+            expect(handler.handleSuccess).toHaveBeenCalledTimes(
+              outcome === 'succeeded' ? 1 : 0
+            );
+          }
+          await checkout.destroy();
+        }
+        expect(shop.matching(endpoint).length).toBeGreaterThan(0);
+        root().replaceChildren();
+        const next = await shop.checkout({ priceId: 'next' });
+        expect(shop.transactions).toHaveLength(terminal ? 1 : 0);
+        await next.destroy();
+      }
+    );
+  }
+);
+
 describe('host lifetime', () => {
   test.each(['pending', 'ambiguous', 'both settled'])(
     'two Stripe submissions keep independent holds when one is %s',
@@ -633,7 +801,7 @@ describe('host lifetime', () => {
     await checkout.destroy();
   });
 
-  test.each(['displaced', 'current'])(
+  test.each(['displaced', 'detached', 'current'])(
     'Stripe tokenization rejection with %s ownership',
     async owner => {
       const { issue } = stripeFixture();
@@ -654,8 +822,9 @@ describe('host lifetime', () => {
       );
       await tick();
       expect(issue).toHaveBeenCalledTimes(1);
-      const displaced = owner === 'displaced';
-      if (displaced) root().replaceChildren();
+      const displaced = owner !== 'current';
+      if (owner === 'detached') root().replaceWith(root().cloneNode(false));
+      else if (displaced) root().replaceChildren();
       const next = displaced ? await shop.checkout() : undefined;
       if (displaced) expect(shop.transactions).toHaveLength(1);
       const original = Error(

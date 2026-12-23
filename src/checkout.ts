@@ -29,7 +29,7 @@ import {
   eligible,
   InvalidGrant,
   validCheckoutSecret,
-  validateOrigin,
+  supportsNegotiation,
   InvalidOrigin,
 } from './yuno/sdk';
 import sessionService, {
@@ -314,7 +314,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   private reserveMount(requireProtection: boolean) {
     try {
-      const capable = !this.group && eligible(this.checkoutConfig, this.region);
+      const capable =
+        !this.group &&
+        eligible(this.checkoutConfig, this.region) &&
+        supportsNegotiation(this.apiClient.baseUrl, this.orgId);
       if (requireProtection && !capable) throw new InvalidGrant();
       const customElements = this.resolveCustomSelectorElements();
       const root = this.getContainerElement();
@@ -331,7 +334,17 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
       return { customElements, root, mount };
     } catch (error) {
-      if (!requireProtection) throw error;
+      if (error instanceof InvalidOrigin) throw error;
+      if (!requireProtection) {
+        if (
+          error instanceof CheckoutError ||
+          (typeof DOMException !== 'undefined' && error instanceof DOMException)
+        ) {
+          this._setState('error');
+          this.emit(EVENTS.ERROR, error);
+        }
+        throw error;
+      }
       throw new InvalidGrant();
     }
   }
@@ -365,7 +378,6 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.showInitializingLoader();
       this._setState('initializing');
       if (mount.protectedRoot) {
-        validateOrigin(this.apiClient.baseUrl, this.orgId);
         const client = new APIClient({
           baseUrl: this.apiClient.baseUrl,
           orgId: this.orgId,
@@ -411,6 +423,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           ? new CheckoutError('Card checkout unavailable')
           : cause;
       this._setState('error');
+      if (!mount.protectedRoot) await this.primerWrapper.destroy();
       const safe = !this.#card || (await this.#card.destroy());
       if (safe) {
         if (
@@ -421,7 +434,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         )
           renderError(this.checkoutConfig.container, error?.response?.req_id);
         this.resumeReports?.();
-        mount.release();
+        if (!mount.dispatched) mount.release();
       }
       this.emit(EVENTS.ERROR, error as Error);
       throw error;
@@ -474,6 +487,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       ...config.card,
       cardholderName: { ...config.card?.cardholderName, required: true },
       emailAddress: {
+        ...config.card?.emailAddress,
         visible: !!(
           config.card?.emailAddress?.visible ||
           session.data.show_email_field ||
@@ -489,6 +503,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       '.ff-payment-method-radio'
     );
     radio.name = inputs.button.id;
+    const reportRenderError = () => {
+      if (!this.isDestroyed && mount.active)
+        this.handleMethodRenderError(PaymentMethod.PAYMENT_CARD);
+    };
     const card = new Card(
       client,
       mount,
@@ -507,6 +525,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           if (active && !this.isDestroyed) this._setState('processing');
         },
         invalid: this.handleInputChange,
+        paymentEmail: this.getPaymentEmailAddress,
         pending: () => this.emit(EVENTS.PURCHASE_PENDING, { orderId }),
         finish: result => {
           if (result === 'succeeded') {
@@ -527,7 +546,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           }
         },
         ready: () => this._setState('ready'),
-        unavailable: () => this._setState('error'),
+        unavailable: () => {
+          this._setState('error');
+          reportRenderError();
+        },
       }
     );
     this.#card = card;
@@ -535,7 +557,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     mount.watch(() => {
       void this.destroy();
     });
-    await card.initialize();
+    try {
+      await card.initialize();
+    } catch (error) {
+      reportRenderError();
+      throw error;
+    }
     this.checkRoot();
     this.handleMethodsAvailable([PaymentMethod.PAYMENT_CARD]);
     this.checkRoot();
@@ -693,6 +720,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       },
       approve: async paymentAttemptId => {
         approvalStarted = true;
+        const settle = settleAttempt;
         takeLoader();
         const [radarSessionId, airwallexDeviceId] = await Promise.all([
           this.cachedSessionResponse?.radarSessionId,
@@ -712,7 +740,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         if (response.data?.order_id) {
           this.orderId = response.data.order_id;
         }
-        this.apiClient.processPaymentResponse(response);
+        this.apiClient.processPaymentResponse(response, settle);
       },
       onSuccess: () => {
         void this.settleOrder(finish, releaseLoader, settleAttempt);
@@ -984,12 +1012,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       : undefined;
   }
 
-  private getPaymentEmailAddress = () => {
-    if (this.cardEmailAddress?.trim() === this.checkoutConfig.customer.email) {
+  private getPaymentEmailAddress = (value = this.cardEmailAddress) => {
+    if (value?.trim() === this.checkoutConfig.customer.email) {
       return undefined;
     }
-    const email =
-      this.cardEmailAddress?.trim() || this.checkoutConfig.customer.email;
+    const email = value?.trim() || this.checkoutConfig.customer.email;
     if (!email || !isValidEmail(email)) {
       return undefined;
     }
@@ -1461,7 +1488,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       };
       const settle = this.dispatchPayment();
       const paymentResponse = await this.apiClient.createPayment(payment);
-      const result = this.apiClient.processPaymentResponse(paymentResponse);
+      const result = this.apiClient.processPaymentResponse(
+        paymentResponse,
+        settle
+      );
       await this._processPaymentResult(result, primerHandler, settle);
     } catch (error: unknown) {
       this._setState('error');
@@ -1495,7 +1525,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         orderId: this.orderId as string,
         resumeToken: resumeTokenData.resumeToken,
       });
-      const result = this.apiClient.processPaymentResponse(resumeResponse);
+      const result = this.apiClient.processPaymentResponse(
+        resumeResponse,
+        settle
+      );
       await this._processPaymentResult(result, primerHandler, settle);
     } catch (error: unknown) {
       this._setState('error');
@@ -1938,6 +1971,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.on(EVENTS.LOADER_CHANGE, skin.onLoaderChange);
     if (this.primary?.protectedRoot) {
       const form = this.root.querySelector('.ff-skin-default');
+      this.on(EVENTS.START_PURCHASE, () => skin.onError?.());
       this.on(EVENTS.DESTROY, () => form?.remove());
     } else this.on(EVENTS.DESTROY, skin.onDestroy);
     this.on(EVENTS.SUCCESS, skin.onSuccess);
@@ -2014,7 +2048,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       mount.mounted();
       return result;
     } catch (error) {
-      mount.release();
+      if (this.mounts.size === 1) {
+        await this.primerWrapper.destroy();
+        this.retireLegacy();
+      }
+      if (!mount.dispatched) mount.release();
       this.mounts.delete(mount);
       throw error;
     }

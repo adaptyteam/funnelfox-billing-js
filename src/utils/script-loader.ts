@@ -11,6 +11,7 @@ export interface ScriptOptions {
   integrity?: string;
   crossOrigin?: 'anonymous' | 'use-credentials';
   appendTo?: 'head' | 'body';
+  removeOnError?: boolean;
 }
 
 export interface StylesheetOptions {
@@ -79,7 +80,10 @@ export function loadScript(options: ScriptOptions): Promise<HTMLScriptElement> {
     });
 
     script.onload = () => resolve(script);
-    script.onerror = () => reject(new Error(`Failed to load script: ${src}`));
+    script.onerror = () => {
+      if (options.removeOnError) script.remove();
+      reject(new Error(`Failed to load script: ${src}`));
+    };
 
     const target = appendTo === 'head' ? document.head : document.body;
     target.appendChild(script);

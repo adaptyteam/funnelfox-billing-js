@@ -917,7 +917,7 @@ export async function createStripeCardForm(
       mount,
       invalidateSession: () => sessionService.invalidate(sessionParams),
     });
-    mount.mounted();
+    mount.mounted('stripe');
     return form;
   } catch (error) {
     mount.release();

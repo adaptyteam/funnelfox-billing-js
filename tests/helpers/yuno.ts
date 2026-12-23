@@ -309,7 +309,7 @@ function publicBody(
   return Object.keys(fields).length ? body : '';
 }
 
-export function setup() {
+export function setup({ primerWrappers = false } = {}) {
   jest.resetModules();
   jest
     .requireActual<
@@ -431,14 +431,16 @@ export function setup() {
   const stripe = jest.fn();
   const radar = jest.fn();
   const airwallex = jest.fn();
-  jest.doMock('../../src/primer-wrapper', () => ({
-    __esModule: true,
-    default: Legacy,
-  }));
-  jest.doMock('../../src/primer-checkout-wrapper', () => ({
-    __esModule: true,
-    default: Manual,
-  }));
+  if (!primerWrappers) {
+    jest.doMock('../../src/primer-wrapper', () => ({
+      __esModule: true,
+      default: Legacy,
+    }));
+    jest.doMock('../../src/primer-checkout-wrapper', () => ({
+      __esModule: true,
+      default: Manual,
+    }));
+  }
   jest.doMock('../../src/utils/script-loader', () => ({ loadScript: load }));
   jest.doMock('../../src/stripe/stripe-loader', () => ({ getStripe: stripe }));
   jest.doMock('@stripe/stripe-js/pure', () => ({ loadStripe: radar }));

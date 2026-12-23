@@ -6,6 +6,7 @@ import type {
 } from '../types';
 import type { Mount } from '../mount';
 import { isValidEmail } from '../utils/validation';
+import { withTimeout } from '../utils/helpers';
 import { acquire, type Transaction, type Descriptor, type Field } from './sdk';
 import { Payment, submissionHash, type Pair } from './payment';
 
@@ -16,6 +17,7 @@ const fields = [
 ] as const;
 type Hooks = {
   start(): void;
+  paymentEmail(value: string): string | undefined;
   loading(active: boolean): void;
   invalid(name: keyof CardInputSelectors, error: string | null): void;
   pending(): void;
@@ -135,7 +137,8 @@ export class Card {
     this.tx = tx;
     this.unmount = undefined;
     this.assertLive();
-    const api = await tx.secureFields();
+    const deadline = Date.now() + 30000;
+    const api = await withTimeout(tx.secureFields(), 30000);
     for (const [field, name, placeholder] of fields) {
       this.assertLive();
       const target = this.inputs[name];
@@ -173,7 +176,10 @@ export class Card {
       });
       this.assertLive();
       if (document.getElementById(slot.id) !== slot) throw stopped();
-      await mounted.mount('#' + slot.id);
+      await withTimeout(
+        Promise.resolve(mounted.mount('#' + slot.id)),
+        deadline - Date.now()
+      );
     }
     this.assertLive();
     this.phase = 'ready';
@@ -206,6 +212,11 @@ export class Card {
         'emailAddress',
         validEmail ? null : this.texts.emailInvalid
       );
+    for (const [field, name] of fields) {
+      if (this.tx !== tx || this.phase !== 'starting') return;
+      if (!this.valid.has(field))
+        this.hooks.invalid(name, 'Please check this field');
+    }
     if (this.tx !== tx || this.phase !== 'starting') return;
     if (
       !holderName ||
@@ -217,7 +228,7 @@ export class Card {
       this.setDisabled(this.disabled);
       return;
     }
-    this.changedEmail = email !== this.email ? email : undefined;
+    this.changedEmail = this.hooks.paymentEmail(email);
     try {
       this.assertPayable();
       this.hooks.start();
@@ -296,7 +307,7 @@ export class Card {
   }
 
   check() {
-    if (!this.payment)
+    if (this.phase !== 'submitted' || !this.payment)
       throw new Error('No payment is waiting for confirmation');
     return this.payment.check();
   }
@@ -306,12 +317,13 @@ export class Card {
     this.ack?.(false);
     const tx = this.tx;
     this.tx = undefined;
-    this.unmount ??= Promise.resolve()
-      .then(() => tx?.unmount())
-      .then(
-        () => true,
-        () => false
-      );
+    this.unmount ??= withTimeout(
+      Promise.resolve().then(() => tx?.unmount()),
+      30000
+    ).then(
+      () => true,
+      () => false
+    );
     return this.unmount;
   }
 
@@ -334,7 +346,10 @@ export class Card {
       this.assertLive();
       this.hooks.ready();
     } catch {
-      if (this.config) this.hooks.unavailable();
+      if (this.config) {
+        void this.retire();
+        this.hooks.unavailable();
+      }
     }
   }
 

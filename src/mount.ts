@@ -34,6 +34,7 @@ export class Mount {
   private roots: Element[];
   private previous = new Set<Element>();
   private content?: Node[];
+  private stripe = false;
   private ref?: Ref<Mount>;
   private intent: ReturnType<typeof selection>;
   private initiallyConnected: Element[];
@@ -109,11 +110,17 @@ export class Mount {
     );
   }
 
-  mounted() {
-    this.check();
+  mounted(provider: 'primer' | 'stripe' = 'primer') {
+    this.checkAttachment();
     this.content = [];
     for (const root of this.roots)
       this.content.push(...Array.from(root.childNodes));
+    if (provider === 'stripe') {
+      this.stripe = true;
+      // Stripe forms have no destroy handle. Only a successful remount retires an idle form.
+      for (const owner of this.overlaps())
+        if (owner.stripe && owner.removed()) owner.revoke();
+    }
   }
 
   watch(retire: () => void) {
@@ -127,15 +134,19 @@ export class Mount {
     if (!this.protectedRoot) this.release();
   }
 
+  private get detached() {
+    return this.initiallyConnected.some(node => !node.isConnected);
+  }
+
   checkAttachment() {
     this.check();
-    if (this.initiallyConnected.some(node => !node.isConnected))
-      throw new Error('Checkout container replaced');
+    if (this.detached) throw new Error('Checkout container replaced');
   }
 
   get active() {
     return (
       !this.revoked &&
+      !(this.stripe && this.detached) &&
       (!this.protectedRoot || this.roots[0].isConnected) &&
       !this.overlaps().some(owner => owner.protectedRoot)
     );

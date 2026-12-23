@@ -1,14 +1,6 @@
 import loaderHtml from './loader.html';
 import './loader.css';
 
-export const loaderConfig = {
-  html: loaderHtml,
-  selectors: {
-    loaderContainer: '.ff-sdk-loader-container',
-    loader: '.ff-sdk-loader',
-  },
-};
-
 export const renderLoader = (
   container: string,
   { keepContent = false }: { keepContent?: boolean } = {}
@@ -18,18 +10,9 @@ export const renderLoader = (
     return;
   }
   if (keepContent) {
-    loaderContainer.insertAdjacentHTML('afterbegin', loaderConfig.html.trim());
+    loaderContainer.insertAdjacentHTML('afterbegin', loaderHtml.trim());
   } else {
-    loaderContainer.innerHTML = loaderConfig.html;
+    loaderContainer.innerHTML = loaderHtml;
   }
   return loaderContainer.firstElementChild;
-};
-
-export const hideLoader = () => {
-  const loaderContainer = document.querySelector(
-    loaderConfig.selectors.loaderContainer
-  );
-  if (loaderContainer) {
-    loaderContainer.remove();
-  }
 };
