@@ -617,6 +617,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       },
       onSessionLocked: () => {
         const lockedOrderId = this.orderId;
+        this.isPaymentAttemptOpen = true;
         takeLoader();
         void this.renewPrimerSession().then(() => {
           if (!this.isDestroyed) {
