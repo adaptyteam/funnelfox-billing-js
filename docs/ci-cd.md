@@ -33,8 +33,12 @@ appears in PR status checks and never runs accidentally on push.
 
 Triggered when you push a tag matching `v*.*.*` to the repo. Runs checks, verifies the
 tagged commit is on `main` (so you can't accidentally release from a feature branch), then
-publishes to npm as the `latest` dist-tag and uploads the build to the CDN (see
-[CDN and funnels](#cdn-and-funnels)).
+uploads the build to the CDN (see [CDN and funnels](#cdn-and-funnels)), checks that the CDN serves
+it, and publishes to npm as the `latest` dist-tag. The CDN comes first because the `<script>` build
+falls back to its own release's folder there.
+
+If npm publish fails after the upload, re-run the workflow on the same commit. Do not move the tag
+to another commit: the CDN folder of the version is cached for a year, so a fix needs a new version.
 
 ### `cleanup.yml` — runs when a PR is closed (merged or abandoned)
 
@@ -49,13 +53,13 @@ bumping needed for dev builds.
 
 Example for branch `FFB-395` with `package.json` version `0.9.0-beta.7`:
 
-| What | Value |
-|---|---|
-| Base version (prerelease stripped) | `0.9.0` |
-| Branch slug (normalized) | `ffb-395` |
-| Run number (auto-increments) | `3` |
-| Published version | `0.9.0-ffb-395.3` |
-| npm dist-tag | `ffb-395` |
+| What                               | Value             |
+| ---------------------------------- | ----------------- |
+| Base version (prerelease stripped) | `0.9.0`           |
+| Branch slug (normalized)           | `ffb-395`         |
+| Run number (auto-increments)       | `3`               |
+| Published version                  | `0.9.0-ffb-395.3` |
+| npm dist-tag                       | `ffb-395`         |
 
 Branch slug normalization: lowercased, non-alphanumeric characters replaced with `-`,
 consecutive and leading/trailing dashes collapsed.
@@ -122,8 +126,8 @@ When your PR is merged to `main` and you're ready to publish:
 5. Click **Publish release**
 
 GitHub creates the tag and the `publish-release.yml` workflow fires automatically. It verifies
-the tag points to a commit on `main`, stamps the version, builds, and publishes to npm as
-`latest`. No local git commands needed.
+the tag points to a commit on `main`, stamps the version, builds, uploads to the CDN, and publishes
+to npm as `latest`. No local git commands needed.
 
 ```bash
 # Confirm it published

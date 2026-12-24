@@ -3,6 +3,7 @@
  * Loads Primer script and CSS from CDN independently of bundler
  */
 
+import { PRIMER_LEGACY_LOAD_TIMEOUT_MS } from '../constants';
 import { loadScript, loadStylesheet } from './script-loader';
 
 const PRIMER_CDN_BASE = 'https://sdk.primer.io/web';
@@ -82,6 +83,11 @@ export async function loadPrimerSDK(version?: string): Promise<void> {
   const hashes = INTEGRITY_HASHES[ver];
 
   loadingPromise = (async () => {
+    const assets = new AbortController();
+    const timer = setTimeout(
+      () => assets.abort(),
+      PRIMER_LEGACY_LOAD_TIMEOUT_MS
+    );
     try {
       // Load CSS and JS in parallel
       await Promise.all([
@@ -89,20 +95,26 @@ export async function loadPrimerSDK(version?: string): Promise<void> {
           href: cssUrl,
           integrity: hashes?.css,
           crossOrigin: 'anonymous',
+          signal: assets.signal,
         }),
         loadScript({
           src: jsUrl,
           integrity: hashes?.js,
           crossOrigin: 'anonymous',
           appendTo: 'head',
+          signal: assets.signal,
         }),
       ]);
+      clearTimeout(timer);
 
       // Wait for Primer to be available on window
       await waitForPrimer();
 
       isLoaded = true;
     } catch (error) {
+      clearTimeout(timer);
+      // When one file fails, the other may still be loading.
+      assets.abort();
       loadingPromise = null;
       throw error;
     }

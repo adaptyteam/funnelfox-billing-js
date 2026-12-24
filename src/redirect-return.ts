@@ -175,6 +175,40 @@ interface Claim {
 let claim: Claim | undefined;
 const waiting = new Set<() => void>();
 
+/** The saved order the return token belongs to; what can no longer be resumed is cleaned up on the way. */
+function savedOrderOfReturn(
+  orgId: string,
+  paymentId: string
+): SavedRedirectOrder | null {
+  const saved = readSavedOrder();
+  if (!saved) {
+    removeReturnToken();
+    return null;
+  }
+  // Another org's checkout on the same page may still resume it.
+  if (saved.orgId !== orgId) {
+    return null;
+  }
+  if (Date.now() - saved.savedAt > MAX_AGE_MS) {
+    forgetSavedOrder();
+    removeReturnToken();
+    return null;
+  }
+  // The token is for a payment this order did not send to the bank: its outcome is not this order's. Billing's
+  // webhook settles that payment; the saved order stays until it expires.
+  if (!isPaymentOfSavedOrder(saved, paymentId)) {
+    removeReturnToken();
+    return null;
+  }
+  return saved;
+}
+
+/** Whether the buyer came back from the bank's page with a payment that is still to be finished here. */
+export function hasRedirectReturn(orgId: string): boolean {
+  const token = returnToken();
+  return !!token && !!savedOrderOfReturn(orgId, token.paymentId);
+}
+
 /**
  * The payment the buyer comes back to from the bank's page, resumed by one checkout at a time. The saved order and
  * the return token stay until that checkout releases the return as finished, so a checkout destroyed on the way
@@ -193,24 +227,8 @@ export function claimRedirectReturn(
     waiting.add(retry);
     return null;
   }
-  const saved = readSavedOrder();
+  const saved = savedOrderOfReturn(orgId, token.paymentId);
   if (!saved) {
-    removeReturnToken();
-    return null;
-  }
-  // Another org's checkout on the same page may still resume it.
-  if (saved.orgId !== orgId) {
-    return null;
-  }
-  if (Date.now() - saved.savedAt > MAX_AGE_MS) {
-    forgetSavedOrder();
-    removeReturnToken();
-    return null;
-  }
-  // The token is for a payment this order did not send to the bank: its outcome is not this order's. Billing's
-  // webhook settles that payment; the saved order stays until it expires.
-  if (!isPaymentOfSavedOrder(saved, token.paymentId)) {
-    removeReturnToken();
     return null;
   }
   if (!saved.paymentId) {

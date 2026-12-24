@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..');
 const problems = [];
 const checked = [];
 
-const bundlesLoadingPrimer = (outDir, bundles, loaderPath) => {
+const bundlesLoadingPrimer = (outDir, bundles, loaderPath, otherPath = '') => {
   const loading = [];
   for (const bundle of bundles) {
     const source = fs.readFileSync(path.join(root, outDir, bundle), 'utf8');
@@ -14,7 +14,8 @@ const bundlesLoadingPrimer = (outDir, bundles, loaderPath) => {
         `${outDir}/${bundle} imports @primer-io/primer-js by package name`
       );
     }
-    if (source.includes(loaderPath)) {
+    const own = otherPath ? source.replaceAll(otherPath, '') : source;
+    if (own.includes(loaderPath)) {
       loading.push(bundle);
     }
   }
@@ -61,8 +62,20 @@ if (!constants.includes(`PRIMER_CHECKOUT_VERSION = '${pinned}'`)) {
   );
 }
 
+const { version } = require('../package.json');
+const releaseFolder = version.includes('-')
+  ? version.replace(/\.\d+$/, '')
+  : version;
+const fallbackPath = `/funnelfox-billing/${releaseFolder}/${cdnPrimerDir}/primer-loader.js`;
+const fallbackUrl = `${process.env.CDN_BASE_URL}${fallbackPath}`;
+
 const umdBundles = ['funnelfox-billing.js', 'funnelfox-billing.min.js'];
-const umdLoaders = bundlesLoadingPrimer('dist', umdBundles, 'primer-loader.js');
+const umdLoaders = bundlesLoadingPrimer(
+  'dist',
+  umdBundles,
+  'primer-loader.js',
+  fallbackUrl
+);
 for (const missing of umdBundles.filter(
   bundle => !umdLoaders.includes(bundle)
 )) {
@@ -71,6 +84,23 @@ for (const missing of umdBundles.filter(
   );
 }
 resolvesFromPrimerDir('dist', 'primer-js');
+
+if (
+  !process.env.CDN_BASE_URL &&
+  bundlesLoadingPrimer('dist', umdBundles, fallbackPath).length > 0
+) {
+  problems.push(
+    'dist was built with CDN_BASE_URL: set the same value for this check'
+  );
+}
+if (process.env.CDN_BASE_URL) {
+  const withFallback = bundlesLoadingPrimer('dist', umdBundles, fallbackUrl);
+  for (const missing of umdBundles.filter(
+    bundle => !withFallback.includes(bundle)
+  )) {
+    problems.push(`dist/${missing} does not fall back to ${fallbackUrl}`);
+  }
+}
 
 if (process.env.CDN_BASE_URL && !fs.existsSync(path.join(root, 'dist-cdn'))) {
   problems.push(

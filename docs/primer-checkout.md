@@ -23,7 +23,7 @@ events, same card skin and wallet buttons.
 Under the hood, on a `checkout` session:
 
 - **Loading.** Primer Checkout (`@primer-io/primer-js`, pinned to one version) is imported on the first `checkout`
-  session, never at page load, and always from your own host:
+  session, never at page load, and from your own host:
   - with a bundler (the ESM and CommonJS builds), the SDK imports the `@primer-io/primer-js` package, a dependency of
     `@funnelfox/billing`, so your bundler serves it as a lazy chunk next to your other assets;
   - with the `<script>` build (`funnelfox-billing.js` / `.min.js`), the package ships it in `dist/primer-js/` and the
@@ -36,9 +36,25 @@ Under the hood, on a `checkout` session:
     relative to its own chunk URL. The folder name carries the Primer Checkout version, so switching the CDN to
     another SDK release never overwrites the Primer Checkout that pages already running the SDK load.
 
-  If the module does not load, `createCheckout` fails with `Failed to load Primer Checkout from <url>`; there is no
-  fallback to a third-party CDN. The checkout-web v2 script is not loaded, except for one-click 3DS (see below).
+  The checkout-web v2 script is not loaded, except for one-click 3DS (see below) and the fallback below.
   `getAvailablePaymentMethods` reads the method list from Primer Checkout too.
+
+- **When the module does not load.** A page that hosts only the SDK file still sells:
+  1. the `<script>` build imports the copy of the same release from the FunnelFox CDN (`https://cdn.fnlfx.com`), as soon
+     as the import from your host fails;
+  2. if that fails too, or in the other builds, or when the module has not loaded in 20 seconds, the checkout runs on
+     checkout-web v2 with the same session. iDEAL is not offered there. The page stays on v2 until it is reloaded.
+
+  Webpack skips step 1 when it bundles `funnelfox-billing.min.js` again (it cannot follow the runtime import); import the
+  package instead, so it uses the ESM build.
+
+  Both cases log a console warning with the URL on your host that failed and send one load report with `outcome=fallback` and `code`
+  `PRIMER_JS_CDN`, `PRIMER_JS_LEGACY` or `PRIMER_JS_LEGACY_TIMEOUT`. They are a safety net: fix the hosting when you see
+  them. `createCheckout` fails with `Failed to load Primer Checkout from <url>` when checkout-web v2 does not load
+  either, and when the buyer has just come back from a bank's page (iDEAL): only Primer Checkout can finish that payment,
+  and another checkout could charge the buyer twice. The 20 seconds do not apply to that buyer, a slow module is waited
+  for. checkout-web v2 itself is given up on after 30 seconds. A new `createCheckout` or `initMethod` call tries again.
+
 - **One checkout per session.** Primer Checkout supports one `<primer-checkout>` per page. The SDK appends one
   hidden `<primer-checkout>` to `document.body` per client session, and every payment method renders inside a
   `<primer-provider>` in the container you passed. Several `initMethod` calls for the same session share it.
@@ -85,7 +101,8 @@ is turned off because cards go through the card form.
 ## Content Security Policy
 
 Primer Checkout needs nothing on top of what checkout-web v2 needs (`sdk.primer.io`, Primer API, wallet providers):
-the module comes from your own origin (see Loading above), so `script-src 'self'` covers it.
+the module comes from your own origin (see Loading above), so `script-src 'self'` covers it. The CDN fallback of the
+`<script>` build needs `https://cdn.fnlfx.com` in `script-src`; without it a missing module goes straight to checkout-web v2.
 
 Primer Checkout also loads Apple's Apple Pay scripts from `https://applepay.cdn-apple.com`. They are needed only for
 Apple Pay outside Safari, which the SDK does not offer, so blocking them only adds console errors.

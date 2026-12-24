@@ -88,7 +88,10 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
       return await checkout.initMethod(method, htmlNode, callbacks);
     } catch (error) {
       this.members.delete(checkout);
-      if (error instanceof PaymentMethodUnavailableError) {
+      if (
+        error instanceof PaymentMethodUnavailableError ||
+        checkout.isDestroyed
+      ) {
         throw error;
       }
       checkout.reportLoadFailure(error);

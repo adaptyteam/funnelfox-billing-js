@@ -36,7 +36,8 @@ them to different releases.
 To host the script build yourself, copy the whole `dist/` folder of one release: `funnelfox-billing.min.js` (or
 `funnelfox-billing.js`) together with the `primer-js/` folder beside it, under the same path. Load the SDK with a
 `<script src>` tag, since it finds `primer-js/` relative to its own URL, and serve `primer-js/` with CORS headers if
-it lives on another origin than the page. See [docs/primer-checkout.md](docs/primer-checkout.md).
+it lives on another origin than the page. If `primer-js/` is missing, the SDK loads it from the FunnelFox CDN, and
+falls back to Primer checkout-web v2 when that is blocked, with a console warning in both cases. See [docs/primer-checkout.md](docs/primer-checkout.md).
 
 ### Via NPM
 
