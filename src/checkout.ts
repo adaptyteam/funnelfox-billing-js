@@ -43,7 +43,12 @@ import {
   REDIRECT_CLOSED_POLL_ATTEMPTS,
   REDIRECT_CLOSED_POLL_INTERVAL_MS,
 } from './constants';
-import { APIError, CheckoutError, ConfigurationError } from './errors';
+import {
+  APIError,
+  CheckoutError,
+  ConfigurationError,
+  PaymentMethodUnavailableError,
+} from './errors';
 import {
   type CheckoutConfigWithCallbacks,
   type PaymentPendingInfo,
@@ -2177,6 +2182,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     }
 
     await this.pickPrimerWrapper();
+    // Before the headless checkout starts: a session offering nothing but this method fails there with its own error.
+    if (
+      this.primerWrapper instanceof PrimerWrapper &&
+      this.primerWrapper.excludes(method)
+    ) {
+      this.handleMethodRenderError(method);
+      throw new PaymentMethodUnavailableError(method);
+    }
     await this.primerWrapper.initializeHeadlessCheckout(
       this.clientToken as string,
       checkoutOptions,

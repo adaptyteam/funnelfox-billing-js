@@ -8,7 +8,10 @@ import {
   getAvailablePaymentMethods,
   initMethod,
 } from '../src/api';
-import { PRIMER_CHECKOUT_LOAD_TIMEOUT_MS } from '../src/constants';
+import {
+  PRIMER_CHECKOUT_LOAD_TIMEOUT_MS,
+  PRIMER_LEGACY_LOAD_TIMEOUT_MS,
+} from '../src/constants';
 import { PaymentMethod } from '../src/enums';
 import { PaymentMethodUnavailableError } from '../src/errors';
 import { PRIMER_REDIRECT_KEY, saveRedirectOrder } from '../src/redirect-return';
@@ -232,6 +235,50 @@ describe('choosing the Primer SDK of the page', () => {
     await expect(choosePrimerSdk('org')).resolves.toEqual({ sdk: 'checkout' });
   });
 
+  test.each(['Primer.min.js', 'Checkout.css'])(
+    'a v2 %s that never answers is given up on, and the next try loads v2 again',
+    async hanging => {
+      jest.useFakeTimers();
+      ownHost.mockImplementation(missing);
+      cdn.mockImplementation(missing);
+      const loader = jest.requireActual<
+        typeof import('../src/utils/primer-loader')
+      >('../src/utils/primer-loader');
+      loader.resetPrimerLoader();
+      legacySdk.mockImplementation(() => loader.loadPrimerSDK());
+      const assets = () =>
+        Array.from(
+          document.head.querySelectorAll<HTMLScriptElement | HTMLLinkElement>(
+            '[src*="sdk.primer.io"], [href*="sdk.primer.io"]'
+          )
+        );
+      const url = (asset: HTMLScriptElement | HTMLLinkElement) =>
+        asset instanceof HTMLScriptElement ? asset.src : asset.href;
+
+      const failed = choosePrimerSdk('org');
+      failed.catch(() => undefined);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(assets()).toHaveLength(2);
+      assets()
+        .filter(asset => !url(asset).endsWith(hanging))
+        .forEach(asset => asset.dispatchEvent(new Event('load')));
+      await jest.advanceTimersByTimeAsync(PRIMER_LEGACY_LOAD_TIMEOUT_MS);
+      await expect(failed).rejects.toThrow('Failed to load Primer Checkout');
+      expect(assets().some(asset => url(asset).endsWith(hanging))).toBe(false);
+
+      const retried = choosePrimerSdk('org');
+      await jest.advanceTimersByTimeAsync(0);
+      (window as unknown as { Primer: unknown }).Primer = {
+        createHeadless: jest.fn(),
+      };
+      assets().forEach(asset => asset.dispatchEvent(new Event('load')));
+      await jest.advanceTimersByTimeAsync(0);
+      await expect(retried).resolves.toMatchObject({ sdk: 'legacy' });
+      assets().forEach(asset => asset.remove());
+      loader.resetPrimerLoader();
+    }
+  );
+
   test('a buyer back from the bank is not offered a second payment on v2', async () => {
     ownHost.mockImplementation(missing);
     cdn.mockImplementation(missing);
@@ -382,6 +429,29 @@ describe('a primer_sdk=checkout session on checkout-web v2', () => {
       PaymentMethodUnavailableError
     );
     expect(createHeadless).toHaveBeenCalled();
+  });
+
+  test('iDEAL is refused as unavailable even when v2 offers nothing else', async () => {
+    const createHeadless = installLegacyPrimer(['ADYEN_IDEAL']);
+    const onRenderError = jest.fn();
+    const element = () => document.createElement('div');
+
+    await expect(
+      initMethod(PaymentMethod.ADYEN_IDEAL, element(), {
+        ...methodOptions(),
+        onRenderError,
+      })
+    ).rejects.toBeInstanceOf(PaymentMethodUnavailableError);
+    await expect(
+      createMethodGroup(methodOptions()).initMethod(
+        PaymentMethod.ADYEN_IDEAL,
+        element()
+      )
+    ).rejects.toBeInstanceOf(PaymentMethodUnavailableError);
+
+    expect(onRenderError).toHaveBeenCalledTimes(1);
+    expect(onRenderError).toHaveBeenCalledWith(PaymentMethod.ADYEN_IDEAL);
+    expect(createHeadless).not.toHaveBeenCalled();
   });
 
   test('createCheckout takes a card payment on the same session', async () => {

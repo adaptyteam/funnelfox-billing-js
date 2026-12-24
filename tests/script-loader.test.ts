@@ -21,6 +21,26 @@ test('a script that failed is requested again by the next call', async () => {
   await expect(retried).resolves.toBeInstanceOf(HTMLScriptElement);
 });
 
+test('a script given up on is requested again by the next call', async () => {
+  document.querySelector(`script[src="${src}"]`)?.remove();
+  const loading = new AbortController();
+  const hanging = loadScript({ src, signal: loading.signal });
+  loading.abort();
+  await expect(hanging).rejects.toThrow('Gave up loading script');
+  expect(document.querySelector(`script[src="${src}"]`)).toBeNull();
+});
+
+test('a loaded script stays when its signal is aborted later', async () => {
+  const loading = new AbortController();
+  const loaded = loadScript({ src, signal: loading.signal });
+  document
+    .querySelector(`script[src="${src}"]`)
+    ?.dispatchEvent(new Event('load'));
+  await loaded;
+  loading.abort();
+  expect(document.querySelector(`script[src="${src}"]`)).not.toBeNull();
+});
+
 test('a stylesheet that failed is requested again by the next call', async () => {
   const failed = loadStylesheet({ href });
   document

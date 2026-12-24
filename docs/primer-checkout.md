@@ -53,7 +53,7 @@ Under the hood, on a `checkout` session:
   them. `createCheckout` fails with `Failed to load Primer Checkout from <url>` when checkout-web v2 does not load
   either, and when the buyer has just come back from a bank's page (iDEAL): only Primer Checkout can finish that payment,
   and another checkout could charge the buyer twice. The 20 seconds do not apply to that buyer, a slow module is waited
-  for. A new `createCheckout` or `initMethod` call tries again.
+  for. checkout-web v2 itself is given up on after 30 seconds. A new `createCheckout` or `initMethod` call tries again.
 
 - **One checkout per session.** Primer Checkout supports one `<primer-checkout>` per page. The SDK appends one
   hidden `<primer-checkout>` to `document.body` per client session, and every payment method renders inside a

@@ -11,12 +11,37 @@ export interface ScriptOptions {
   integrity?: string;
   crossOrigin?: 'anonymous' | 'use-credentials';
   appendTo?: 'head' | 'body';
+  /** Gives up on a tag still loading: it is removed, so the next call requests the file again. */
+  signal?: AbortSignal;
 }
 
 export interface StylesheetOptions {
   href: string;
   integrity?: string;
   crossOrigin?: 'anonymous' | 'use-credentials';
+  signal?: AbortSignal;
+}
+
+/** A failed or abandoned element left in the page would pass for a loaded one on the next call. */
+function settleOnLoad(
+  element: HTMLScriptElement | HTMLLinkElement,
+  description: string,
+  signal: AbortSignal | undefined,
+  resolve: () => void,
+  reject: (error: Error) => void
+) {
+  const giveUp = (reason: string) => {
+    signal?.removeEventListener('abort', onAbort);
+    element.remove();
+    reject(new Error(`${reason} ${description}`));
+  };
+  const onAbort = () => giveUp('Gave up loading');
+  signal?.addEventListener('abort', onAbort);
+  element.onload = () => {
+    signal?.removeEventListener('abort', onAbort);
+    resolve();
+  };
+  element.onerror = () => giveUp('Failed to load');
 }
 
 /**
@@ -36,6 +61,7 @@ export function loadScript(options: ScriptOptions): Promise<HTMLScriptElement> {
     integrity,
     crossOrigin,
     appendTo = 'body',
+    signal,
   } = options;
 
   return new Promise((resolve, reject) => {
@@ -78,12 +104,13 @@ export function loadScript(options: ScriptOptions): Promise<HTMLScriptElement> {
       script.setAttribute(key, value);
     });
 
-    script.onload = () => resolve(script);
-    // A failed element left in the page would pass for a loaded script on the next call.
-    script.onerror = () => {
-      script.remove();
-      reject(new Error(`Failed to load script: ${src}`));
-    };
+    settleOnLoad(
+      script,
+      `script: ${src}`,
+      signal,
+      () => resolve(script),
+      reject
+    );
 
     const target = appendTo === 'head' ? document.head : document.body;
     target.appendChild(script);
@@ -100,7 +127,7 @@ export function loadScript(options: ScriptOptions): Promise<HTMLScriptElement> {
 export function loadStylesheet(
   options: StylesheetOptions
 ): Promise<HTMLLinkElement> {
-  const { href, integrity, crossOrigin } = options;
+  const { href, integrity, crossOrigin, signal } = options;
 
   return new Promise((resolve, reject) => {
     // Check if stylesheet already exists
@@ -124,11 +151,13 @@ export function loadStylesheet(
       link.crossOrigin = crossOrigin;
     }
 
-    link.onload = () => resolve(link);
-    link.onerror = () => {
-      link.remove();
-      reject(new Error(`Failed to load stylesheet: ${href}`));
-    };
+    settleOnLoad(
+      link,
+      `stylesheet: ${href}`,
+      signal,
+      () => resolve(link),
+      reject
+    );
 
     document.head.appendChild(link);
   });

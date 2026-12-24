@@ -58,6 +58,10 @@ class PrimerWrapper implements PrimerWrapperInterface {
 
   constructor(private readonly excludedMethods: PaymentMethod[] = []) {}
 
+  excludes(method: PaymentMethod): boolean {
+    return this.excludedMethods.includes(method);
+  }
+
   isPrimerAvailable(): boolean {
     return (
       typeof window !== 'undefined' &&
@@ -321,10 +325,6 @@ class PrimerWrapper implements PrimerWrapperInterface {
     options: CheckoutRenderOptions
   ): Promise<PaymentMethodInterface> {
     try {
-      if (this.excludedMethods.includes(method)) {
-        options.onMethodRenderError?.(method);
-        throw new PaymentMethodUnavailableError(method);
-      }
       if (method === PaymentMethod.PAYMENT_CARD) {
         if (
           !options.cardElements ||

@@ -82,6 +82,8 @@ export const APPROVE_PAYMENT_TIMEOUT_MS = 60000;
 
 // Long enough for the module on a slow connection; past it the buyer gets checkout-web v2.
 export const PRIMER_CHECKOUT_LOAD_TIMEOUT_MS = 20000;
+// Nothing stands in for checkout-web v2, so a slow connection gets longer before the load is given up and can be retried.
+export const PRIMER_LEGACY_LOAD_TIMEOUT_MS = 30000;
 
 export const PRIMER_CHECKOUT_DIR = 'primer-js';
 export const PRIMER_CHECKOUT_VERSION = '1.13.2';
