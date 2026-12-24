@@ -140,7 +140,7 @@ type PaymentCallback = keyof typeof PAYMENT_CALLBACK_EVENTS;
 
 type OrderSettlement = 'succeeded' | 'processing';
 type OrderOutcome = OrderSettlement | 'failed';
-// 'unanswered': no request got an answer, so nothing is known about the order.
+// 'unanswered': the last request got no answer, so an order reported processing earlier may be paid by now.
 type OrderPollResult = OrderSettlement | 'unanswered';
 type OrderSettlementHandlers = {
   /** The order has its final outcome; runs before the host hears it, as the host may destroy the checkout then. */
@@ -977,7 +977,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     isSuperseded: () => boolean = () => false
   ): Promise<OrderPollResult> {
     const wasPending = this.isOrderPending;
-    let isAnswered = false;
+    let isLastPollAnswered = false;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       if (attempt > 1) {
         await new Promise(resolve => setTimeout(resolve, intervalMs));
@@ -989,6 +989,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       ) {
         return 'processing';
       }
+      isLastPollAnswered = false;
       let response;
       try {
         response = await this.syncOrderStatus();
@@ -998,12 +999,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       if (response.status !== 'success') {
         continue;
       }
-      isAnswered = true;
+      isLastPollAnswered = true;
       if (this.apiClient.processPaymentResponse(response).type === 'success') {
         return 'succeeded';
       }
     }
-    return isAnswered ? 'processing' : 'unanswered';
+    return isLastPollAnswered ? 'processing' : 'unanswered';
   }
 
   private applySessionCardFieldConfig(

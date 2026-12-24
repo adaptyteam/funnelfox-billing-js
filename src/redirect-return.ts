@@ -96,6 +96,14 @@ function forgetPrimerPayments() {
   }
 }
 
+/** Another checkout on the page may have sent its own payment to the bank since: its order is not this one to drop. */
+function forgetClaimedOrder({ orderId, paymentId }: Claim) {
+  const saved = readSavedOrder();
+  if (saved?.orderId === orderId && saved.paymentId === paymentId) {
+    forgetSavedOrder();
+  }
+}
+
 function forgetSavedOrder() {
   try {
     storage()?.removeItem(STORAGE_KEY);
@@ -158,7 +166,13 @@ function removeReturnToken() {
   window.history.replaceState(window.history.state, '', url.toString());
 }
 
-let claimedBy: object | undefined;
+interface Claim {
+  owner: object;
+  orderId: string;
+  paymentId: string;
+}
+
+let claim: Claim | undefined;
 const waiting = new Set<() => void>();
 
 /**
@@ -175,7 +189,7 @@ export function claimRedirectReturn(
   if (!token) {
     return null;
   }
-  if (claimedBy && claimedBy !== owner) {
+  if (claim && claim.owner !== owner) {
     waiting.add(retry);
     return null;
   }
@@ -202,20 +216,21 @@ export function claimRedirectReturn(
   if (!saved.paymentId) {
     writeSavedOrder({ ...saved, paymentId: token.paymentId });
   }
-  claimedBy = owner;
+  claim = { owner, orderId: saved.orderId, paymentId: token.paymentId };
   return { orderId: saved.orderId, clientToken: token.clientToken };
 }
 
 /** A finished return is forgotten, so a reload does not resume the payment again. */
 export function releaseRedirectReturn(owner: object, finished: boolean) {
-  if (claimedBy !== owner) {
+  if (claim?.owner !== owner) {
     return;
   }
-  claimedBy = undefined;
+  const released = claim;
+  claim = undefined;
   const retries = [...waiting];
   waiting.clear();
   if (finished) {
-    forgetSavedOrder();
+    forgetClaimedOrder(released);
     removeReturnToken();
     return;
   }

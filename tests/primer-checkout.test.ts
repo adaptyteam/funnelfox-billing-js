@@ -1648,7 +1648,28 @@ describe("a buyer who closes the bank's popup", () => {
   });
 
   describe('while Billing does not answer', () => {
-    async function closeUnanswered() {
+    /** Billing still reports the order as processing for the given number of polls, then goes silent. */
+    function stopAnsweringAfter(answeredPolls: number) {
+      reply(
+        '/v1/checkout/order_status',
+        paymentData({ checkout_status: 'processing' })
+      );
+      const respond = (global.fetch as jest.Mock).getMockImplementation()!;
+      let polls = 0;
+      (global.fetch as jest.Mock).mockImplementation(
+        async (url: string, options: RequestInit) => {
+          if (url.includes('/v1/checkout/order_status')) {
+            polls += 1;
+            if (polls === answeredPolls + 1) {
+              reply('/v1/checkout/order_status', { status: 'error' }, 500);
+            }
+          }
+          return respond(url, options);
+        }
+      );
+    }
+
+    async function closeUnanswered(answeredPolls = 0) {
       const onPaymentPending = jest.fn();
       const onPaymentFail = jest.fn();
       const onPaymentSuccess = jest.fn();
@@ -1663,7 +1684,7 @@ describe("a buyer who closes the bank's popup", () => {
         idealMethods
       );
       await pay(checkout, 'ADYEN_IDEAL');
-      reply('/v1/checkout/order_status', { status: 'error' }, 500);
+      stopAnsweringAfter(answeredPolls);
       closePopup();
       await until(
         () =>
@@ -1682,19 +1703,27 @@ describe("a buyer who closes the bank's popup", () => {
       return { interfaces, checkout, onPaymentFail, onPaymentSuccess };
     }
 
-    test('the order stays pending and is reported as paid once Billing answers', async () => {
-      const { onPaymentSuccess, onPaymentFail } = await closeUnanswered();
-      reply(
-        '/v1/checkout/order_status',
-        paymentData({ checkout_status: 'succeeded' })
-      );
-      await until(() => onPaymentSuccess.mock.calls.length > 0);
-      expect(onPaymentSuccess).toHaveBeenCalledWith({
-        orderId: 'order-1',
-        status: 'succeeded',
-      });
-      expect(onPaymentFail).not.toHaveBeenCalled();
-    });
+    test.each([
+      ['from the start', 0],
+      ['after the first poll', 1],
+      ['only to the last poll', 4],
+    ])(
+      '%s, the order stays pending and is reported as paid once Billing answers',
+      async (_when, answeredPolls) => {
+        const { onPaymentSuccess, onPaymentFail } =
+          await closeUnanswered(answeredPolls);
+        reply(
+          '/v1/checkout/order_status',
+          paymentData({ checkout_status: 'succeeded' })
+        );
+        await until(() => onPaymentSuccess.mock.calls.length > 0);
+        expect(onPaymentSuccess).toHaveBeenCalledWith({
+          orderId: 'order-1',
+          status: 'succeeded',
+        });
+        expect(onPaymentFail).not.toHaveBeenCalled();
+      }
+    );
 
     test('an order found unpaid later frees the methods in a new session', async () => {
       const { checkout, onPaymentFail } = await closeUnanswered();
