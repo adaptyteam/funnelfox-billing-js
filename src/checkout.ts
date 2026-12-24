@@ -209,6 +209,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   // shopper approves it.
   private isPaymentAttemptOpen = false;
   private taxRecalcSeq = 0;
+  private deferredReturnMethod?: { method?: PaymentMethod };
   private isSwitchingPrice = false;
   private lastTaxInfo?: TaxInfo;
   private onAmountChange?: (
@@ -493,6 +494,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
       releaseLoader();
       this._setState('ready');
+      this.resumeDeferredReturn();
     };
     // Destroying this instance clears its order, while Primer still asks it to approve the payment it started.
     let attemptOrder: { orderId: string; clientToken: string } | undefined;
@@ -610,6 +612,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.emit(EVENTS.PURCHASE_CANCELLED);
         finish();
       },
+      onRefused: error => {
+        this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
+      },
       onSessionLocked: () => {
         const lockedOrderId = this.orderId;
         takeLoader();
@@ -636,6 +641,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       !(primerWrapper instanceof PrimerCheckoutWrapper) ||
       (method && method !== PaymentMethod.ADYEN_IDEAL)
     ) {
+      return;
+    }
+    // Its own payment keeps `orderId` until the outcome; a paid one leaves the return to the next checkout.
+    if (this.isPaymentAttemptOpen || this.isOrderPending) {
+      this.deferredReturnMethod = { method };
       return;
     }
     const redirectReturn = claimRedirectReturn(this.orgId, this, () => {
@@ -693,6 +703,15 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     }
   }
 
+  private resumeDeferredReturn() {
+    const deferred = this.deferredReturnMethod;
+    if (deferred) {
+      this.deferredReturnMethod = undefined;
+      // The host may be destroying this checkout in the callback of the payment that ended.
+      setTimeout(() => void this.resumeRedirectReturn(deferred.method), 0);
+    }
+  }
+
   /**
    * Primer Checkout reports the bank's popup closed as a cancel, while the payment it created waits at the bank. The
    * buyer may have paid just before closing it, so Billing is asked briefly, and the session's other methods wait
@@ -703,11 +722,6 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     releaseLoader: () => void
   ) {
     const primerWrapper = this.primerWrapper as PrimerCheckoutWrapper;
-    primerWrapper.holdPayments(true);
-    const finishAndRelease = () => {
-      primerWrapper.holdPayments(false);
-      finish();
-    };
     const outcome = await this.checkClosedBankPage();
     if (this.isDestroyed) {
       this.isPaymentAttemptOpen = false;
@@ -715,12 +729,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     }
     if (outcome === 'unanswered') {
       await this.watchPendingOrder({
-        onPaid: () => {
-          primerWrapper.unlockSession();
-          primerWrapper.holdPayments(false);
-        },
+        onPaid: () => primerWrapper.unlockSession(),
         finish: () => {
-          void this.renewPrimerSession().then(finishAndRelease);
+          void this.renewPrimerSession().then(finish);
         },
         releaseLoader,
       });
@@ -728,7 +739,6 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     }
     if (outcome === 'succeeded') {
       primerWrapper.unlockSession();
-      primerWrapper.holdPayments(false);
       this.completeOrder();
       releaseLoader();
       return;
@@ -742,13 +752,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
       this.emitPaymentNotCompleted(closedOrderId);
     } else {
-      primerWrapper.unlockSession();
-      this.emit(
-        EVENTS.PURCHASE_FAILURE,
-        toPaymentFailure(outcome.error, this.orderId)
-      );
+      const failure = toPaymentFailure(outcome.error, this.orderId);
+      if (primerWrapper.needsNewSession) {
+        await this.renewPrimerSession();
+        if (this.isDestroyed) {
+          this.isPaymentAttemptOpen = false;
+          return;
+        }
+      } else {
+        primerWrapper.unlockSession();
+      }
+      this.emit(EVENTS.PURCHASE_FAILURE, failure);
     }
-    finishAndRelease();
+    finish();
   }
 
   private async checkClosedBankPage(): Promise<

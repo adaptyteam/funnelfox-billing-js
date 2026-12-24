@@ -72,6 +72,17 @@ export function clearRedirectOrder(orderId: string) {
   }
 }
 
+/** Whether Primer took this tab to the bank's page, not a popup. */
+export function isTabAtBank(): boolean {
+  try {
+    return Object.keys(storage() ?? {}).some(key =>
+      key.startsWith(PRIMER_REDIRECT_KEY)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function forgetPrimerPayments() {
   try {
     const kept = storage();
