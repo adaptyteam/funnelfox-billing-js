@@ -6,6 +6,8 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      CDN_BASE_URL: ${{ vars.CDN_BASE_URL }}
     steps:
       - uses: actions/checkout@v4
 
@@ -28,8 +30,6 @@ jobs:
 
       - name: Build
         run: npm run build
-        env:
-          CDN_BASE_URL: ${{ vars.CDN_BASE_URL }}
 
       - name: Check Primer Checkout assets
         run: npm run check:assets

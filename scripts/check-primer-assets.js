@@ -66,7 +66,8 @@ const { version } = require('../package.json');
 const releaseFolder = version.includes('-')
   ? version.replace(/\.\d+$/, '')
   : version;
-const fallbackUrl = `${process.env.CDN_BASE_URL}/funnelfox-billing/${releaseFolder}/${cdnPrimerDir}/primer-loader.js`;
+const fallbackPath = `/funnelfox-billing/${releaseFolder}/${cdnPrimerDir}/primer-loader.js`;
+const fallbackUrl = `${process.env.CDN_BASE_URL}${fallbackPath}`;
 
 const umdBundles = ['funnelfox-billing.js', 'funnelfox-billing.min.js'];
 const umdLoaders = bundlesLoadingPrimer(
@@ -84,6 +85,14 @@ for (const missing of umdBundles.filter(
 }
 resolvesFromPrimerDir('dist', 'primer-js');
 
+if (
+  !process.env.CDN_BASE_URL &&
+  bundlesLoadingPrimer('dist', umdBundles, fallbackPath).length > 0
+) {
+  problems.push(
+    'dist was built with CDN_BASE_URL: set the same value for this check'
+  );
+}
 if (process.env.CDN_BASE_URL) {
   const withFallback = bundlesLoadingPrimer('dist', umdBundles, fallbackUrl);
   for (const missing of umdBundles.filter(

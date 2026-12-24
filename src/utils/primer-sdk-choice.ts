@@ -5,7 +5,11 @@
 import { PRIMER_CHECKOUT_LOAD_TIMEOUT_MS } from '../constants';
 import { PrimerError } from '../errors';
 import { hasRedirectReturn } from '../redirect-return';
-import { loadPrimerCheckout } from './primer-checkout-loader';
+import {
+  abandonPrimerCheckoutFallback,
+  loadPrimerCheckout,
+  type PrimerCheckoutOrigin,
+} from './primer-checkout-loader';
 import { PRIMER_CHECKOUT_SOURCE } from './primer-checkout-module';
 import { loadPrimerSDK } from './primer-loader';
 
@@ -22,9 +26,17 @@ export interface PrimerSdkChoice {
 class LoadTimeoutError extends Error {}
 
 const HOSTING_HINT =
-  'If you host the SDK script yourself, serve the whole dist/ folder of the release.';
+  'With a self-hosted SDK script serve the whole dist/ folder of the release, with a bundler deploy all its chunks.';
 
 let choice: Promise<PrimerSdkChoice> | null = null;
+
+const primerCheckoutUrl = () => PRIMER_CHECKOUT_SOURCE || 'an unknown location';
+
+const loadFailure = (cause: unknown) =>
+  new PrimerError(
+    `Failed to load Primer Checkout from ${primerCheckoutUrl()}`,
+    cause
+  );
 
 function withTimeout<T>(loading: Promise<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -36,42 +48,38 @@ function withTimeout<T>(loading: Promise<T>): Promise<T> {
   });
 }
 
-async function choose(orgId: string): Promise<PrimerSdkChoice> {
-  const source = PRIMER_CHECKOUT_SOURCE || 'an unknown location';
+function checkoutFrom(origin: PrimerCheckoutOrigin): PrimerSdkChoice {
+  if (origin === 'host') {
+    return { sdk: 'checkout' };
+  }
+  // eslint-disable-next-line no-console
+  console.warn(
+    `[funnelfox-billing] Primer Checkout did not load from ${primerCheckoutUrl()}, loaded it from the FunnelFox CDN. ${HOSTING_HINT}`
+  );
+  return { sdk: 'checkout', fallbackCode: 'PRIMER_JS_CDN' };
+}
+
+async function chooseForPage(): Promise<PrimerSdkChoice> {
   try {
-    if ((await withTimeout(loadPrimerCheckout())) === 'host') {
-      return { sdk: 'checkout' };
-    }
-    // eslint-disable-next-line no-console
-    console.warn(
-      `[funnelfox-billing] Primer Checkout did not load from ${source}, loaded it from the FunnelFox CDN. ${HOSTING_HINT}`
-    );
-    return { sdk: 'checkout', fallbackCode: 'PRIMER_JS_CDN' };
+    return checkoutFrom(await withTimeout(loadPrimerCheckout()));
   } catch (error) {
-    const failure = new PrimerError(
-      `Failed to load Primer Checkout from ${source}`,
-      error
-    );
-    // The buyer is back from the bank and may have paid already; only Primer Checkout can finish that payment.
-    if (hasRedirectReturn(orgId)) {
-      throw failure;
+    const isTimeout = error instanceof LoadTimeoutError;
+    if (isTimeout) {
+      abandonPrimerCheckoutFallback();
     }
     try {
       await loadPrimerSDK();
     } catch {
-      throw failure;
+      throw loadFailure(error);
     }
     // eslint-disable-next-line no-console
     console.warn(
-      `[funnelfox-billing] Primer Checkout did not load from ${source}, the checkout runs on Primer checkout-web v2. ${HOSTING_HINT}`,
+      `[funnelfox-billing] Primer Checkout did not load from ${primerCheckoutUrl()}, the checkout runs on Primer checkout-web v2. ${HOSTING_HINT}`,
       error
     );
     return {
       sdk: 'legacy',
-      fallbackCode:
-        error instanceof LoadTimeoutError
-          ? 'PRIMER_JS_LEGACY_TIMEOUT'
-          : 'PRIMER_JS_LEGACY',
+      fallbackCode: isTimeout ? 'PRIMER_JS_LEGACY_TIMEOUT' : 'PRIMER_JS_LEGACY',
     };
   }
 }
@@ -79,10 +87,20 @@ async function choose(orgId: string): Promise<PrimerSdkChoice> {
 /**
  * Made once per page, so checkouts and method groups sharing a session never pay it from two SDKs. It is made again
  * only when neither SDK could load.
+ *
+ * A buyer back from the bank may have paid already, and only Primer Checkout can finish that payment: their org waits
+ * for it as long as it takes and never gets v2, whatever the rest of the page runs on.
  */
-export function choosePrimerSdk(orgId: string): Promise<PrimerSdkChoice> {
+export async function choosePrimerSdk(orgId: string): Promise<PrimerSdkChoice> {
+  if (hasRedirectReturn(orgId)) {
+    try {
+      return checkoutFrom(await loadPrimerCheckout());
+    } catch (error) {
+      throw loadFailure(error);
+    }
+  }
   if (!choice) {
-    choice = choose(orgId).catch(error => {
+    choice = chooseForPage().catch(error => {
       choice = null;
       throw error;
     });

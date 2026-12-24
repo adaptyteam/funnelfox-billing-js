@@ -11,13 +11,15 @@ import {
 export type PrimerCheckoutOrigin = 'host' | 'cdn';
 
 let loadingPromise: Promise<PrimerCheckoutOrigin> | null = null;
+let isFallbackAbandoned = false;
 
 async function importAndRegister(): Promise<PrimerCheckoutOrigin> {
+  isFallbackAbandoned = false;
   try {
     (await importPrimerCheckoutModule()).loadPrimer();
     return 'host';
   } catch (error) {
-    if (!PRIMER_CHECKOUT_FALLBACK_SOURCE) {
+    if (!PRIMER_CHECKOUT_FALLBACK_SOURCE || isFallbackAbandoned) {
       throw error;
     }
   }
@@ -38,6 +40,11 @@ export function loadPrimerCheckout(): Promise<PrimerCheckoutOrigin> {
     });
   }
   return loadingPromise;
+}
+
+/** The page gave up on a load that hangs and runs on another SDK, so its late failure must not bring in the copy. */
+export function abandonPrimerCheckoutFallback(): void {
+  isFallbackAbandoned = true;
 }
 
 export function resetPrimerCheckoutLoader(): void {

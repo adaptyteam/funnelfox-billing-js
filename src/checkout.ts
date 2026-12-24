@@ -411,6 +411,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (!choice || this.isPrimerSdkPicked) {
       return;
     }
+    if (this.isDestroyed) {
+      throw new CheckoutError('Checkout was destroyed while it was loading');
+    }
     this.isPrimerSdkPicked = true;
     if (choice.fallbackCode && this.loadReportTarget) {
       reportPrimerFallback(this.loadReportTarget, choice.fallbackCode);
@@ -1485,9 +1488,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       checkoutOptions = this.getCheckoutOptions({});
     }
     checkoutOptions = this.mergeApplePayCollectingEmailOptions(checkoutOptions);
-    // Read before the wait: a checkout destroyed meanwhile has no token.
-    const clientToken = this.clientToken as string;
     await this.pickPrimerWrapper();
+    const clientToken = this.clientToken as string;
     await this.primerWrapper.renderCheckout(clientToken, checkoutOptions, {
       container: containerElement,
       cardElements,
@@ -2173,10 +2175,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       };
     }
 
-    const clientToken = this.clientToken as string;
     await this.pickPrimerWrapper();
     await this.primerWrapper.initializeHeadlessCheckout(
-      clientToken,
+      this.clientToken as string,
       checkoutOptions,
       method
     );

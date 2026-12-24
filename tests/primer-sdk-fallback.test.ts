@@ -3,6 +3,7 @@
  */
 
 import {
+  createCheckout,
   createMethodGroup,
   getAvailablePaymentMethods,
   initMethod,
@@ -39,6 +40,11 @@ jest.mock('../src/utils/primer-checkout-module', () => ({
   },
   importPrimerCheckoutModule: jest.fn(),
   importPrimerCheckoutFallback: jest.fn(),
+}));
+
+jest.mock('../src/assets/loader/loader.html', () => ({
+  __esModule: true,
+  default: '<div class="ff-sdk-loader-container"></div>',
 }));
 
 jest.mock('../src/utils/primer-loader', () => ({ loadPrimerSDK: jest.fn() }));
@@ -92,8 +98,8 @@ const fallbackReports = () =>
       url.pathname,
     ]);
 
-function returnFromBank(paymentId = 'pay-1') {
-  saveRedirectOrder('org', 'order-at-bank');
+function returnFromBank(orgId = 'org', paymentId = 'pay-1') {
+  saveRedirectOrder(orgId, 'order-at-bank');
   sessionStorage.setItem(`${PRIMER_REDIRECT_KEY}${paymentId}`, '{}');
   const claims = btoa(JSON.stringify({ intent: 'REDIRECTION_END', paymentId }));
   window.location.href = `http://localhost/?clientToken=h.${claims}.s`;
@@ -237,6 +243,58 @@ describe('choosing the Primer SDK of the page', () => {
     expect(window.location.href).toContain('clientToken');
   });
 
+  test('a bank return of one org holds back only that org', async () => {
+    ownHost.mockImplementation(missing);
+    cdn.mockImplementation(missing);
+    legacySdk.mockResolvedValue(undefined);
+    returnFromBank('org-b');
+
+    const results = await Promise.allSettled([
+      choosePrimerSdk('org-b'),
+      choosePrimerSdk('org-a'),
+      choosePrimerSdk('org-b'),
+    ]);
+
+    expect(results.map(result => result.status)).toEqual([
+      'rejected',
+      'fulfilled',
+      'rejected',
+    ]);
+  });
+
+  test('a buyer back from the bank waits for a slow host', async () => {
+    jest.useFakeTimers();
+    let arrive: (module: unknown) => void = () => undefined;
+    ownHost.mockImplementation(
+      () => new Promise(resolve => (arrive = resolve))
+    );
+    returnFromBank();
+
+    const choice = choosePrimerSdk('org');
+    await jest.advanceTimersByTimeAsync(PRIMER_CHECKOUT_LOAD_TIMEOUT_MS * 2);
+    arrive({ loadPrimer });
+
+    await expect(choice).resolves.toEqual({ sdk: 'checkout' });
+    expect(legacySdk).not.toHaveBeenCalled();
+  });
+
+  test('a host that fails after the page moved to v2 does not bring in the CDN copy', async () => {
+    jest.useFakeTimers();
+    let fail: (error: Error) => void = () => undefined;
+    ownHost.mockImplementation(
+      () => new Promise((_resolve, reject) => (fail = reject))
+    );
+    legacySdk.mockResolvedValue(undefined);
+
+    const choice = choosePrimerSdk('org');
+    await jest.advanceTimersByTimeAsync(PRIMER_CHECKOUT_LOAD_TIMEOUT_MS);
+    await choice;
+    fail(new TypeError('timeout'));
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(cdn).not.toHaveBeenCalled();
+  });
+
   test('a return that expired does not hold v2 back', async () => {
     ownHost.mockImplementation(missing);
     cdn.mockImplementation(missing);
@@ -299,6 +357,140 @@ describe('a primer_sdk=checkout session on checkout-web v2', () => {
       PaymentMethodUnavailableError
     );
     expect(createHeadless).toHaveBeenCalled();
+  });
+
+  test('createCheckout takes a card payment on the same session', async () => {
+    let tokenize: (data: { token: string }, handler: unknown) => unknown = () =>
+      undefined;
+    const hostedInput = () => ({
+      addEventListener: jest.fn(),
+      render: async () => undefined,
+      setDisabled: jest.fn(),
+    });
+    const handler = {
+      handleSuccess: jest.fn(),
+      handleFailure: jest.fn(),
+      continueWithNewClientToken: jest.fn(),
+    };
+    legacySdk.mockImplementation(async () => {
+      (window as unknown as { Primer: unknown }).Primer = {
+        createHeadless: async (
+          _token: string,
+          options: {
+            onTokenizeSuccess: typeof tokenize;
+            onAvailablePaymentMethodsLoad: (items: unknown[]) => void;
+          }
+        ) => {
+          tokenize = options.onTokenizeSuccess;
+          return {
+            start: async () =>
+              options.onAvailablePaymentMethodsLoad([{ type: 'PAYMENT_CARD' }]),
+            createPaymentMethodManager: async () => ({
+              createHostedInputs: () => ({
+                cardNumberInput: hostedInput(),
+                expiryInput: hostedInput(),
+                cvvInput: hostedInput(),
+              }),
+              setCardholderName: jest.fn(),
+              removeHostedInputs: jest.fn(),
+              validate: async () => ({ valid: true, validationErrors: [] }),
+              submit: async () => tokenize({ token: 'card-token' }, handler),
+            }),
+          };
+        },
+      };
+    });
+    const session = (global.fetch as jest.Mock).getMockImplementation()!;
+    const payments: Record<string, unknown>[] = [];
+    (global.fetch as jest.Mock).mockImplementation(async (url, init) => {
+      if (!String(url).includes('create_payment')) {
+        return session();
+      }
+      payments.push(JSON.parse(init.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'success',
+          data: { checkout_status: 'succeeded', order_id: `order-${userSeq}` },
+        }),
+      };
+    });
+    document.body.innerHTML = `<div id="checkout"><div id="number"></div>
+      <div id="expiry"></div><div id="cvv"></div><button id="pay"></button>
+      <div id="paypal"></div><div id="google"></div><div id="apple"></div></div>`;
+    const options = methodOptions();
+    const onSuccess = jest.fn();
+
+    const checkout = await createCheckout({
+      orgId: options.orgId,
+      apiConfig: { baseUrl: options.baseUrl },
+      priceId: options.priceId,
+      customer: { externalId: options.externalId, email: 'a@b.test' },
+      container: '#checkout',
+      cardSelectors: {
+        cardNumber: '#number',
+        expiryDate: '#expiry',
+        cvv: '#cvv',
+        button: '#pay',
+      },
+      paymentButtonSelectors: {
+        paypal: '#paypal',
+        googlePay: '#google',
+        applePay: '#apple',
+      },
+      onSuccess,
+    });
+    document.querySelector<HTMLButtonElement>('#pay')!.click();
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    expect(payments).toEqual([
+      expect.objectContaining({
+        order_id: `order-${userSeq}`,
+        payment_method_token: 'card-token',
+      }),
+    ]);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    await checkout.destroy();
+  });
+
+  test('a group destroyed while the module loads renders nothing and sends no crash report', async () => {
+    let fail: (error: Error) => void = () => undefined;
+    ownHost.mockImplementation(
+      () => new Promise((_resolve, reject) => (fail = reject))
+    );
+    const createHeadless = installLegacyPrimer(['PAYPAL']);
+    const element = document.createElement('div');
+    const group = createMethodGroup(methodOptions());
+
+    const paypal = group.initMethod(PaymentMethod.PAYPAL, element);
+    paypal.catch(() => undefined);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(ownHost).toHaveBeenCalledTimes(1);
+    await group.destroy();
+    fail(new TypeError('404'));
+
+    await expect(paypal).rejects.toThrow('destroyed while it was loading');
+    expect(createHeadless).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  test('a failure of both SDKs surfaces once, as the rejection of the call', async () => {
+    legacySdk.mockRejectedValue(new Error('offline'));
+    const unhandled = jest.fn();
+    process.on('unhandledRejection', unhandled);
+
+    await expect(
+      initMethod(
+        PaymentMethod.PAYPAL,
+        document.createElement('div'),
+        methodOptions()
+      )
+    ).rejects.toThrow('Failed to load Primer Checkout');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    process.off('unhandledRejection', unhandled);
+
+    expect(unhandled).not.toHaveBeenCalled();
   });
 
   test('getAvailablePaymentMethods lists what v2 offers, without iDEAL', async () => {

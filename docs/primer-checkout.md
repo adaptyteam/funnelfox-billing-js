@@ -45,11 +45,15 @@ Under the hood, on a `checkout` session:
   2. if that fails too, or in the other builds, or when the module has not loaded in 20 seconds, the checkout runs on
      checkout-web v2 with the same session. iDEAL is not offered there. The page stays on v2 until it is reloaded.
 
-  Both cases log a console warning with the URL that failed and send one load report with `outcome=fallback` and `code`
+  Webpack skips step 1 when it bundles `funnelfox-billing.min.js` again (it cannot follow the runtime import); import the
+  package instead, so it uses the ESM build.
+
+  Both cases log a console warning with the URL on your host that failed and send one load report with `outcome=fallback` and `code`
   `PRIMER_JS_CDN`, `PRIMER_JS_LEGACY` or `PRIMER_JS_LEGACY_TIMEOUT`. They are a safety net: fix the hosting when you see
   them. `createCheckout` fails with `Failed to load Primer Checkout from <url>` when checkout-web v2 does not load
   either, and when the buyer has just come back from a bank's page (iDEAL): only Primer Checkout can finish that payment,
-  and another checkout could charge the buyer twice. A new `createCheckout` or `initMethod` call tries again.
+  and another checkout could charge the buyer twice. The 20 seconds do not apply to that buyer, a slow module is waited
+  for. A new `createCheckout` or `initMethod` call tries again.
 
 - **One checkout per session.** Primer Checkout supports one `<primer-checkout>` per page. The SDK appends one
   hidden `<primer-checkout>` to `document.body` per client session, and every payment method renders inside a

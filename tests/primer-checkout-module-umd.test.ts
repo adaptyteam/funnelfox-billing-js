@@ -35,3 +35,18 @@ test('the UMD build refuses to guess the location when the SDK script URL is unk
     'Cannot locate Primer Checkout'
   );
 });
+
+test('the fallback copy of the UMD build comes from the CDN, not from the SDK host', () => {
+  jest.doMock('../src/utils/primer-checkout-fallback-url', () => ({
+    PRIMER_CHECKOUT_FALLBACK_URL: 'https://cdn.example.test/primer-loader.js',
+  }));
+  const script = document.createElement('script');
+  script.src = 'https://static.example.test/funnelfox-billing.min.js';
+
+  const { PRIMER_CHECKOUT_FALLBACK_SOURCE } = loadUmdSource(script);
+
+  expect(PRIMER_CHECKOUT_FALLBACK_SOURCE).toBe(
+    'https://cdn.example.test/primer-loader.js'
+  );
+  jest.dontMock('../src/utils/primer-checkout-fallback-url');
+});
