@@ -118,6 +118,44 @@ describe('redirect return', () => {
     expect(claimRedirectReturn('org-1', owner, jest.fn())).toBeNull();
   });
 
+  it('keeps the order another checkout sent to the bank while the claimed payment was settling', () => {
+    sendToBank('org-1', 'order-1');
+    openPage(`?clientToken=${RETURN_TOKEN}`);
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).not.toBeNull();
+
+    sendToBank('org-1', 'order-2', 'pay-2');
+    releaseRedirectReturn(owner, true);
+    expect(currentSearch()).toBe('');
+
+    const secondReturn = token({
+      intent: 'REDIRECTION_END',
+      paymentId: 'pay-2',
+    });
+    openPage(`?clientToken=${secondReturn}`);
+    expect(claimRedirectReturn('org-1', other, jest.fn())).toEqual({
+      orderId: 'order-2',
+      clientToken: secondReturn,
+    });
+  });
+
+  it('keeps a new payment of the same order sent to the bank while the claimed one was settling', () => {
+    sendToBank('org-1', 'order-1');
+    openPage(`?clientToken=${RETURN_TOKEN}`);
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).not.toBeNull();
+
+    sendToBank('org-1', 'order-1', 'pay-2');
+    releaseRedirectReturn(owner, true);
+
+    const secondReturn = token({
+      intent: 'REDIRECTION_END',
+      paymentId: 'pay-2',
+    });
+    openPage(`?clientToken=${secondReturn}`);
+    expect(claimRedirectReturn('org-1', other, jest.fn())).toMatchObject({
+      orderId: 'order-1',
+    });
+  });
+
   it('leaves an unfinished payment to the checkout that waited for it', () => {
     sendToBank('org-1', 'order-1');
     openPage(`?clientToken=${RETURN_TOKEN}`);
