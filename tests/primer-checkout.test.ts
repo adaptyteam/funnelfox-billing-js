@@ -134,6 +134,8 @@ async function renderMethod(
     onPaymentStarted?: () => void;
     card?: { cardholderName?: { required: boolean } };
     externalId?: string;
+    returnUrl?: string;
+    meta?: Record<string, string>;
   } = {},
   method: PaymentMethod = PaymentMethod.PAYMENT_CARD,
   primerMethods = [{ type: 'PAYMENT_CARD' }, { type: 'GOOGLE_PAY' }]
@@ -863,6 +865,50 @@ test('Primer Checkout gets a return URL, without which it drops redirect methods
   }
 });
 
+async function renderGroup(
+  methods: [PaymentMethod, Record<string, unknown>][],
+  primerMethods: { type: string }[],
+  options: { returnUrl?: string } = {}
+) {
+  const group = Billing.createMethodGroup({
+    orgId: 'org',
+    baseUrl: 'https://billing.test',
+    priceId: 'price-1',
+    externalId: `user-${Math.random()}`,
+    ...options,
+  });
+  const rendering = Promise.all(
+    methods.map(([method, callbacks]) =>
+      group.initMethod(method, document.createElement('div'), callbacks)
+    )
+  );
+  await until(() => document.querySelectorAll('primer-checkout').length > 0);
+  const checkout = lastCheckout();
+  dispatch('primer:ready', primerApi);
+  dispatch('primer:methods-update', primerMethods);
+  const interfaces = await rendering;
+  rendered.push(...interfaces);
+  return { group, interfaces, checkout };
+}
+
+test('the return URL of a single method and of a method group reaches Primer', async () => {
+  const returnUrl = 'http://localhost/back';
+  const redirectOf = (checkout: HTMLElement) =>
+    (checkout as HTMLElement & { options: { redirect: unknown } }).options
+      .redirect;
+
+  const single = await renderCard({ returnUrl });
+  expect(redirectOf(single.checkout)).toEqual({ returnUrl });
+
+  await single.method.destroy?.();
+  const { checkout } = await renderGroup(
+    [[PaymentMethod.PAYMENT_CARD, {}]],
+    [{ type: 'PAYMENT_CARD' }],
+    { returnUrl }
+  );
+  expect(redirectOf(checkout)).toEqual({ returnUrl });
+});
+
 describe('a buyer who leaves for the bank page and comes back', () => {
   const pageUrl = window.location.href;
   const returnToken = `header.${btoa(
@@ -1223,6 +1269,95 @@ describe('a buyer who leaves for the bank page and comes back', () => {
     });
   });
 
+  describe.each([
+    ['success', 'succeeded', 'primer:payment-success'],
+    ['failure', 'failed', 'primer:payment-failure'],
+  ])('a host that destroys the checkout on %s', (_, status, primerEvent) => {
+    async function finishReturn(destroyed: jest.Mock) {
+      await until(() => resumeCheckout() !== null);
+      dispatch(
+        primerEvent,
+        { payment: { id: 'pay-ideal' } },
+        false,
+        resumeCheckout() as HTMLElement
+      );
+      await until(() => destroyed.mock.calls.length > 0);
+      await flush();
+      expect(savedOrder()).toBeNull();
+      expect(window.location.href).toBe('http://localhost/funnel/pay?step=2');
+    }
+
+    beforeEach(() => {
+      returnFromBank('order-paid');
+      reply(
+        '/v1/checkout/order_status',
+        paymentData({ checkout_status: status })
+      );
+    });
+
+    test('does not leave the return to the next checkout, in a method group', async () => {
+      const destroy = jest.fn(() => void rendering.group.destroy());
+      const rendering = await renderGroup(
+        [
+          [
+            PaymentMethod.ADYEN_IDEAL,
+            { onPaymentSuccess: destroy, onPaymentFail: destroy },
+          ],
+        ],
+        idealMethods
+      );
+      await finishReturn(destroy);
+    });
+
+    test('does not leave the return to the next checkout, in createCheckout', async () => {
+      const container = document.createElement('div');
+      container.id = 'destroyed-on-outcome';
+      document.body.appendChild(container);
+      configure({ orgId: 'org', baseUrl: 'https://billing.test' });
+      const creating = createCheckout({
+        priceId: 'price-1',
+        customer: { externalId: `user-${Math.random()}` },
+        container: '#destroyed-on-outcome',
+      });
+      await until(() => shownCheckout() !== null);
+      dispatch('primer:ready', primerApi);
+      dispatch('primer:methods-update', idealMethods);
+      const checkout = await creating;
+      const destroy = jest.fn(() => void checkout.destroy());
+      checkout.on('success', destroy);
+      checkout.on('purchase-failure', destroy);
+      await finishReturn(destroy);
+    });
+  });
+
+  test('after a paid return the other methods stay blocked, even once the iDEAL one is destroyed', async () => {
+    returnFromBank('order-paid');
+    const onPaymentSuccess = jest.fn();
+    const { interfaces, checkout } = await renderGroup(
+      [
+        [PaymentMethod.ADYEN_IDEAL, { onPaymentSuccess }],
+        [PaymentMethod.PAYMENT_CARD, {}],
+      ],
+      idealMethods
+    );
+    await until(() => resumeCheckout() !== null);
+    dispatch(
+      'primer:payment-success',
+      { payment: { id: 'pay-ideal' } },
+      false,
+      resumeCheckout() as HTMLElement
+    );
+    await until(() => onPaymentSuccess.mock.calls.length > 0);
+    await flush();
+
+    const next = await beginPayment(checkout);
+    expect(next.abortPaymentCreation).toHaveBeenCalledTimes(1);
+    await interfaces[0].destroy?.();
+    const afterDestroy = await beginPayment(checkout);
+    expect(afterDestroy.abortPaymentCreation).toHaveBeenCalledTimes(1);
+    expect(afterDestroy.continuePaymentCreation).not.toHaveBeenCalled();
+  });
+
   test('a return token without a saved order leaves the checkout as it is', async () => {
     window.location.href = `http://localhost/funnel/pay?clientToken=${returnToken}`;
     const onLoaderChange = jest.fn();
@@ -1388,6 +1523,210 @@ describe("a buyer who closes the bank's popup", () => {
     });
     expect(checkout.getAttribute('client-token')).toBe(firstToken);
     warn.mockRestore();
+  });
+
+  test('a renewal that failed is repeated before the next payment, which the buyer then starts again', async () => {
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'processing' })
+    );
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const onPaymentFail = jest.fn();
+    const { checkout } = await renderMethod(
+      { onPaymentFail },
+      PaymentMethod.ADYEN_IDEAL,
+      idealMethods
+    );
+    await pay(checkout, 'ADYEN_IDEAL');
+    reply('/v1/checkout/create_client_session', { status: 'error' }, 500);
+    closePopup();
+    await until(() => onPaymentFail.mock.calls.length > 0);
+    await flush();
+
+    nextSessionOrder('order-2');
+    const renewed = answerRenewal(checkout);
+    const refused = await beginPayment(checkout, 'ADYEN_IDEAL');
+    expect(refused.abortPaymentCreation).toHaveBeenCalledTimes(1);
+    expect(refused.continuePaymentCreation).not.toHaveBeenCalled();
+    await renewed;
+    await until(() => onPaymentFail.mock.calls.length > 1);
+    expect(onPaymentFail.mock.calls[1][0]).toMatchObject({
+      message: 'The payment was not completed. Please try again.',
+    });
+
+    const retry = await pay(checkout, 'ADYEN_IDEAL');
+    expect(retry.continuePaymentCreation).toHaveBeenCalledTimes(1);
+    expect(approvedOrders()).toEqual(['order-1', 'order-2']);
+    warn.mockRestore();
+  });
+
+  describe('while Billing does not answer', () => {
+    async function closeUnanswered() {
+      const onPaymentPending = jest.fn();
+      const onPaymentFail = jest.fn();
+      const onPaymentSuccess = jest.fn();
+      const { interfaces, checkout } = await renderGroup(
+        [
+          [
+            PaymentMethod.ADYEN_IDEAL,
+            { onPaymentPending, onPaymentFail, onPaymentSuccess },
+          ],
+          [PaymentMethod.PAYMENT_CARD, {}],
+        ],
+        idealMethods
+      );
+      await pay(checkout, 'ADYEN_IDEAL');
+      reply('/v1/checkout/order_status', { status: 'error' }, 500);
+      closePopup();
+      await until(
+        () =>
+          onPaymentPending.mock.calls.length + onPaymentFail.mock.calls.length >
+          0
+      );
+      expect(onPaymentPending).toHaveBeenCalledWith({ orderId: 'order-1' });
+      expect(onPaymentFail).not.toHaveBeenCalled();
+      const card = await beginPayment(checkout);
+      expect(card.abortPaymentCreation).toHaveBeenCalledTimes(1);
+      expect(
+        requests.filter(
+          r => r.endpoint === '/v1/checkout/create_client_session'
+        )
+      ).toHaveLength(1);
+      return { interfaces, checkout, onPaymentFail, onPaymentSuccess };
+    }
+
+    test('the order stays pending and is reported as paid once Billing answers', async () => {
+      const { onPaymentSuccess, onPaymentFail } = await closeUnanswered();
+      reply(
+        '/v1/checkout/order_status',
+        paymentData({ checkout_status: 'succeeded' })
+      );
+      await until(() => onPaymentSuccess.mock.calls.length > 0);
+      expect(onPaymentSuccess).toHaveBeenCalledWith({
+        orderId: 'order-1',
+        status: 'succeeded',
+      });
+      expect(onPaymentFail).not.toHaveBeenCalled();
+    });
+
+    test('an order found unpaid later frees the methods in a new session', async () => {
+      const { checkout, onPaymentFail } = await closeUnanswered();
+      nextSessionOrder('order-2');
+      const renewed = answerRenewal(checkout);
+      reply(
+        '/v1/checkout/order_status',
+        paymentData({ checkout_status: 'cancelled' })
+      );
+      await until(() => onPaymentFail.mock.calls.length > 0);
+      await renewed;
+      await flush();
+      const card = await pay(checkout);
+      expect(card.continuePaymentCreation).toHaveBeenCalledTimes(1);
+      expect(approvedOrders()).toEqual(['order-1', 'order-2']);
+    });
+  });
+
+  test('the method re-rendered while the popup is open reports it closed and pays in a new session', async () => {
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'processing' })
+    );
+    const externalId = `user-${Math.random()}`;
+    const first = await renderMethod(
+      { externalId },
+      PaymentMethod.ADYEN_IDEAL,
+      idealMethods
+    );
+    const { checkout } = first;
+    await pay(checkout, 'ADYEN_IDEAL');
+    const onPaymentFail = jest.fn();
+    await renderMethod(
+      { externalId, onPaymentFail },
+      PaymentMethod.ADYEN_IDEAL,
+      idealMethods
+    );
+    await first.method.destroy?.();
+
+    nextSessionOrder('order-2');
+    closePopup();
+    await answerRenewal(checkout);
+    await until(() => onPaymentFail.mock.calls.length > 0);
+    expect(onPaymentFail.mock.calls[0][0]).toMatchObject({
+      message: 'The payment was not completed. Please try again.',
+      orderId: 'order-1',
+    });
+    await flush();
+    await pay(checkout, 'ADYEN_IDEAL');
+    expect(approvedOrders()).toEqual(['order-1', 'order-2']);
+  });
+
+  test('a method destroyed while the new session is requested still moves the others to it', async () => {
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'processing' })
+    );
+    const { interfaces, checkout } = await renderGroup(
+      [
+        [PaymentMethod.ADYEN_IDEAL, {}],
+        [PaymentMethod.PAYMENT_CARD, {}],
+      ],
+      idealMethods
+    );
+    await pay(checkout, 'ADYEN_IDEAL');
+    const respond = (global.fetch as jest.Mock).getMockImplementation()!;
+    let answer = () => {};
+    const answered = new Promise<void>(resolve => (answer = resolve));
+    let asked = false;
+    (global.fetch as jest.Mock).mockImplementation(async (url, options) => {
+      if (String(url).endsWith('/create_client_session')) {
+        asked = true;
+        await answered;
+      }
+      return respond(url, options);
+    });
+    nextSessionOrder('order-2');
+    closePopup();
+    await until(() => asked);
+    await interfaces[0].destroy?.();
+
+    const early = await beginPayment(checkout);
+    expect(early.abortPaymentCreation).toHaveBeenCalledTimes(1);
+    const token = checkout.getAttribute('client-token');
+    answer();
+    for (let i = 0; i < 20; i += 1) {
+      await flush();
+    }
+    expect(checkout.getAttribute('client-token')).not.toBe(token);
+    dispatch('primer:methods-update', idealMethods, false, checkout);
+    await flush();
+
+    await pay(checkout);
+    expect(approvedOrders()).toEqual(['order-1', 'order-2']);
+  });
+
+  test('the new session keeps the metadata passed with the last price change', async () => {
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'processing' })
+    );
+    const { checkout, method } = await renderMethod(
+      { meta: { source: 'page', plan: 'a' } },
+      PaymentMethod.ADYEN_IDEAL,
+      idealMethods
+    );
+    await (method as InitializedPaymentMethod).updatePrice('price-2', {
+      plan: 'b',
+    });
+    await pay(checkout, 'ADYEN_IDEAL');
+    closePopup();
+    await answerRenewal(checkout);
+    const sessions = requests.filter(
+      r => r.endpoint === '/v1/checkout/create_client_session'
+    );
+    expect(sessions[1].body).toMatchObject({
+      pp_ident: 'price-2',
+      client_metadata: { source: 'page', plan: 'b' },
+    });
   });
 
   test('a checkout destroyed while the session is renewed reports nothing', async () => {

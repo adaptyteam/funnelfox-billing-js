@@ -33,6 +33,7 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     priceId: string;
     displayCurrency?: string;
     displayCountry?: string;
+    meta?: MetadataType;
   };
   private appliedPrice?: string;
   private priceUpdate: Promise<void> = Promise.resolve();
@@ -47,6 +48,7 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
       priceId: options.priceId,
       displayCurrency: options.displayCurrency,
       displayCountry: options.displayCountry,
+      meta: options.meta,
     };
     this.apiClient = new APIClient({
       baseUrl: options.baseUrl || DEFAULTS.BASE_URL,
@@ -182,7 +184,12 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     try {
       await lead.applyGroupPrice(newPriceId, clientMetadata, locale, true);
       this.appliedPrice = signature;
-      this.current = { priceId: newPriceId, displayCurrency, displayCountry };
+      this.current = {
+        priceId: newPriceId,
+        displayCurrency,
+        displayCountry,
+        meta: { ...this.current.meta, ...clientMetadata },
+      };
       results = await Promise.allSettled(
         others.map(member =>
           member.applyGroupPrice(newPriceId, clientMetadata, locale, false)

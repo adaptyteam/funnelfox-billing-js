@@ -30,7 +30,8 @@ import type {
 export interface PrimerCheckoutHooks {
   /** Runs before Primer opens the payment attempt: the last moment the session amount may change. */
   beforePayment(method: PaymentMethod): Promise<void>;
-  approve(paymentAttemptId: string): Promise<void>;
+  /** Returns the order when its payment now waits at the bank's page. */
+  approve(paymentAttemptId: string): Promise<string | undefined>;
   onSuccess(): void;
   /**
    * `approvalError` is our backend's refusal, if the attempt failed because of it. `paymentCreated` tells whether
@@ -40,7 +41,11 @@ export interface PrimerCheckoutHooks {
     approvalError: unknown,
     paymentCreated?: boolean
   ): Promise<void> | void;
-  onCancel(): void;
+  /** `bankOrderId` is the order whose payment was waiting at the bank's page when the buyer closed it. */
+  onCancel(bankOrderId?: string): void;
+  /** A payment was stopped because the session is locked: the checkout needs a new one before the buyer pays. */
+  onSessionLocked(): void;
+  isActive(): boolean;
   /** The checkout moved to a new session: its order and client token are now this session's. */
   onSessionRenewed?(session: unknown): void;
 }
@@ -70,6 +75,7 @@ interface PaymentAttempt {
   method: PaymentMethod;
   hooks: PrimerCheckoutHooks;
   approvalError?: unknown;
+  bankOrderId?: string;
 }
 
 // Primer reports readiness within seconds; a checkout that never gets there is a failed initialization.
@@ -103,8 +109,10 @@ class SharedCheckout {
   /** A payment stopped with an error already reported: Primer's failure event that follows says nothing new. */
   private reportedAbort?: PaymentMethod;
   private attempt?: PaymentAttempt;
-  /** Checkouts finishing a payment the buyer came back to from the bank: until its outcome nothing else is paid. */
+  /** Whoever settles a payment or changes the session: until they finish nothing else is paid. */
   private readonly holders = new Set<object>();
+  /** Primer refuses every payment in a session whose payment was left at the bank's page. */
+  private isSessionLocked = false;
 
   constructor(
     public clientToken: string,
@@ -151,7 +159,14 @@ class SharedCheckout {
       void settled?.hooks.onFailure(settled.approvalError, !!payment);
     });
     this.listen('primer:payment-cancel', event => {
-      this.settle(event)?.hooks.onCancel();
+      const settled = this.settle(event);
+      const bankOrderId = settled?.bankOrderId;
+      if (!bankOrderId) {
+        settled?.hooks.onCancel();
+        return;
+      }
+      this.isSessionLocked = true;
+      this.payer(settled)?.onCancel(bankOrderId);
     });
 
     document.body.appendChild(this.element);
@@ -200,7 +215,26 @@ class SharedCheckout {
     for (const listener of [...this.renewListeners]) {
       listener(session, clientToken);
     }
-    return this.ready;
+    const methods = await this.ready;
+    this.isSessionLocked = false;
+    return methods;
+  }
+
+  unlockSession() {
+    this.isSessionLocked = false;
+  }
+
+  /** The instance that started the payment, or one still on the page when that one was re-rendered or removed. */
+  private payer({
+    method,
+    hooks,
+  }: PaymentAttempt): PrimerCheckoutHooks | undefined {
+    if (hooks.isActive()) {
+      return hooks;
+    }
+    return (
+      this.hooksByMethod.get(method) ?? this.hooksByMethod.values().next().value
+    );
   }
 
   /** `canStart` stops a payment Primer would start: its own inputs are valid, while the skin's fields are not. */
@@ -260,9 +294,7 @@ class SharedCheckout {
    * The hooks a payment outcome belongs to: those of the attempt in flight, otherwise (a wallet sheet closed before
    * any payment start) the method's current ones. The payment is over, so no attempt stays in flight.
    */
-  private settle(
-    event: Event
-  ): Pick<PaymentAttempt, 'hooks' | 'approvalError'> | undefined {
+  private settle(event: Event): PaymentAttempt | undefined {
     const type = (event as CustomEvent<{ paymentMethodType?: string | null }>)
       .detail?.paymentMethodType as PaymentMethod | null | undefined;
     const attempt = this.attempt;
@@ -275,7 +307,7 @@ class SharedCheckout {
       return undefined;
     }
     const hooks = type ? this.hooksByMethod.get(type) : undefined;
-    return hooks ? { hooks } : undefined;
+    return type && hooks ? { method: type, hooks } : undefined;
   }
 
   private onPaymentStart(event: Event) {
@@ -303,6 +335,12 @@ class SharedCheckout {
         this.reportedAbort = detail.paymentMethodType as PaymentMethod;
         void hooks.onFailure(gate);
       }
+      return;
+    }
+    if (this.isSessionLocked) {
+      detail.abortPaymentCreation();
+      this.reportedAbort = detail.paymentMethodType as PaymentMethod;
+      hooks.onSessionLocked();
       return;
     }
     const attempt: PaymentAttempt = {
@@ -335,7 +373,7 @@ class SharedCheckout {
       if (!attempt) {
         throw new PrimerError('No payment method is waiting for this approval');
       }
-      await attempt.hooks.approve(paymentAttemptId);
+      attempt.bankOrderId = await attempt.hooks.approve(paymentAttemptId);
     } catch (error) {
       if (attempt) {
         attempt.approvalError = error;
@@ -672,18 +710,42 @@ class PrimerCheckoutWrapper {
     }
   }
 
-  /** Moves this checkout, and every other one on the same Primer Checkout, to a new client session. */
-  async renewSession(session: unknown, clientToken: string) {
+  /**
+   * Moves this checkout, and every other one on the same Primer Checkout, to a new client session. The others get it
+   * even when this one is destroyed meanwhile, and nothing is paid in the old session until then.
+   */
+  async renewSession(
+    createSession: () => Promise<{ session: unknown; clientToken: string }>
+  ) {
     const checkout = this.checkout;
     if (!checkout) {
       throw new PrimerError('Primer Checkout not initialized');
     }
-    this.availableMethods = await checkout.renew(session, clientToken);
+    const renewal = {};
+    checkout.hold(renewal, true);
+    try {
+      const { session, clientToken } = await createSession();
+      if (checkout.users > 0) {
+        this.availableMethods = await checkout.renew(session, clientToken);
+      }
+    } finally {
+      checkout.hold(renewal, false);
+    }
   }
 
-  /** Other methods of the session cannot start a payment while the one the buyer came back with is unsettled. */
+  /** The payment left at the bank's page is over, so its session takes payments again. */
+  unlockSession() {
+    this.checkout?.unlockSession();
+  }
+
+  /** Other methods of the session cannot start a payment while the one this checkout settles is not over. */
   holdPayments(held: boolean) {
     this.checkout?.hold(this, held);
+  }
+
+  /** The buyer has already paid another order: this page takes no payment more, whoever of its methods stays. */
+  blockPayments() {
+    this.checkout?.hold(this.checkout, true);
   }
 
   disableButtons(disabled: boolean) {

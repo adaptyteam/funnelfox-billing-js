@@ -636,6 +636,8 @@ export interface InitMethodOptions
   texts?: Partial<CheckoutTexts>;
   /** See `locale` in `CheckoutConfig`. */
   locale?: string;
+  /** See `returnUrl` in `CheckoutConfig`. */
+  returnUrl?: string;
 }
 
 export type DeclineCodeSource = ('primer' | 'stripe' | 'adyen') | (string & {});

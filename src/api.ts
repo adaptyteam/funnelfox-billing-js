@@ -863,6 +863,8 @@ async function getPrimerCheckoutPaymentMethods(
     onSuccess: noop,
     onFailure: noop,
     onCancel: noop,
+    onSessionLocked: noop,
+    isActive: () => true,
   });
   let methods: PaymentMethod[] = [];
   try {

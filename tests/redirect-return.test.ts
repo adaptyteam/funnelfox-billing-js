@@ -1,4 +1,7 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import {
+  PRIMER_REDIRECT_KEY,
   claimRedirectReturn,
   clearRedirectOrder,
   redirectReturnUrl,
@@ -59,6 +62,26 @@ describe('redirect return', () => {
     openPage(`?step=pay&clientToken=${RETURN_TOKEN}`, '#plans');
 
     expect(redirectReturnUrl()).toBe(`${ORIGIN}/checkout?step=pay`);
+  });
+
+  it('does not take the return of an earlier payment for the order saved last', () => {
+    sendToBank('org', 'order-1', 'pay-1');
+    saveRedirectOrder('org', 'order-2');
+    openPage(`?clientToken=${RETURN_TOKEN}`);
+
+    expect(claimRedirectReturn('org', {}, jest.fn())).toBeNull();
+  });
+
+  it('relies on a storage key the installed primer-js really uses', () => {
+    const primerJs = readFileSync(
+      join(
+        __dirname,
+        '../node_modules/@primer-io/primer-js/dist/primer-loader.js'
+      ),
+      'utf8'
+    );
+
+    expect(primerJs).toContain(`"${PRIMER_REDIRECT_KEY}"`);
   });
 
   it('uses the return URL the integrator passes, without a stale return token', () => {

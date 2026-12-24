@@ -5,7 +5,7 @@ const TOKEN_PARAM = 'clientToken';
 const RETURN_INTENT = 'REDIRECTION_END';
 // primer-js keeps this key for the payment it sends to the bank's page in the whole tab (only the latest one), and
 // drops it once it resumes that payment.
-const PRIMER_REDIRECT_KEY = 'primer:redirect-flow:';
+export const PRIMER_REDIRECT_KEY = 'primer:redirect-flow:';
 // Longer than a buyer spends on the bank's page; an older record belongs to a payment that ended long ago.
 const MAX_AGE_MS = 60 * 60 * 1000;
 
@@ -51,7 +51,12 @@ function writeSavedOrder(saved: SavedRedirectOrder) {
   }
 }
 
+/**
+ * Saved before Primer sends the payment to the bank, so any payment id Primer still keeps is of an earlier payment:
+ * left there, it would let that payment's return token pass for this order's.
+ */
 export function saveRedirectOrder(orgId: string, orderId: string) {
+  forgetPrimerPayments();
   writeSavedOrder({ orgId, orderId, savedAt: Date.now() });
 }
 
@@ -62,6 +67,19 @@ export function clearRedirectOrder(orderId: string) {
   }
   try {
     storage()?.removeItem(STORAGE_KEY);
+  } catch {
+    // Nothing to clear.
+  }
+}
+
+function forgetPrimerPayments() {
+  try {
+    const kept = storage();
+    for (const key of Object.keys(kept ?? {})) {
+      if (key.startsWith(PRIMER_REDIRECT_KEY)) {
+        kept?.removeItem(key);
+      }
+    }
   } catch {
     // Nothing to clear.
   }
