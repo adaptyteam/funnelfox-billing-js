@@ -56,6 +56,8 @@ class PrimerWrapper implements PrimerWrapperInterface {
   private paymentMethodsInterfaces?: PaymentMethodInterface[] = [];
   private static readonly headlessManager = new HeadlessManager();
 
+  constructor(private readonly excludedMethods: PaymentMethod[] = []) {}
+
   isPrimerAvailable(): boolean {
     return (
       typeof window !== 'undefined' &&
@@ -319,6 +321,10 @@ class PrimerWrapper implements PrimerWrapperInterface {
     options: CheckoutRenderOptions
   ): Promise<PaymentMethodInterface> {
     try {
+      if (this.excludedMethods.includes(method)) {
+        options.onMethodRenderError?.(method);
+        throw new PaymentMethodUnavailableError(method);
+      }
       if (method === PaymentMethod.PAYMENT_CARD) {
         if (
           !options.cardElements ||
@@ -736,6 +742,9 @@ class PrimerWrapper implements PrimerWrapperInterface {
           method => method !== PaymentMethod.GOOGLE_PAY
         );
       }
+      this.availableMethods = this.availableMethods.filter(
+        method => !this.excludedMethods.includes(method)
+      );
       if (this.availableMethods.length === 0) {
         throw new PrimerError('No allowed payment methods found');
       }

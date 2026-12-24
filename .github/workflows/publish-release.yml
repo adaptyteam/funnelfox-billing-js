@@ -68,10 +68,7 @@ jobs:
             echo "@funnelfox/billing@${VERSION} is already on npm, skipping npm publish"
           fi
 
-      - name: Publish
-        if: steps.release.outputs.on_npm != 'true'
-        run: npm publish --access public
-
+      # Before npm: the script build falls back to this release's folder on the CDN.
       - name: Upload to CDN
         uses: ./.github/actions/cdn-upload
         env:
@@ -83,6 +80,17 @@ jobs:
           cache-control: public, max-age=31536000, immutable
           bucket: ${{ secrets.R2_BUCKET }}
           endpoint: ${{ secrets.R2_ENDPOINT }}
+
+      - name: Verify CDN
+        uses: ./.github/actions/cdn-verify
+        with:
+          cdn-base-url: ${{ vars.CDN_BASE_URL }}
+          key: ${{ steps.release.outputs.version }}
+          version: ${{ steps.release.outputs.version }}
+
+      - name: Publish
+        if: steps.release.outputs.on_npm != 'true'
+        run: npm publish --access public
 
       # The CDN is switched to a new release by hand for now: run the "Switch CDN version" workflow.
       # To switch it automatically after every release, delete the `if: false` line below.

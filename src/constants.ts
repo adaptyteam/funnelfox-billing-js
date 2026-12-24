@@ -80,6 +80,9 @@ export const REDIRECT_CLOSED_POLL_INTERVAL_MS = 2000;
 
 export const APPROVE_PAYMENT_TIMEOUT_MS = 60000;
 
+// Long enough for the module on a slow connection; past it the buyer gets checkout-web v2.
+export const PRIMER_CHECKOUT_LOAD_TIMEOUT_MS = 20000;
+
 export const PRIMER_CHECKOUT_DIR = 'primer-js';
 export const PRIMER_CHECKOUT_VERSION = '1.13.2';
 // On the CDN every SDK release under a major shares one folder; a folder per Primer version is never overwritten,

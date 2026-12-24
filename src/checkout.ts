@@ -4,9 +4,14 @@
 
 import {
   reportCheckoutLoad,
+  reportPrimerFallback,
   type LoadReportEntry,
   type LoadReportTarget,
 } from './utils/load-report';
+import {
+  choosePrimerSdk,
+  type PrimerSdkChoice,
+} from './utils/primer-sdk-choice';
 import EventEmitter from './utils/event-emitter';
 import PrimerWrapper from './primer-wrapper';
 import PrimerCheckoutWrapper, {
@@ -193,6 +198,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   orderId: string | null;
   clientToken: string | null;
   primerWrapper: PrimerWrapper | PrimerCheckoutWrapper;
+  private primerSdkChoice?: Promise<PrimerSdkChoice>;
+  private isPrimerSdkPicked = false;
   isDestroyed: boolean;
   private isOrderPending = false;
   private pendingSettlement?: OrderSettlementHandlers;
@@ -391,12 +398,28 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
     if (
       this.cachedSessionResponse?.data?.primer_sdk === 'checkout' &&
-      !(this.primerWrapper instanceof PrimerCheckoutWrapper)
+      !this.isPrimerSdkPicked
     ) {
-      this.primerWrapper = new PrimerCheckoutWrapper(
-        this.primerCheckoutHooks()
-      );
+      // Primer Checkout loads while the skin is drawn; a failure is handled where the wrapper is picked.
+      this.primerSdkChoice = choosePrimerSdk(this.orgId);
+      this.primerSdkChoice.catch(() => undefined);
     }
+  }
+
+  private async pickPrimerWrapper() {
+    const choice = await this.primerSdkChoice;
+    if (!choice || this.isPrimerSdkPicked) {
+      return;
+    }
+    this.isPrimerSdkPicked = true;
+    if (choice.fallbackCode && this.loadReportTarget) {
+      reportPrimerFallback(this.loadReportTarget, choice.fallbackCode);
+    }
+    // Primer Checkout is what brings the buyer back from the bank in the whole tab, so its stand-in has no iDEAL.
+    this.primerWrapper =
+      choice.sdk === 'checkout'
+        ? new PrimerCheckoutWrapper(this.primerCheckoutHooks())
+        : new PrimerWrapper([PaymentMethod.ADYEN_IDEAL]);
   }
 
   private useSession(response: CreateClientSessionResponse) {
@@ -1462,28 +1485,27 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       checkoutOptions = this.getCheckoutOptions({});
     }
     checkoutOptions = this.mergeApplePayCollectingEmailOptions(checkoutOptions);
-    await this.primerWrapper.renderCheckout(
-      this.clientToken as string,
-      checkoutOptions,
-      {
-        container: containerElement,
-        cardElements,
-        paymentButtonElements,
-        onSubmit: this.handleSubmit,
-        onInputChange: this.handleInputChange,
-        onCardInputValueChange: this.handleCardInputValueChange,
-        isCardholderNameRequired: () => this.isCardholderNameRequired(),
-        isPostalCodeRequired: () => this.isPostalCodeVisible(),
-        onMethodRender: this.handleMethodRender,
-        onMethodsAvailable: this.handleMethodsAvailable,
-        onMethodRenderError: this.handleMethodRenderError,
-        onPaymentStartError: this.handlePaymentStartError,
-        cardInputStyle,
-        primerCheckoutTokens,
-        texts: resolveTexts(this.checkoutConfig.texts),
-        paymentMethodOrder,
-      }
-    );
+    // Read before the wait: a checkout destroyed meanwhile has no token.
+    const clientToken = this.clientToken as string;
+    await this.pickPrimerWrapper();
+    await this.primerWrapper.renderCheckout(clientToken, checkoutOptions, {
+      container: containerElement,
+      cardElements,
+      paymentButtonElements,
+      onSubmit: this.handleSubmit,
+      onInputChange: this.handleInputChange,
+      onCardInputValueChange: this.handleCardInputValueChange,
+      isCardholderNameRequired: () => this.isCardholderNameRequired(),
+      isPostalCodeRequired: () => this.isPostalCodeVisible(),
+      onMethodRender: this.handleMethodRender,
+      onMethodsAvailable: this.handleMethodsAvailable,
+      onMethodRenderError: this.handleMethodRenderError,
+      onPaymentStartError: this.handlePaymentStartError,
+      cardInputStyle,
+      primerCheckoutTokens,
+      texts: resolveTexts(this.checkoutConfig.texts),
+      paymentMethodOrder,
+    });
   }
 
   private handlePaymentStartError = (
@@ -2151,8 +2173,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       };
     }
 
+    const clientToken = this.clientToken as string;
+    await this.pickPrimerWrapper();
     await this.primerWrapper.initializeHeadlessCheckout(
-      this.clientToken as string,
+      clientToken,
       checkoutOptions,
       method
     );

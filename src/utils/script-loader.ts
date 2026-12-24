@@ -79,7 +79,11 @@ export function loadScript(options: ScriptOptions): Promise<HTMLScriptElement> {
     });
 
     script.onload = () => resolve(script);
-    script.onerror = () => reject(new Error(`Failed to load script: ${src}`));
+    // A failed element left in the page would pass for a loaded script on the next call.
+    script.onerror = () => {
+      script.remove();
+      reject(new Error(`Failed to load script: ${src}`));
+    };
 
     const target = appendTo === 'head' ? document.head : document.body;
     target.appendChild(script);
@@ -121,8 +125,10 @@ export function loadStylesheet(
     }
 
     link.onload = () => resolve(link);
-    link.onerror = () =>
+    link.onerror = () => {
+      link.remove();
       reject(new Error(`Failed to load stylesheet: ${href}`));
+    };
 
     document.head.appendChild(link);
   });

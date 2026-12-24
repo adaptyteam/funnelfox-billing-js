@@ -9,6 +9,7 @@ export const PRIMER_CHECKOUT_SOURCE = new URL(
   `${PRIMER_CHECKOUT_CDN_DIR}/primer-loader.js`,
   import.meta.url
 ).href;
+export const PRIMER_CHECKOUT_FALLBACK_SOURCE: string = '';
 
 export function importPrimerCheckoutModule(): Promise<{
   loadPrimer: () => void;
@@ -16,4 +17,10 @@ export function importPrimerCheckoutModule(): Promise<{
   return import(
     /* webpackIgnore: true */ /* @vite-ignore */ PRIMER_CHECKOUT_SOURCE
   );
+}
+
+export function importPrimerCheckoutFallback(): Promise<{
+  loadPrimer: () => void;
+}> {
+  return Promise.reject(new Error('Primer Checkout has no fallback copy'));
 }
