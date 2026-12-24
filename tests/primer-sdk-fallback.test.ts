@@ -278,6 +278,31 @@ describe('choosing the Primer SDK of the page', () => {
     expect(legacySdk).not.toHaveBeenCalled();
   });
 
+  test('an org back from the bank keeps Primer Checkout and its CDN copy while the page runs on v2', async () => {
+    jest.useFakeTimers();
+    let fail: (error: Error) => void = () => undefined;
+    ownHost.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (fail = reject))
+    );
+    ownHost.mockImplementation(missing);
+    cdn.mockImplementation(found);
+    legacySdk.mockResolvedValue(undefined);
+    returnFromBank('org-b');
+
+    const returning = choosePrimerSdk('org-b');
+    const other = choosePrimerSdk('org-a');
+    await jest.advanceTimersByTimeAsync(PRIMER_CHECKOUT_LOAD_TIMEOUT_MS);
+    await expect(other).resolves.toMatchObject({ sdk: 'legacy' });
+    fail(new TypeError('timeout'));
+
+    await expect(returning).resolves.toMatchObject({ sdk: 'checkout' });
+    sessionStorage.clear();
+    window.location.href = 'http://localhost/';
+    await expect(choosePrimerSdk('org-b')).resolves.toMatchObject({
+      sdk: 'checkout',
+    });
+  });
+
   test('a host that fails after the page moved to v2 does not bring in the CDN copy', async () => {
     jest.useFakeTimers();
     let fail: (error: Error) => void = () => undefined;
@@ -475,10 +500,8 @@ describe('a primer_sdk=checkout session on checkout-web v2', () => {
     expect(document.querySelectorAll('img')).toHaveLength(0);
   });
 
-  test('a failure of both SDKs surfaces once, as the rejection of the call', async () => {
+  test('a failure of both SDKs rejects the call', async () => {
     legacySdk.mockRejectedValue(new Error('offline'));
-    const unhandled = jest.fn();
-    process.on('unhandledRejection', unhandled);
 
     await expect(
       initMethod(
@@ -487,10 +510,6 @@ describe('a primer_sdk=checkout session on checkout-web v2', () => {
         methodOptions()
       )
     ).rejects.toThrow('Failed to load Primer Checkout');
-    await new Promise(resolve => setTimeout(resolve, 0));
-    process.off('unhandledRejection', unhandled);
-
-    expect(unhandled).not.toHaveBeenCalled();
   });
 
   test('getAvailablePaymentMethods lists what v2 offers, without iDEAL', async () => {

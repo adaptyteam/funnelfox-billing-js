@@ -29,6 +29,7 @@ const HOSTING_HINT =
   'With a self-hosted SDK script serve the whole dist/ folder of the release, with a bundler deploy all its chunks.';
 
 let choice: Promise<PrimerSdkChoice> | null = null;
+const bankReturnChoices = new Map<string, Promise<PrimerSdkChoice>>();
 
 const primerCheckoutUrl = () => PRIMER_CHECKOUT_SOURCE || 'an unknown location';
 
@@ -84,20 +85,35 @@ async function chooseForPage(): Promise<PrimerSdkChoice> {
   }
 }
 
+async function chooseForBankReturn(): Promise<PrimerSdkChoice> {
+  try {
+    // The second try covers a load the rest of the page gave up on, which skips the CDN copy.
+    const origin = await loadPrimerCheckout().catch(() => loadPrimerCheckout());
+    return checkoutFrom(origin);
+  } catch (error) {
+    throw loadFailure(error);
+  }
+}
+
 /**
  * Made once per page, so checkouts and method groups sharing a session never pay it from two SDKs. It is made again
  * only when neither SDK could load.
  *
  * A buyer back from the bank may have paid already, and only Primer Checkout can finish that payment: their org waits
- * for it as long as it takes and never gets v2, whatever the rest of the page runs on.
+ * for it as long as it takes and stays on it after that payment settles, whatever the rest of the page runs on.
  */
 export async function choosePrimerSdk(orgId: string): Promise<PrimerSdkChoice> {
+  const known = bankReturnChoices.get(orgId);
+  if (known) {
+    return known;
+  }
   if (hasRedirectReturn(orgId)) {
-    try {
-      return checkoutFrom(await loadPrimerCheckout());
-    } catch (error) {
-      throw loadFailure(error);
-    }
+    const bankReturnChoice = chooseForBankReturn().catch(error => {
+      bankReturnChoices.delete(orgId);
+      throw error;
+    });
+    bankReturnChoices.set(orgId, bankReturnChoice);
+    return bankReturnChoice;
   }
   if (!choice) {
     choice = chooseForPage().catch(error => {
@@ -110,4 +126,5 @@ export async function choosePrimerSdk(orgId: string): Promise<PrimerSdkChoice> {
 
 export function resetPrimerSdkChoice(): void {
   choice = null;
+  bankReturnChoices.clear();
 }
