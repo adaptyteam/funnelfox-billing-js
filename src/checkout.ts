@@ -35,8 +35,10 @@ import {
   ORDER_STATUS_POLL_INTERVAL_MS,
   PENDING_ORDER_POLL_ATTEMPTS,
   PENDING_ORDER_POLL_INTERVAL_MS,
+  REDIRECT_CLOSED_POLL_ATTEMPTS,
+  REDIRECT_CLOSED_POLL_INTERVAL_MS,
 } from './constants';
-import { CheckoutError, ConfigurationError } from './errors';
+import { APIError, CheckoutError, ConfigurationError } from './errors';
 import {
   type CheckoutConfigWithCallbacks,
   type PaymentPendingInfo,
@@ -76,6 +78,12 @@ import { renderError } from './assets/error/error';
 import { loadAirwallexDeviceFingerprint } from './utils/airwallex-loader';
 import { startUnhandledErrorTelemetry } from './utils/unhandled-error-telemetry';
 import { resolveTexts } from './texts';
+import {
+  claimRedirectReturn,
+  clearRedirectOrder,
+  releaseRedirectReturn,
+  saveRedirectOrder,
+} from './redirect-return';
 
 type CachedClientSessionResponse = CreateClientSessionResponse & {
   radarSessionId?: Promise<string>;
@@ -107,6 +115,7 @@ export const TAX_RECALC_DEBOUNCE_MS = 600;
 
 export interface CheckoutGroup {
   session(params: SessionParams): Promise<CreateClientSessionResponse>;
+  renewSession(params: SessionParams): Promise<CreateClientSessionResponse>;
   updatePrice(
     newPriceId: string,
     clientMetadata?: MetadataType,
@@ -115,6 +124,7 @@ export interface CheckoutGroup {
   scheduleTaxRecalc(): void;
   flushTaxRecalc(): Promise<void>;
   release(checkout: CheckoutInstance): void;
+  endRedirectAttempts(starter: CheckoutInstance): void;
 }
 
 const PAYMENT_CALLBACK_EVENTS = {
@@ -130,10 +140,25 @@ type PaymentCallback = keyof typeof PAYMENT_CALLBACK_EVENTS;
 
 type OrderSettlement = 'succeeded' | 'processing';
 type OrderOutcome = OrderSettlement | 'failed';
+// 'unanswered': the last request got no answer, so an order reported processing earlier may be paid by now.
+type OrderPollResult = OrderSettlement | 'unanswered';
 type OrderSettlementHandlers = {
+  /** The order has its final outcome; runs before the host hears it, as the host may destroy the checkout then. */
+  onOutcome?: () => void;
+  onPaid?: () => void;
   finish: () => void;
   releaseLoader: () => void;
 };
+
+/** The order the closed-page check polls was cancelled: for the buyer that is a payment not completed. */
+function isCancelledOrder(error: unknown): boolean {
+  const response = (error as APIError | undefined)?.response as
+    | { data?: { checkout_status?: string } }
+    | undefined;
+  return (
+    error instanceof APIError && response?.data?.checkout_status === 'cancelled'
+  );
+}
 
 /**
  * Card and iDEAL charge the amount of our client session, so a pending tax recalc must land first; wallets
@@ -184,6 +209,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   // shopper approves it.
   private isPaymentAttemptOpen = false;
   private taxRecalcSeq = 0;
+  private deferredReturnMethod?: { method?: PaymentMethod };
   private isSwitchingPrice = false;
   private lastTaxInfo?: TaxInfo;
   private onAmountChange?: (
@@ -191,6 +217,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   ) => void;
   private onTextsChange?: (texts: CheckoutTexts) => void;
   private activePaymentMethodType?: PaymentMethod;
+  // The buyer was sent to a bank's page (iDEAL) and has not come back through it yet.
+  private isAwaitingRedirect = false;
+  // Bumped whenever the redirect attempt ends another way (return through the bank's page, a new attempt, a
+  // failure, destroy): a closed-page check started before then must not report on it.
+  private redirectAttempt = 0;
+  // The order a closed-page check found paid: a return through the bank's page arriving later must not pay it again.
+  private redirectPaidOrderId?: string;
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
   private isApplePaySheetOpen = false;
@@ -314,6 +347,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
       this.startUnhandledTelemetry();
       this.checkoutConfig?.onInitialized?.();
+      void this.resumeRedirectReturn();
       return this;
     } catch (error) {
       this._setState('error');
@@ -353,7 +387,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const response = this.group
       ? await this.group.session(this.sessionParams())
       : await sessionService.createSession(this.sessionParams());
+    this.useSession(response);
 
+    if (
+      this.cachedSessionResponse?.data?.primer_sdk === 'checkout' &&
+      !(this.primerWrapper instanceof PrimerCheckoutWrapper)
+    ) {
+      this.primerWrapper = new PrimerCheckoutWrapper(
+        this.primerCheckoutHooks()
+      );
+    }
+  }
+
+  private useSession(response: CreateClientSessionResponse) {
     const sessionResponse = response as CachedClientSessionResponse;
     if (response.data?.stripe_public_key && !sessionResponse.radarSessionId) {
       const stripePublicKey = response.data.stripe_public_key;
@@ -391,13 +437,35 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const sessionData = this.apiClient.processSessionResponse(sessionResponse);
     this.orderId = sessionData.orderId;
     this.clientToken = sessionData.clientToken;
+  }
 
-    if (
-      sessionResponse.data?.primer_sdk === 'checkout' &&
-      !(this.primerWrapper instanceof PrimerCheckoutWrapper)
-    ) {
-      this.primerWrapper = new PrimerCheckoutWrapper(
-        this.primerCheckoutHooks()
+  /**
+   * Primer locks a client session once a payment of it waits at the bank: any later payment in it is refused. The
+   * checkout gets a new session, with its own order, and Primer Checkout moves to it in place, so the buyer can pay
+   * again on the same page. After a failed renewal the session still counts as locked, and the next payment is stopped
+   * to repeat it (`onSessionLocked`).
+   */
+  private async renewPrimerSession() {
+    const primerWrapper = this.primerWrapper as PrimerCheckoutWrapper;
+    try {
+      await primerWrapper.renewSession(async () => {
+        let session: CreateClientSessionResponse;
+        if (this.group) {
+          session = await this.group.renewSession(this.sessionParams());
+        } else {
+          sessionService.invalidate(this.sessionParams());
+          session = await sessionService.createSession(this.sessionParams());
+        }
+        const { clientToken } = this.apiClient.processSessionResponse(session);
+        return { session, clientToken };
+      });
+      if (!this.isDestroyed && this.isTaxEnabled()) {
+        this.scheduleTaxRecalc();
+      }
+    } catch (error) {
+      console.warn(
+        '[funnelfox-billing] Primer client session renewal failed',
+        error
       );
     }
   }
@@ -426,9 +494,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       }
       releaseLoader();
       this._setState('ready');
+      this.resumeDeferredReturn();
     };
     // Destroying this instance clears its order, while Primer still asks it to approve the payment it started.
     let attemptOrder: { orderId: string; clientToken: string } | undefined;
+    let attemptMethod: PaymentMethod | undefined;
+    // Only the attempt that saved the order for the bank return may drop it: a refused attempt next to it must not.
+    let redirectOrderId: string | undefined;
+    const dropRedirectOrder = () => {
+      if (redirectOrderId) {
+        clearRedirectOrder(redirectOrderId);
+        redirectOrderId = undefined;
+      }
+    };
     return {
       beforePayment: async method => {
         if (this.isOrderPending) {
@@ -440,6 +518,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           orderId: this.orderId as string,
           clientToken: this.clientToken as string,
         };
+        attemptMethod = method;
         this.isPaymentAttemptOpen = true;
         this.activePaymentMethodType = method;
         this.emit(EVENTS.ERROR, undefined);
@@ -471,11 +550,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           this.orderId = response.data.order_id;
         }
         this.apiClient.processPaymentResponse(response);
+        // On mobile Primer leaves the page for the bank's one; the page the buyer comes back to finishes this order.
+        if (attemptMethod === PaymentMethod.ADYEN_IDEAL) {
+          redirectOrderId = this.orderId as string;
+          saveRedirectOrder(this.orgId, redirectOrderId);
+        }
+        return redirectOrderId;
       },
       onSuccess: () => {
-        void this.settleOrder(finish, releaseLoader);
+        dropRedirectOrder();
+        void this.settleOrder({ finish, releaseLoader });
       },
       onFailure: async (approvalError, paymentCreated) => {
+        dropRedirectOrder();
         if (this.isDestroyed) {
           return;
         }
@@ -490,7 +577,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         // still report it as processing, so its outcome comes from our order, as after a success. Without a payment
         // nothing can settle, and our order only adds the decline reason when it has one.
         if (!approvalError && paymentCreated) {
-          await this.settleOrder(finish, releaseLoader);
+          await this.settleOrder({ finish, releaseLoader });
           return;
         }
         let failure = approvalError;
@@ -508,11 +595,194 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         }
         finish();
       },
-      onCancel: () => {
+      onSessionRenewed: session => {
+        this.useSession(session as CreateClientSessionResponse);
+      },
+      onCancel: bankOrderId => {
+        dropRedirectOrder();
+        if (bankOrderId) {
+          // Another instance may have started the payment and be gone by now.
+          clearRedirectOrder(bankOrderId);
+          this.orderId = bankOrderId;
+          this.isPaymentAttemptOpen = true;
+          takeLoader();
+          void this.settleClosedBankPage(finish, releaseLoader);
+          return;
+        }
         this.emit(EVENTS.PURCHASE_CANCELLED);
         finish();
       },
+      onRefused: error => {
+        this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
+      },
+      onSessionLocked: () => {
+        const lockedOrderId = this.orderId;
+        this.isPaymentAttemptOpen = true;
+        takeLoader();
+        void this.renewPrimerSession().then(() => {
+          if (!this.isDestroyed) {
+            this.emitPaymentNotCompleted(lockedOrderId);
+          }
+          finish();
+        });
+      },
+      isActive: () => !this.isDestroyed,
     };
+  }
+
+  /**
+   * The buyer is back from the bank's page with the payment Primer took them there for. The checkout of this page
+   * keeps its own session for another attempt; that payment is finished on Primer's side and settled as our order.
+   * In a method group only the iDEAL method resumes it, and the group's other methods wait for its outcome.
+   */
+  private async resumeRedirectReturn(method?: PaymentMethod) {
+    const primerWrapper = this.primerWrapper;
+    if (
+      this.isDestroyed ||
+      !(primerWrapper instanceof PrimerCheckoutWrapper) ||
+      (method && method !== PaymentMethod.ADYEN_IDEAL)
+    ) {
+      return;
+    }
+    // Its own payment keeps `orderId` until the outcome; a paid one leaves the return to the next checkout.
+    if (this.isPaymentAttemptOpen || this.isOrderPending) {
+      this.deferredReturnMethod = { method };
+      return;
+    }
+    const redirectReturn = claimRedirectReturn(this.orgId, this, () => {
+      void this.resumeRedirectReturn(method);
+    });
+    if (!redirectReturn) {
+      return;
+    }
+    const sessionOrderId = this.orderId;
+    this.orderId = redirectReturn.orderId;
+    this.isPaymentAttemptOpen = true;
+    primerWrapper.holdPayments(true);
+    this.onLoaderChangeWithRace(true);
+    this._setState('processing');
+    let loaderShown = true;
+    const releaseLoader = () => {
+      if (loaderShown) {
+        loaderShown = false;
+        this.onLoaderChangeWithRace(false);
+      }
+    };
+    const finish = () => {
+      this.isPaymentAttemptOpen = false;
+      if (this.isDestroyed) {
+        return;
+      }
+      // The next attempt pays the order of this page's session, not the one the bank declined.
+      this.orderId = sessionOrderId;
+      primerWrapper.holdPayments(false);
+      releaseLoader();
+      this._setState('ready');
+    };
+    try {
+      await primerWrapper.resumeRedirectPayment(
+        redirectReturn.clientToken,
+        this.getCheckoutOptions({})
+      );
+    } catch {
+      // Billing settles the order from the webhook even when Primer Checkout could not resume it here.
+    }
+    if (this.isDestroyed) {
+      this.isPaymentAttemptOpen = false;
+      releaseRedirectReturn(this, false);
+      return;
+    }
+    await this.settleOrder({
+      // A pending order keeps the return, so a reload resumes it again.
+      onOutcome: () => releaseRedirectReturn(this, true),
+      onPaid: () => primerWrapper.blockPayments(),
+      finish,
+      releaseLoader,
+    });
+    if (this.isDestroyed) {
+      releaseRedirectReturn(this, false);
+    }
+  }
+
+  private resumeDeferredReturn() {
+    const deferred = this.deferredReturnMethod;
+    if (deferred) {
+      this.deferredReturnMethod = undefined;
+      // The host may be destroying this checkout in the callback of the payment that ended.
+      setTimeout(() => void this.resumeRedirectReturn(deferred.method), 0);
+    }
+  }
+
+  /**
+   * Primer Checkout reports the bank's popup closed as a cancel, while the payment it created waits at the bank. The
+   * buyer may have paid just before closing it, so Billing is asked briefly, and the session's other methods wait
+   * for the answer; an unpaid attempt ends as not completed and the buyer can pay again.
+   */
+  private async settleClosedBankPage(
+    finish: () => void,
+    releaseLoader: () => void
+  ) {
+    const primerWrapper = this.primerWrapper as PrimerCheckoutWrapper;
+    const outcome = await this.checkClosedBankPage();
+    if (this.isDestroyed) {
+      this.isPaymentAttemptOpen = false;
+      return;
+    }
+    if (outcome === 'unanswered') {
+      await this.watchPendingOrder({
+        onPaid: () => primerWrapper.unlockSession(),
+        finish: () => {
+          void this.renewPrimerSession().then(finish);
+        },
+        releaseLoader,
+      });
+      return;
+    }
+    if (outcome === 'succeeded') {
+      primerWrapper.unlockSession();
+      this.completeOrder();
+      releaseLoader();
+      return;
+    }
+    if (outcome === 'not_completed') {
+      const closedOrderId = this.orderId;
+      await this.renewPrimerSession();
+      if (this.isDestroyed) {
+        this.isPaymentAttemptOpen = false;
+        return;
+      }
+      this.emitPaymentNotCompleted(closedOrderId);
+    } else {
+      const failure = toPaymentFailure(outcome.error, this.orderId);
+      if (primerWrapper.needsNewSession) {
+        await this.renewPrimerSession();
+        if (this.isDestroyed) {
+          this.isPaymentAttemptOpen = false;
+          return;
+        }
+      } else {
+        primerWrapper.unlockSession();
+      }
+      this.emit(EVENTS.PURCHASE_FAILURE, failure);
+    }
+    finish();
+  }
+
+  private async checkClosedBankPage(): Promise<
+    'succeeded' | 'not_completed' | 'unanswered' | { error: unknown }
+  > {
+    try {
+      const status = await this.waitForOrder(
+        REDIRECT_CLOSED_POLL_ATTEMPTS,
+        REDIRECT_CLOSED_POLL_INTERVAL_MS
+      );
+      return status === 'processing' ? 'not_completed' : status;
+    } catch (error: unknown) {
+      if (isCancelledOrder(error)) {
+        return 'not_completed';
+      }
+      return { error };
+    }
   }
 
   /** Syncs the order from Primer, so the purchase exists before the host reacts and does not wait for the webhook. */
@@ -527,10 +797,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
    * not an outcome: the order stays pending until `checkOrderStatus` finds it settled.
    */
   private async settleOrder(
-    finish: () => void,
-    releaseLoader: () => void
-  ): Promise<void> {
-    const settlement = { finish, releaseLoader };
+    settlement: OrderSettlementHandlers
+  ): Promise<OrderOutcome> {
     const status = await this.watchOrder(
       settlement,
       ORDER_STATUS_POLL_ATTEMPTS,
@@ -538,15 +806,21 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     );
     if (this.isDestroyed) {
       this.isPaymentAttemptOpen = false;
-      return;
+      return status;
     }
     if (status !== 'processing') {
-      return;
+      return status;
     }
+    return this.watchPendingOrder(settlement);
+  }
+
+  private watchPendingOrder(
+    settlement: OrderSettlementHandlers
+  ): Promise<OrderOutcome> {
     this.isOrderPending = true;
     this.pendingSettlement = settlement;
     this.emit(EVENTS.PURCHASE_PENDING, { orderId: this.orderId as string });
-    await this.watchOrder(
+    return this.watchOrder(
       settlement,
       PENDING_ORDER_POLL_ATTEMPTS,
       PENDING_ORDER_POLL_INTERVAL_MS
@@ -563,10 +837,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const settledElsewhere = () => wasPending && !this.isOrderPending;
     let status: OrderSettlement;
     try {
-      status = await this.waitForOrder(attempts, intervalMs);
+      const result = await this.waitForOrder(attempts, intervalMs);
+      status = result === 'unanswered' ? 'processing' : result;
     } catch (error) {
       if (!settledElsewhere()) {
-        this.reportOrderFailure(error, settlement.finish);
+        this.reportOrderFailure(error, settlement);
       }
       return 'failed';
     }
@@ -576,6 +851,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (this.isDestroyed || status === 'processing') {
       return 'processing';
     }
+    settlement.onOutcome?.();
+    settlement.onPaid?.();
     this.completeOrder();
     settlement.releaseLoader();
     return 'succeeded';
@@ -598,6 +875,76 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     return this.orderCheck;
   }
 
+  /**
+   * The buyer closed the bank's page without coming back through it. They may have paid just before closing it,
+   * so Billing is asked briefly; an unpaid attempt ends as not completed and the buyer can pay again.
+   */
+  private async handleRedirectClosed() {
+    const attempt = this.redirectAttempt;
+    const isSuperseded = () =>
+      this.isDestroyed || attempt !== this.redirectAttempt;
+    this.onLoaderChangeWithRace(true);
+    this._setState('processing');
+    try {
+      const status = await this.waitForOrder(
+        REDIRECT_CLOSED_POLL_ATTEMPTS,
+        REDIRECT_CLOSED_POLL_INTERVAL_MS,
+        isSuperseded
+      );
+      if (isSuperseded()) {
+        return;
+      }
+      if (status === 'succeeded') {
+        this.redirectPaidOrderId = this.orderId ?? undefined;
+        this.completeOrder();
+        return;
+      }
+      this.emitPaymentNotCompleted();
+    } catch (error: unknown) {
+      if (isSuperseded()) {
+        return;
+      }
+      if (isCancelledOrder(error)) {
+        this.emitPaymentNotCompleted();
+      } else {
+        this.emit(
+          EVENTS.PURCHASE_FAILURE,
+          toPaymentFailure(error, this.orderId)
+        );
+      }
+    } finally {
+      this.onLoaderChangeWithRace(false);
+      // Also when superseded by a failure callback, which leaves the state alone; a resume that took over holds the
+      // loader and sets the state itself.
+      if (
+        !this.isDestroyed &&
+        this.counter === 0 &&
+        this.state === 'processing'
+      ) {
+        this._setState('ready');
+      }
+    }
+  }
+
+  private emitPaymentNotCompleted(orderId = this.orderId) {
+    this.emit(
+      EVENTS.PURCHASE_FAILURE,
+      toPaymentFailure(
+        new Error(resolveTexts(this.checkoutConfig.texts).paymentNotCompleted),
+        orderId
+      )
+    );
+  }
+
+  /**
+   * The redirect attempt ended some other way: forget it and drop a closed-page check still running for it.
+   * @internal Also called by the method group when another of its methods starts paying the shared order.
+   */
+  endRedirectAttempt() {
+    this.isAwaitingRedirect = false;
+    this.redirectAttempt += 1;
+  }
+
   private completeOrder() {
     this.isOrderPending = false;
     this.isPaymentAttemptOpen = false;
@@ -609,12 +956,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     });
   }
 
-  private reportOrderFailure(error: unknown, finish: () => void) {
+  private reportOrderFailure(
+    error: unknown,
+    { onOutcome, finish }: OrderSettlementHandlers
+  ) {
     this.isOrderPending = false;
     this.pendingSettlement = undefined;
     if (this.isDestroyed) {
       return;
     }
+    onOutcome?.();
     this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
     finish();
   }
@@ -622,30 +973,38 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   /** Polls the order; a failed or cancelled order throws its decline. */
   private async waitForOrder(
     attempts: number,
-    intervalMs: number
-  ): Promise<OrderSettlement> {
+    intervalMs: number,
+    isSuperseded: () => boolean = () => false
+  ): Promise<OrderPollResult> {
     const wasPending = this.isOrderPending;
+    let isLastPollAnswered = false;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       if (attempt > 1) {
         await new Promise(resolve => setTimeout(resolve, intervalMs));
       }
-      if (this.isDestroyed || (wasPending && !this.isOrderPending)) {
+      if (
+        this.isDestroyed ||
+        isSuperseded() ||
+        (wasPending && !this.isOrderPending)
+      ) {
         return 'processing';
       }
+      isLastPollAnswered = false;
       let response;
       try {
         response = await this.syncOrderStatus();
       } catch {
         continue;
       }
-      if (
-        response.status === 'success' &&
-        this.apiClient.processPaymentResponse(response).type === 'success'
-      ) {
+      if (response.status !== 'success') {
+        continue;
+      }
+      isLastPollAnswered = true;
+      if (this.apiClient.processPaymentResponse(response).type === 'success') {
         return 'succeeded';
       }
     }
-    return 'processing';
+    return isLastPollAnswered ? 'processing' : 'unanswered';
   }
 
   private applySessionCardFieldConfig(
@@ -1228,6 +1587,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     resumeTokenData,
     primerHandler
   ) => {
+    this.endRedirectAttempt();
+    if (this.redirectPaidOrderId && this.redirectPaidOrderId === this.orderId) {
+      primerHandler.handleSuccess();
+      return;
+    }
     if (!this.orderId) {
       primerHandler.handleFailure(
         'Order ID not found or checkout has been destroyed'
@@ -1284,6 +1648,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         break;
       case 'action_required':
         this._setState('action_required');
+        this.isAwaitingRedirect =
+          this.activePaymentMethodType === PaymentMethod.ADYEN_IDEAL;
         this.clientToken = result.clientToken;
         primerHandler.continueWithNewClientToken(result.clientToken);
         break;
@@ -1323,6 +1689,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       onResumeSuccess: this.handleResumeSuccess,
       onResumeError: error => {
         this.isApplePaySheetOpen = false;
+        this.endRedirectAttempt();
         if (
           error.stack?.includes('PROCESSOR_3DS') &&
           error.code === 'RESUME_ERROR' &&
@@ -1335,10 +1702,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       },
       onCheckoutFail: error => {
         this.isApplePaySheetOpen = false;
+        this.endRedirectAttempt();
         this.emit(EVENTS.PURCHASE_FAILURE, error);
       },
       onTokenizeError: error => {
         this.isApplePaySheetOpen = false;
+        this.endRedirectAttempt();
         this.emit(EVENTS.PURCHASE_FAILURE, error);
       },
       onTokenizeStart: () => {
@@ -1351,6 +1720,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           }
           this.isApplePaySheetOpen = true;
         }
+        this.endRedirectAttempt();
+        this.group?.endRedirectAttempts(this);
         this.activePaymentMethodType = data.paymentMethodType as PaymentMethod;
         this.emit(EVENTS.ERROR, undefined);
         this.emit(
@@ -1369,6 +1740,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
             this.isApplePaySheetOpen = false;
             if (!wasPaymentProcessedStarted) {
               this.emit(EVENTS.PURCHASE_CANCELLED);
+            } else if (this.isAwaitingRedirect) {
+              // Primer reports a closed bank page only by unselecting the method.
+              this.isAwaitingRedirect = false;
+              void this.handleRedirectClosed();
             }
             wasPaymentProcessedStarted = false;
             break;
@@ -1450,6 +1825,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         }
       }
       this.checkoutConfig.priceId = newPriceId;
+      this.checkoutConfig.clientMetadata = {
+        ...this.checkoutConfig.clientMetadata,
+        ...clientMetadata,
+      };
       this.checkoutConfig.displayCurrency = displayCurrency;
       this.checkoutConfig.displayCountry = displayCountry;
       await this.primerWrapper.refreshClientSession();
@@ -1483,6 +1862,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   async destroy() {
     if (this.isDestroyed) return;
+    // A payment the buyer came back with and this checkout did not settle is left to the next checkout.
+    releaseRedirectReturn(this, false);
     try {
       this.stopUnhandledTelemetry();
       if (this.group) {
@@ -1490,6 +1871,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       } else {
         sessionService.invalidate(this.sessionParams());
       }
+      this.endRedirectAttempt();
       await this.primerWrapper.destroy();
       this._setState('destroyed');
       this.orderId = null;
@@ -1784,6 +2166,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (this.isTaxEnabled() && !this.lastTaxInfo) {
       this.emitSessionTaxEstimate();
     }
+    void this.resumeRedirectReturn(method);
     return {
       ...methodInterface,
       destroy: async () => {
