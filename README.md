@@ -198,13 +198,15 @@ When using the default skin, the container element must have the following CSS p
 
 #### Card-only checkout and 3DS (sandbox integration)
 
-Billing can select Yuno only for a compatible `createCheckout` request that carries a `checkoutGrant`. Without a grant the checkout never asks for Yuno. Selection is disabled by default. Check `Billing.supportsCheckoutGrant === true` before offering the sandbox flow. Older SDKs can ignore the grant and start an ordinary checkout. The SDK advertises support for the classic English form in the default region with `paymentMethodOrder: ['PAYMENT_CARD']`, an HTTPS Billing origin and browser support for Web Crypto, TextEncoder, AbortController and WeakRef. Use the built-in controls, with no live tax editing or one-click fallback. Ordinary Primer responses still use Primer. Only a selected sandbox order loads the pinned Yuno Web SDK v2.11.2. Do not initialize a separate Yuno SDK on the same page.
+Billing can select Yuno only for a compatible `createCheckout` request that carries a `checkoutGrant`. Without a grant the checkout never asks for Yuno. Selection is disabled by default. Check `Billing.supportsCheckoutGrant === true` before offering the sandbox flow. Older SDKs can ignore the grant and start an ordinary checkout. The SDK advertises support for the classic English form in the default region with `paymentMethodOrder: ['PAYMENT_CARD']`, an HTTPS Billing origin and browser support for Web Crypto, TextEncoder, AbortController and WeakRef. Use the built-in controls, with no live tax editing or one-click fallback. Ordinary Primer responses still use Primer. Only a selected sandbox order loads the pinned Yuno Web SDK v2.13.0. Do not initialize a separate Yuno SDK on the same page.
 
 Your server verifies the buyer’s session, organization, project, location and price. From that server, call `POST /{org_id}/v1/checkout/create_checkout_grant` on your Billing origin with an authorized `ff-secret-key` header. Send `project_id`, `external_id`, `pp_ident` and `country_code`. Include `postal_code` for US tax collection. The pilot supports fixed recurring prices in USD for the US and CLP for Chile. Keep the server key out of the browser.
 
 If `data.integration_type` is `yuno`, pass `data.checkout_grant` as `checkoutGrant` directly to `Billing.createCheckout` for the same buyer and price within two minutes. If Billing selects `primer`, omit the grant. An error or timeout does not authorize switching providers. Keep the grant out of metadata, URLs, storage and logs. The SDK sends it only in the initial session request and its retries. An invalid grant or incompatible mount rejects initialization locally. The SDK cannot authorize a buyer on its own.
 
 Use a separate container per checkout and keep it mounted during 3DS. Let the challenge receive clicks even while the purchase loader is active. The selected order has a fixed price and currency. To change the selection before submission, await `destroy()` and create a fresh checkout. Serialize legacy Stripe and Primer replacements too, since overlapping legacy mounts can finish out of order.
+
+A buyer can close the 3DS window before the bank confirms the payment. The payment stays open and Yuno does not let anyone cancel it, so the checkout moves to `action_required`, stops the loader and shows `texts.bankConfirmation`. The next press of the button reopens 3DS for the same payment and returns the checkout to `processing`. No failure or cancellation callback fires, because the payment has no result yet.
 
 Wait for `onSuccess` before granting access. A challenge result or timeout cannot confirm a purchase. After `onPending`, keep the same checkout and use `checkOrderStatus()` to check again even after polling ends. While the result is `processing`, do not submit another payment or change providers. Destroying the checkout ends local monitoring and discards its private proof. Billing must reconcile any outstanding payment. A confirmed refusal or cancellation spends the order. Local validation errors before submission allow a corrected press once the form returns to `ready`.
 
@@ -237,7 +239,7 @@ console.log(session.orderId);
 #### Properties
 
 - `id` (string) - Unique checkout identifier
-- `state` (string) - Current state: `initializing`, `ready`, `processing`, `completed`, `error`
+- `state` (string) - Current state: `initializing`, `ready`, `processing`, `action_required`, `completed`, `error`
 - `orderId` (string) - Order identifier (available after initialization)
 - `isDestroyed` (boolean) - Whether checkout has been destroyed
 
@@ -755,26 +757,27 @@ const checkout = await createCheckout({
 });
 ```
 
-| Key                                           | Default                                                                         |
-| --------------------------------------------- | ------------------------------------------------------------------------------- |
-| `submit`                                      | Continue                                                                        |
-| `payAmount`                                   | Pay {amount}                                                                    |
-| `orPayWithCard` / `or`                        | or pay with card / or (wallet-first)                                            |
-| `payWithCard`                                 | Pay with card                                                                   |
-| `secure`                                      | Secure, encrypted payment                                                       |
-| `paymentMethod`                               | Payment method (tiles, for screen readers)                                      |
-| `methodCard`                                  | Card (tiles)                                                                    |
-| `success`                                     | Payment completed successfully                                                  |
-| `cardNumber`, `cardNumberPlaceholder`         | Card number, 1234 1234 1234 1234                                                |
-| `expiry`, `expiryPlaceholder`, `expiryAria`   | Expiration date, MM/YY, Expiry date                                             |
-| `cvv`, `cvvPlaceholder`, `cvvAria`            | Security code, 123, CVV                                                         |
-| `cardholderName`, `cardholderNamePlaceholder` | Cardholder name, Full name on card                                              |
-| `email`, `emailPlaceholder`                   | Email, Email                                                                    |
-| `country`, `selectCountry`                    | Country, Select country                                                         |
-| `detectedCountry`, `countryUnavailable`       | Detected country: {country}, Country unavailable                                |
-| `postalCode`, `postalCodePlaceholder`         | Zip code, 12345                                                                 |
-| `emailInvalid`, `postalCodeRequired`          | Please enter a valid email address, Please enter a postal code                  |
-| `cardholderNameRequired`                      | Name on card is required (Primer Checkout sessions; on classic Primer words it) |
+| Key                                           | Default                                                                                    |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `submit`                                      | Continue                                                                                   |
+| `payAmount`                                   | Pay {amount}                                                                               |
+| `orPayWithCard` / `or`                        | or pay with card / or (wallet-first)                                                       |
+| `payWithCard`                                 | Pay with card                                                                              |
+| `secure`                                      | Secure, encrypted payment                                                                  |
+| `paymentMethod`                               | Payment method (tiles, for screen readers)                                                 |
+| `methodCard`                                  | Card (tiles)                                                                               |
+| `success`                                     | Payment completed successfully                                                             |
+| `cardNumber`, `cardNumberPlaceholder`         | Card number, 1234 1234 1234 1234                                                           |
+| `expiry`, `expiryPlaceholder`, `expiryAria`   | Expiration date, MM/YY, Expiry date                                                        |
+| `cvv`, `cvvPlaceholder`, `cvvAria`            | Security code, 123, CVV                                                                    |
+| `cardholderName`, `cardholderNamePlaceholder` | Cardholder name, Full name on card                                                         |
+| `email`, `emailPlaceholder`                   | Email, Email                                                                               |
+| `country`, `selectCountry`                    | Country, Select country                                                                    |
+| `detectedCountry`, `countryUnavailable`       | Detected country: {country}, Country unavailable                                           |
+| `postalCode`, `postalCodePlaceholder`         | Zip code, 12345                                                                            |
+| `emailInvalid`, `postalCodeRequired`          | Please enter a valid email address, Please enter a postal code                             |
+| `cardholderNameRequired`                      | Name on card is required (Primer Checkout sessions; on classic Primer words it)            |
+| `bankConfirmation`                            | Your bank has not confirmed the payment yet. Press the button to continue. (Yuno sessions) |
 
 On a template checkout `checkout.setTexts({ submit: 'Pay €9.99' })` changes texts while it is shown, for example when the price on the button changes; keys left out keep their value. Both Primer SDKs take `texts` and `locale`: on a Primer Checkout session the hosted card inputs get the placeholders and aria labels, and `locale` is passed to Primer Checkout. Texts are shown as plain text, never as HTML. Errors that come from Primer or the payment processor (a declined card, an invalid card number) are Primer's own; `locale` sets their language where Primer has it.
 
