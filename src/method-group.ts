@@ -26,6 +26,7 @@ import type {
 export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
   private readonly id = generateId('group_');
   private readonly members = new Set<CheckoutInstance>();
+  private payer?: CheckoutInstance;
   private readonly apiClient: APIClient;
   private sessionRequest?: Promise<CreateClientSessionResponse>;
   private sessionKey?: SessionParams;
@@ -216,6 +217,22 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     this.members.delete(checkout);
     if (!this.members.size) {
       this.cancelTaxRecalc();
+    }
+  }
+
+  isPaying(): boolean {
+    return !!this.payer;
+  }
+
+  setPaying(checkout: CheckoutInstance, isPaying: boolean): void {
+    if (!isPaying && this.payer !== checkout) {
+      return;
+    }
+    this.payer = isPaying ? checkout : undefined;
+    for (const member of this.members) {
+      if (member !== checkout) {
+        member.setLockedByGroup(isPaying);
+      }
     }
   }
 

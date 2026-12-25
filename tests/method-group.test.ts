@@ -433,3 +433,150 @@ describe('createMethodGroup', () => {
     ).toEqual([orderId, orderId]);
   });
 });
+
+describe('one payment at a time in a method group', () => {
+  beforeEach(() => {
+    (PrimerWrapper as unknown as jest.Mock).mockClear();
+    fetchMock().mockReset();
+    sessionService.clearCache();
+  });
+
+  function wrapperFor(method: PaymentMethod) {
+    return (PrimerWrapper as unknown as jest.Mock).mock.results
+      .map(result => result.value)
+      .find(
+        wrapper =>
+          wrapper.initializeHeadlessCheckout.mock.calls[0]?.[2] === method
+      );
+  }
+  const isDisabled = (method: PaymentMethod) =>
+    wrapperFor(method).disableButtons.mock.calls.at(-1)?.[0] ?? false;
+  const canStart = (method: PaymentMethod) =>
+    primerOptionsFor(method).onTokenizeShouldStart({
+      paymentMethodType: method,
+    });
+
+  function answerPayment(data: Record<string, unknown>) {
+    fetchMock().mockImplementation(() => json({ status: 'success', data }));
+  }
+
+  async function googlePayReaches3ds() {
+    const orderId = respondByEndpoint();
+    const mounted = await mountGroup();
+    answerPayment({
+      order_id: orderId,
+      checkout_status: 'pending',
+      action_required_token: '3ds-token',
+    });
+    await primerOptionsFor(PaymentMethod.GOOGLE_PAY).onTokenizeSuccess(
+      { token: 't' },
+      primerHandler()
+    );
+    return mounted;
+  }
+
+  test('the other methods are locked from the payment start until 3DS is resumed', async () => {
+    const orderId = respondByEndpoint();
+    const { group } = await mountGroup();
+    let answer: (response: Response) => void = () => undefined;
+    fetchMock().mockImplementation(
+      () => new Promise<Response>(resolve => (answer = resolve))
+    );
+    const payment = primerOptionsFor(
+      PaymentMethod.GOOGLE_PAY
+    ).onTokenizeSuccess({ token: 't' }, primerHandler());
+    expect(isDisabled(PaymentMethod.APPLE_PAY)).toBe(true);
+    expect(canStart(PaymentMethod.APPLE_PAY)).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    answer(
+      await json({
+        status: 'success',
+        data: {
+          order_id: orderId,
+          checkout_status: 'pending',
+          action_required_token: '3ds-token',
+        },
+      })
+    );
+    await payment;
+    expect(isDisabled(PaymentMethod.APPLE_PAY)).toBe(true);
+    expect(canStart(PaymentMethod.APPLE_PAY)).toBe(false);
+
+    answerPayment({ order_id: 'order-after-retry', checkout_status: 'failed' });
+    await primerOptionsFor(PaymentMethod.GOOGLE_PAY).onResumeSuccess(
+      { resumeToken: 'r' },
+      primerHandler()
+    );
+    expect(isDisabled(PaymentMethod.APPLE_PAY)).toBe(false);
+    expect(canStart(PaymentMethod.APPLE_PAY)).toBe(true);
+    await group.destroy();
+  });
+
+  test('a wallet approved while another method pays is refused without a request', async () => {
+    const { group } = await googlePayReaches3ds();
+    const requests = fetchMock().mock.calls.length;
+    const handler = primerHandler();
+    await primerOptionsFor(PaymentMethod.APPLE_PAY).onTokenizeSuccess(
+      { token: 't2' },
+      handler
+    );
+    expect(handler.handleFailure).toHaveBeenCalledTimes(1);
+    expect(fetchMock().mock.calls).toHaveLength(requests);
+    expect(isDisabled(PaymentMethod.APPLE_PAY)).toBe(true);
+    await group.destroy();
+  });
+
+  test('destroying the method that pays unlocks the others', async () => {
+    const { group, handles } = await googlePayReaches3ds();
+    await handles[WALLETS.indexOf(PaymentMethod.GOOGLE_PAY)].destroy?.();
+    expect(isDisabled(PaymentMethod.APPLE_PAY)).toBe(false);
+    expect(canStart(PaymentMethod.APPLE_PAY)).toBe(true);
+    await group.destroy();
+  });
+
+  test('a method destroyed while its payment is sent does not touch the lock of the next one', async () => {
+    const orderId = respondByEndpoint();
+    const { group, handles } = await mountGroup();
+    const googlePay = primerOptionsFor(PaymentMethod.GOOGLE_PAY);
+    let answer: (response: Response) => void = () => undefined;
+    fetchMock().mockImplementation(
+      () => new Promise<Response>(resolve => (answer = resolve))
+    );
+    const payment = googlePay.onTokenizeSuccess(
+      { token: 't' },
+      primerHandler()
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await handles[WALLETS.indexOf(PaymentMethod.GOOGLE_PAY)].destroy?.();
+
+    const threeDs = {
+      order_id: orderId,
+      checkout_status: 'pending',
+      action_required_token: '3ds-token',
+    };
+    answer(await json({ status: 'success', data: threeDs }));
+    await payment;
+    expect(canStart(PaymentMethod.APPLE_PAY)).toBe(true);
+
+    answerPayment(threeDs);
+    await primerOptionsFor(PaymentMethod.APPLE_PAY).onTokenizeSuccess(
+      { token: 't2' },
+      primerHandler()
+    );
+    answerPayment({ order_id: orderId, checkout_status: 'failed' });
+    await googlePay.onResumeSuccess({ resumeToken: 'r' }, primerHandler());
+    expect(canStart(PaymentMethod.PAYPAL)).toBe(false);
+    await group.destroy();
+  });
+
+  test('two groups on one page do not lock each other', async () => {
+    const { group } = await googlePayReaches3ds();
+    (PrimerWrapper as unknown as jest.Mock).mockClear();
+    respondByEndpoint();
+    const other = await mountGroup();
+    expect(isDisabled(PaymentMethod.APPLE_PAY)).toBe(false);
+    expect(canStart(PaymentMethod.APPLE_PAY)).toBe(true);
+    await Promise.all([group.destroy(), other.group.destroy()]);
+  });
+});

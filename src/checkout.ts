@@ -115,6 +115,8 @@ export interface CheckoutGroup {
   scheduleTaxRecalc(): void;
   flushTaxRecalc(): Promise<void>;
   release(checkout: CheckoutInstance): void;
+  isPaying(): boolean;
+  setPaying(checkout: CheckoutInstance, isPaying: boolean): void;
 }
 
 const PAYMENT_CALLBACK_EVENTS = {
@@ -183,7 +185,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
   private isApplePaySheetOpen = false;
+  private isPaymentRunning = false;
   private is3dsRunning = false;
+  private isLockedByGroup = false;
   private shouldApplySessionCardholderNameConfig: boolean;
   private cardSessionFieldConfig: CardSessionFieldConfig = {};
   private isTelemetryEnabled = false;
@@ -1152,14 +1156,42 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   private handleSubmit = (isSubmitting: boolean) => {
     this.onLoaderChangeWithRace(isSubmitting);
-    if (!this.is3dsRunning) {
+    // Primer ends the submit once the card is tokenized, while the payment itself is still running.
+    if (!this.isPaymentRunning) {
       this._setState(isSubmitting ? 'processing' : 'ready');
     }
   };
 
-  /** Keeps the checkout locked while Primer runs 3DS: no window may cover the form for the shopper to see. */
+  /** Billing cancels a payment in progress when another one starts, so only one may run at a time. */
+  private setPaymentRunning(isRunning: boolean) {
+    if (isRunning && this.isDestroyed) {
+      return;
+    }
+    if (this.isPaymentRunning !== isRunning) {
+      this.isPaymentRunning = isRunning;
+      this.group?.setPaying(this, isRunning);
+    }
+  }
+
+  private isPaymentRefused(): boolean {
+    return this.isPaymentRunning || !!this.group?.isPaying();
+  }
+
+  /** Blocks this method while another method of its group pays. */
+  setLockedByGroup(isLocked: boolean) {
+    this.isLockedByGroup = isLocked;
+    this.updateButtons();
+  }
+
+  private updateButtons() {
+    this.primerWrapper.disableButtons(
+      this.counter > 0 || this.isDisabledByHost || this.isLockedByGroup
+    );
+  }
+
+  /** Keeps the loader on while Primer runs 3DS, which it may do without a window that covers the form. */
   private start3ds() {
-    if (this.is3dsRunning) {
+    if (this.is3dsRunning || this.isDestroyed) {
       return;
     }
     this.is3dsRunning = true;
@@ -1179,6 +1211,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private abort3ds() {
     if (this.is3dsRunning) {
       this.release3ds();
+      this.setPaymentRunning(false);
       this._setState('ready');
     }
   }
@@ -1205,7 +1238,17 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       );
       return;
     }
+    if (this.isPaymentRefused()) {
+      const error = new CheckoutError(
+        'The previous payment is still processing. Please check back later.'
+      );
+      this.isApplePaySheetOpen = false;
+      this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
+      primerHandler.handleFailure(error.message);
+      return;
+    }
     try {
+      this.setPaymentRunning(true);
       this.onLoaderChangeWithRace(true);
       this._setState('processing');
       // Card charge must reflect the final entered address; wallets authorize their own amount, so
@@ -1244,6 +1287,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.isApplePaySheetOpen = false;
       this.onLoaderChangeWithRace(false);
       if (!this.is3dsRunning) {
+        this.setPaymentRunning(false);
         this._setState('ready');
       }
     }
@@ -1261,6 +1305,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       return;
     }
     try {
+      this.setPaymentRunning(true);
       this.onLoaderChangeWithRace(true);
       this.release3ds();
       this._setState('processing');
@@ -1279,6 +1324,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     } finally {
       this.isApplePaySheetOpen = false;
       this.emit(EVENTS.PURCHASE_COMPLETED);
+      this.setPaymentRunning(false);
       this.onLoaderChangeWithRace(false);
       this._setState('ready');
     }
@@ -1363,19 +1409,17 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       },
       onCheckoutFail: error => {
         this.isApplePaySheetOpen = false;
-        this.abort3ds();
         this.emit(EVENTS.PURCHASE_FAILURE, error);
       },
       onTokenizeError: error => {
         this.isApplePaySheetOpen = false;
-        this.abort3ds();
         this.emit(EVENTS.PURCHASE_FAILURE, error);
       },
       onTokenizeStart: () => {
         wasPaymentProcessedStarted = true;
       },
       onTokenizeShouldStart: data => {
-        if (this.is3dsRunning) {
+        if (this.isPaymentRefused()) {
           return false;
         }
         if (data.paymentMethodType === PaymentMethod.APPLE_PAY) {
@@ -1519,6 +1563,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     try {
       this.stopUnhandledTelemetry();
       this.release3ds();
+      this.setPaymentRunning(false);
       if (this.group) {
         this.group.release(this);
       } else {
@@ -1575,14 +1620,14 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   /** Blocks or unblocks every payment method, e.g. while the host moves the checkout to another price. */
   setDisabled(disabled: boolean): void {
     this.isDisabledByHost = disabled;
-    this.primerWrapper.disableButtons(disabled || this.counter > 0);
+    this.updateButtons();
   }
 
   /** The amount is fixed from the payment start until its outcome. */
   isPriceLocked(): boolean {
     return (
       this.state === 'processing' ||
-      this.is3dsRunning ||
+      this.isPaymentRunning ||
       this.isPaymentAttemptOpen
     );
   }
@@ -1721,7 +1766,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   }
   private onLoaderChangeWithRace = (state: boolean) => {
     const isLoading = !!(state ? ++this.counter : --this.counter);
-    this.primerWrapper.disableButtons(isLoading || this.isDisabledByHost);
+    this.updateButtons();
     this.emit(EVENTS.LOADER_CHANGE, isLoading);
   };
   showInitializingLoader() {

@@ -244,6 +244,60 @@ describe('loader during the 3DS step', () => {
     );
   });
 
+  test.each(['onTokenizeError', 'onCheckoutFail'])(
+    'stays on when another method reports %s while 3DS runs',
+    async callback => {
+      const payment = (current = await reach3ds());
+      payment.primerOptions[callback]({ code: 'TOKENIZATION_ERROR' });
+      expect(payment.failures).toHaveLength(1);
+      expect(payment.loader).not.toContain(false);
+      expect(payment.isFormDisabled()).toBe(true);
+      expect(payment.checkout.getStatus().state).toBe('action_required');
+    }
+  );
+
+  test('does not start for a checkout destroyed while create_payment runs', async () => {
+    const payment = await startCardPayment();
+    let answer: (response: Response) => void = () => undefined;
+    (global.fetch as jest.Mock).mockReturnValueOnce(
+      new Promise<Response>(resolve => (answer = resolve))
+    );
+    const run = payment.primerOptions.onTokenizeSuccess(
+      { token: 't' },
+      payment.handler
+    );
+    await payment.checkout.destroy();
+    const addListener = jest.spyOn(window, 'addEventListener');
+    answer(actionRequired());
+    await run;
+    expect(addListener).not.toHaveBeenCalledWith(
+      'unhandledrejection',
+      expect.anything()
+    );
+    addListener.mockRestore();
+  });
+
+  test('stays processing, with the price locked, while create_payment runs', async () => {
+    const payment = (current = await startCardPayment());
+    let answer: (response: Response) => void = () => undefined;
+    (global.fetch as jest.Mock).mockReturnValueOnce(
+      new Promise<Response>(resolve => (answer = resolve))
+    );
+    payment.onSubmit(true);
+    const run = payment.primerOptions.onTokenizeSuccess(
+      { token: 't' },
+      payment.handler
+    );
+    payment.onSubmit(false);
+    expect(payment.checkout.getStatus().state).toBe('processing');
+    await expect(payment.checkout.updatePrice('price-456')).rejects.toThrow(
+      'Cannot update price while payment is processing'
+    );
+    answer(respond({ order_id: 'order-123', checkout_status: 'failed' }));
+    await run;
+    expectReleased(payment);
+  });
+
   test('lets the shopper pay again after a closed 3DS window', async () => {
     const payment = (current = await reach3ds());
     payment.primerOptions.onResumeError({
