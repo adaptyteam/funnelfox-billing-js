@@ -21,6 +21,7 @@ type Hooks = {
   loading(active: boolean): void;
   invalid(name: keyof CardInputSelectors, error: string | null): void;
   pending(): void;
+  paused(): void;
   finish(result: 'cancelled' | 'failed' | 'succeeded'): void;
   ready(): void;
   unavailable(): void;
@@ -32,6 +33,7 @@ type Phase =
   | 'collecting'
   | 'hashing'
   | 'submitted'
+  | 'paused'
   | 'spent'
   | 'destroyed';
 const stopped = () => new Error('Card request no longer active');
@@ -49,6 +51,7 @@ export class Card {
   private ack?: (ok: boolean) => void;
   private payment?: Payment;
   private changedEmail?: string;
+  private reopening?: symbol;
 
   constructor(
     private client: APIClient,
@@ -108,8 +111,12 @@ export class Card {
       showStatusScreen: false,
       onStatus: event => {
         if (!generation.tx || generation.tx !== this.tx) return;
-        if (this.phase === 'submitted') void this.payment.check();
-        else if (this.phase === 'collecting' || this.phase === 'hashing') {
+        if (this.phase === 'submitted' || this.phase === 'paused') {
+          const closed =
+            event?.status === 'PENDING' && event.substatus === 'USER_CANCEL';
+          if (closed) this.pause();
+          else void this.payment.check();
+        } else if (this.phase === 'collecting' || this.phase === 'hashing') {
           const status =
             event?.status === 'INTERNAL_ERROR'
               ? event.message?.code
@@ -188,15 +195,50 @@ export class Card {
 
   setDisabled(value: boolean) {
     this.disabled = value;
-    this.inputs.button.disabled = value || this.phase !== 'ready';
-    this.inputs.cardholderName.disabled = this.inputs.button.disabled;
-    if (this.inputs.emailAddress)
-      this.inputs.emailAddress.disabled = this.inputs.button.disabled;
+    const editable = !value && this.phase === 'ready';
+    this.inputs.button.disabled =
+      value || (this.phase !== 'ready' && this.phase !== 'paused');
+    this.inputs.cardholderName.disabled = !editable;
+    if (this.inputs.emailAddress) this.inputs.emailAddress.disabled = !editable;
+  }
+
+  // Yuno cannot cancel a payment that waits for the bank, so the buyer can only return to it.
+  private pause() {
+    if (this.phase !== 'submitted') return;
+    this.phase = 'paused';
+    this.reopening = undefined;
+    this.slots.forEach(slot => slot.setAttribute('inert', ''));
+    this.setDisabled(this.disabled);
+    this.hooks.paused();
+    this.releaseLoader();
+    void this.payment.check();
+  }
+
+  private reopenChallenge() {
+    const tx = this.tx;
+    const reopening = Symbol('challenge');
+    this.reopening = reopening;
+    this.phase = 'submitted';
+    this.setDisabled(this.disabled);
+    this.loading = true;
+    this.hooks.loading(true);
+    if (this.tx !== tx) return;
+    void this.payment.resume();
+    void Promise.resolve()
+      .then(() => tx.continuePayment())
+      .catch(() => {
+        if (this.reopening === reopening) this.pause();
+      });
   }
 
   private press = (event: Event) => {
     event.preventDefault();
-    if (this.disabled || this.phase !== 'ready') return;
+    if (this.disabled) return;
+    if (this.phase === 'paused') {
+      this.reopenChallenge();
+      return;
+    }
+    if (this.phase !== 'ready') return;
     this.phase = 'starting';
     this.setDisabled(this.disabled);
     const tx = this.tx;
@@ -293,6 +335,7 @@ export class Card {
         this.phase = 'spent';
         this.ack?.(false);
         this.config = undefined;
+        this.setDisabled(this.disabled);
         this.hooks.finish(result);
         this.releaseLoader();
         void this.retire();
@@ -307,7 +350,10 @@ export class Card {
   }
 
   check() {
-    if (this.phase !== 'submitted' || !this.payment)
+    if (
+      (this.phase !== 'submitted' && this.phase !== 'paused') ||
+      !this.payment
+    )
       throw new Error('No payment is waiting for confirmation');
     return this.payment.check();
   }

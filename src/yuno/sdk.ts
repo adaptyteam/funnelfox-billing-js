@@ -4,7 +4,7 @@ import { loadScript } from '../utils/script-loader';
 import { withTimeout } from '../utils/helpers';
 import { opaque, type Pair } from './payment';
 
-const script = 'https://sdk-web.y.uno/v2.11.2/main.js';
+const script = 'https://sdk-web.y.uno/v2.13.0/main.js';
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 export type Descriptor = {
   public_key: string;
@@ -184,6 +184,7 @@ export type Transaction = {
   start(options: {
     paymentMethod: { type: 'CARD'; data: { card: { holderName: string } } };
   }): Promise<void>;
+  continuePayment(): Promise<void>;
   unmount(): Promise<void>;
 };
 type Client = {

@@ -1222,7 +1222,7 @@ test.each(['rejection', 'timeout', 'conflict', 'initialization'])(
     if (reason === 'conflict') {
       const existing = document.createElement('script');
       existing.type = 'application/x-test';
-      existing.src = script.replace('v2.11.2', 'v2.0.0');
+      existing.src = script.replace('v2.13.0', 'v2.0.0');
       document.head.append(existing);
     }
     const failure = shop.checkout().then(
