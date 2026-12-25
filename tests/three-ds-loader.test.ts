@@ -75,14 +75,16 @@ const actionRequired = (token = '3ds-token') =>
     action_required_token: token,
   });
 
-async function startCardPayment() {
+async function startCardPayment(
+  session = { order: 'order-123', token: 'test-token', user: 'user-1' }
+) {
   configure({ baseUrl: 'https://api.example.com', orgId: 'test-org' });
   (global.fetch as jest.Mock).mockResolvedValue(
-    respond({ client_token: 'test-token', order_id: 'order-123' })
+    respond({ client_token: session.token, order_id: session.order })
   );
   const checkout = await createCheckout({
     priceId: 'price-123',
-    customer: { externalId: 'user-1', email: 'test@example.com' },
+    customer: { externalId: session.user, email: 'test@example.com' },
     container: '#test-container',
   });
   const loader: boolean[] = [];
@@ -285,33 +287,92 @@ describe('loader during the 3DS step', () => {
 
   test('one page-wide 3DS rejection does not release another checkout', async () => {
     const a = await reach3ds();
-    const b = await startCardPayment();
-    (global.fetch as jest.Mock).mockResolvedValueOnce(
-      respond({
-        order_id: 'order-456',
-        checkout_status: 'pending',
-        action_required_token: 'other-token',
-      })
-    );
-    await b.primerOptions.onTokenizeSuccess({ token: 't' }, b.handler);
-    (global.fetch as jest.Mock).mockImplementation(
-      async (url: string, init?: RequestInit) => {
-        const body = String(init?.body ?? '');
-        if (String(url).includes('/order_status') && body.includes('order-456'))
-          return respond({ order_id: 'order-456', checkout_status: 'pending' });
-        return respond({ order_id: 'order-123', checkout_status: 'failed' });
-      }
-    );
-    rejectUnhandled(threeDsFailed());
-    await flush();
-    expect(a.failures).toHaveLength(1);
-    expect(a.isFormDisabled()).toBe(false);
-    expect(b.failures).toHaveLength(0);
-    expect(b.handler.handleFailure).not.toHaveBeenCalled();
-    expect(b.isFormDisabled()).toBe(true);
-    expect(b.checkout.getStatus().state).toBe('processing');
-    await a.checkout.destroy();
-    await b.checkout.destroy();
+    const b = await startCardPayment({
+      order: 'order-456',
+      token: 'other-session',
+      user: 'user-2',
+    });
+    try {
+      (global.fetch as jest.Mock).mockResolvedValueOnce(
+        respond({
+          order_id: 'order-456',
+          checkout_status: 'pending',
+          action_required_token: 'other-token',
+        })
+      );
+      await b.primerOptions.onTokenizeSuccess({ token: 't' }, b.handler);
+      (global.fetch as jest.Mock).mockImplementation(
+        async (url: string, init?: RequestInit) => {
+          const body = String(init?.body ?? '');
+          if (
+            String(url).includes('/order_status') &&
+            body.includes('order-456')
+          )
+            return respond({
+              order_id: 'order-456',
+              checkout_status: 'pending',
+            });
+          return respond({ order_id: 'order-123', checkout_status: 'failed' });
+        }
+      );
+      rejectUnhandled(threeDsFailed());
+      await flush();
+      expect(a.failures).toHaveLength(1);
+      expect(a.isFormDisabled()).toBe(false);
+      expect(b.failures).toHaveLength(0);
+      expect(b.handler.handleFailure).not.toHaveBeenCalled();
+      expect(b.isFormDisabled()).toBe(true);
+      expect(b.checkout.getStatus().state).toBe('processing');
+    } finally {
+      await a.checkout.destroy();
+      await b.checkout.destroy();
+    }
+  });
+
+  test('a separate checkout on the same order cannot pay while 3DS runs (funnel card + wallets)', async () => {
+    const card = await reach3ds();
+    // A funnel mounts wallets as another checkout (own group or bare initMethod)
+    // that shares the cached order and client session.
+    const wallet = await startCardPayment();
+    try {
+      expect(wallet.isFormDisabled()).toBe(true);
+      const calls = (global.fetch as jest.Mock).mock.calls.length;
+      expect(
+        wallet.primerOptions.onTokenizeShouldStart({
+          paymentMethodType: 'GOOGLE_PAY',
+        })
+      ).toBe(false);
+      await wallet.primerOptions.onTokenizeSuccess(
+        { token: 'gp' },
+        wallet.handler
+      );
+      expect(global.fetch).toHaveBeenCalledTimes(calls);
+      expect(wallet.handler.handleFailure).toHaveBeenCalled();
+      expect(card.isFormDisabled()).toBe(true);
+
+      (global.fetch as jest.Mock).mockResolvedValue(
+        respond({ order_id: 'order-123', checkout_status: 'failed' })
+      );
+      rejectUnhandled(threeDsFailed());
+      await flush();
+      expect(card.failures).toHaveLength(1);
+      expect(wallet.isFormDisabled()).toBe(false);
+    } finally {
+      await card.checkout.destroy();
+      await wallet.checkout.destroy();
+    }
+  });
+
+  test('destroying the paying checkout releases the page lock', async () => {
+    const card = await reach3ds();
+    const wallet = await startCardPayment();
+    try {
+      expect(wallet.isFormDisabled()).toBe(true);
+      await card.checkout.destroy();
+      expect(wallet.isFormDisabled()).toBe(false);
+    } finally {
+      await wallet.checkout.destroy();
+    }
   });
 
   test('a destroyed checkout drops its 3DS rejection listener', async () => {
@@ -413,6 +474,83 @@ describe('loader during the 3DS step', () => {
         await cleanup;
       }
     );
+
+    test('without an onPending handler the loader stays and Billing is checked quietly for 3 minutes', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      fetch.mockResolvedValue(status('processing'));
+      await p.primerOptions.onTokenizeSuccess({ token: 'pm' }, p.handler);
+      await jest.advanceTimersByTimeAsync(30000);
+      // The first 30 s are the usual 2-second checks; the loader stays on after them.
+      const afterFast = fetch.mock.calls.length;
+      expect(p.loader).not.toContain(false);
+      expect(p.isFormDisabled()).toBe(true);
+      await jest.advanceTimersByTimeAsync(60000);
+      expect(fetch.mock.calls.length - afterFast).toBe(6);
+      expect(p.loader).not.toContain(false);
+      // Billing settles during the quiet checks: success, no second payment.
+      fetch.mockResolvedValue(status('succeeded'));
+      await jest.advanceTimersByTimeAsync(10000);
+      expect(p.handler.handleSuccess).toHaveBeenCalledTimes(1);
+      expect(p.failures).toHaveLength(0);
+      expect(
+        fetch.mock.calls.filter(([url]) =>
+          String(url).includes('create_payment')
+        )
+      ).toHaveLength(1);
+    });
+
+    test('without an onPending handler the loader goes off after 3 minutes, locks kept', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      fetch.mockResolvedValue(status('processing'));
+      await p.primerOptions.onTokenizeSuccess({ token: 'pm' }, p.handler);
+      await jest.advanceTimersByTimeAsync(179000);
+      expect(p.loader).not.toContain(false);
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(p.loader.at(-1)).toBe(false);
+      expect(p.isFormDisabled()).toBe(true);
+      expect(p.failures).toHaveLength(0);
+      fetch.mockResolvedValueOnce(status('succeeded'));
+      await expect(p.checkout.checkOrderStatus()).resolves.toBe('succeeded');
+    });
+
+    test('a lost resume_payment answer is checked with Billing, not shown as a decline', async () => {
+      const p = (current = await reach3ds());
+      const fetch = global.fetch as jest.Mock;
+      fetch.mockImplementation(async (url: string) => {
+        if (String(url).includes('resume_payment'))
+          throw new TypeError('Failed to fetch');
+        return status('succeeded');
+      });
+      const resumeHandler = handler();
+      await p.primerOptions.onResumeSuccess?.(
+        { resumeToken: 'r' },
+        resumeHandler
+      );
+      await jest.advanceTimersByTimeAsync(0);
+      expect(p.failures).toHaveLength(0);
+      expect(resumeHandler.handleFailure).not.toHaveBeenCalled();
+      expect(resumeHandler.handleSuccess).toHaveBeenCalledTimes(1);
+      expect(
+        fetch.mock.calls.filter(([url]) =>
+          String(url).includes('resume_payment')
+        )
+      ).toHaveLength(1);
+    });
+
+    test('a definite resume_payment decline still fails right away', async () => {
+      const p = (current = await reach3ds());
+      (global.fetch as jest.Mock).mockResolvedValue(status('failed'));
+      const resumeHandler = handler();
+      await p.primerOptions.onResumeSuccess?.(
+        { resumeToken: 'r' },
+        resumeHandler
+      );
+      expect(p.failures).toHaveLength(1);
+      expect(resumeHandler.handleFailure).toHaveBeenCalledTimes(1);
+      expect(p.isFormDisabled()).toBe(false);
+    });
 
     test.each(['failed', 'cancelled', 'succeeded'])(
       'processing exhausts 15 reads; manual checks share a read and settle %s',

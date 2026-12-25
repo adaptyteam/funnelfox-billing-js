@@ -36,7 +36,22 @@ import {
   PENDING_ORDER_POLL_ATTEMPTS,
   PENDING_ORDER_POLL_INTERVAL_MS,
 } from './constants';
-import { CheckoutError, ConfigurationError } from './errors';
+import {
+  APIError,
+  CheckoutError,
+  ConfigurationError,
+  NetworkError,
+} from './errors';
+
+/** The request may have reached Billing: its answer is unknown, not a decline. */
+function isUnknownOutcome(error: unknown): boolean {
+  if (error instanceof NetworkError) return true;
+  if (error instanceof APIError) {
+    const status = error.statusCode;
+    return status == null || status >= 500 || status === 408;
+  }
+  return false;
+}
 import {
   type CheckoutConfigWithCallbacks,
   type PaymentPendingInfo,
@@ -134,6 +149,10 @@ type OrderSettlement = 'succeeded' | 'processing';
 type OrderOutcome = OrderSettlement | 'failed';
 const ACTION_WATCHDOG_MS = 30000;
 const RECOVERY_MS = 30000;
+// A host with no onPending handler gets no explanation for a locked form, so keep the
+// loader and check quietly for longer before giving up.
+const QUIET_RECOVERY_MS = 180000;
+const QUIET_POLL_INTERVAL_MS = 10000;
 const STATUS_READ_MS = 5000;
 
 // Redirect resumes can include a Primer paymentId. Use it only to reject a
@@ -166,6 +185,12 @@ type OrderSettlementHandlers = {
   finish: () => void;
   releaseLoader: () => void;
 };
+
+// Billing cancels the pending payment of an order when another payment starts on it, and a
+// funnel mounts card and wallets as separate checkouts (separate groups or bare initMethod)
+// that share the cached order and client session. Lock across the whole page, not per group.
+const pagePayers = new Map<string, CheckoutInstance>();
+const pageCheckouts = new Set<CheckoutInstance>();
 
 class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   id: string;
@@ -228,6 +253,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private canReportTokenizeFailure = true;
   private disposeMethod?: () => void;
   private isLockedByGroup = false;
+  private payerKeys: string[] = [];
   private shouldApplySessionCardholderNameConfig: boolean;
   private cardSessionFieldConfig: CardSessionFieldConfig = {};
   private isTelemetryEnabled = false;
@@ -250,6 +276,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     super();
     this.group = config.group;
     this.id = generateId('checkout_');
+    pageCheckouts.add(this);
     this.orgId = config.orgId;
     this.baseUrl = config.baseUrl;
     this.region = config.region;
@@ -631,7 +658,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
    */
   async checkOrderStatus(): Promise<OrderOutcome> {
     const op = this.operation;
-    if (op?.phase === 'pending') return this.readStatus(op, STATUS_READ_MS);
+    // Also while the SDK still checks on its own (a host with no onPending handler).
+    if (op?.phase === 'pending' || op?.phase === 'polling')
+      return this.readStatus(op, STATUS_READ_MS);
     const settlement = this.pendingSettlement;
     if (!this.isOrderPending || !settlement) {
       throw new CheckoutError('No payment is waiting for confirmation');
@@ -826,7 +855,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     inputName: 'emailAddress' | 'countryCode' | 'postalCode',
     value: string
   ) => {
-    if (this.isDestroyed || this.isPaymentRunning || this.isLockedByGroup)
+    if (
+      this.isDestroyed ||
+      this.isPaymentRunning ||
+      this.isLockedByGroup ||
+      this.isLockedByPage()
+    )
       return;
     if (inputName === 'emailAddress') {
       this.cardEmailAddress = value?.trim() || undefined;
@@ -1173,6 +1207,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         paymentMethodOrder,
       }
     );
+    // Rendered while another checkout pays this order: start disabled.
+    if (this.isLockedByPage()) this.updateButtons();
   }
 
   private handleMethodRender = (method: PaymentMethod) => {
@@ -1232,11 +1268,56 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.isPaymentRunning = isRunning;
       this.group?.setPaying(this, isRunning);
     }
+    if (isRunning) this.claimPage();
+    else this.releasePage();
+  }
+
+  private pageKeys(): string[] {
+    return [
+      this.orderId && `order:${this.orderId}`,
+      this.clientToken && `session:${this.clientToken}`,
+    ].filter((key): key is string => !!key);
+  }
+
+  /** Registers this payment's order and client session page-wide; call again when they change. */
+  private claimPage() {
+    let changed = false;
+    for (const key of this.pageKeys()) {
+      if (pagePayers.has(key)) continue;
+      pagePayers.set(key, this);
+      this.payerKeys.push(key);
+      changed = true;
+    }
+    if (changed) CheckoutInstance.refreshPage();
+  }
+
+  private releasePage() {
+    if (!this.payerKeys.length) return;
+    for (const key of this.payerKeys) {
+      if (pagePayers.get(key) === this) pagePayers.delete(key);
+    }
+    this.payerKeys = [];
+    CheckoutInstance.refreshPage();
+  }
+
+  private static refreshPage() {
+    pageCheckouts.forEach(checkout => checkout.updateButtons());
+  }
+
+  /** Another checkout on the page pays the same order or client session. */
+  private isLockedByPage(): boolean {
+    return this.pageKeys().some(key => {
+      const payer = pagePayers.get(key);
+      return !!payer && payer !== this;
+    });
   }
 
   private isPaymentRefused(): boolean {
     return (
-      this.isDestroyed || this.isPaymentRunning || !!this.group?.isPaying()
+      this.isDestroyed ||
+      this.isPaymentRunning ||
+      !!this.group?.isPaying() ||
+      this.isLockedByPage()
     );
   }
 
@@ -1253,7 +1334,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.counter > 0 ||
           this.isDisabledByHost ||
           this.isLockedByGroup ||
-          this.isPaymentRunning
+          this.isPaymentRunning ||
+          this.isLockedByPage()
       );
     } catch (error) {
       // A broken payment button must not interrupt group lock propagation.
@@ -1388,7 +1470,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private recover(op: LegacyOperation) {
     if (this.operation !== op) return;
     op.phase = 'polling';
-    const deadline = Date.now() + RECOVERY_MS;
+    const started = Date.now();
+    const deadline = started + RECOVERY_MS;
     this._setState('processing');
     const pending = () => {
       if (this.operation !== op) return;
@@ -1398,14 +1481,39 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       op.notified = true;
       this.emit(EVENTS.PURCHASE_PENDING, { orderId: op.orderId });
     };
+    // Without a pending handler the host would show a locked form with no loader and no
+    // reason; keep the loader and keep asking Billing, less often, before giving up.
+    const quiet = (quietDeadline: number) => {
+      const step = async () => {
+        if (this.operation !== op) return;
+        const budget = quietDeadline - Date.now();
+        if (budget <= 0) return pending();
+        await this.readStatus(op, Math.min(STATUS_READ_MS, budget));
+        if (this.operation !== op) return;
+        const left = quietDeadline - Date.now();
+        if (left <= 0) return pending();
+        op.timer = setTimeout(
+          () => void step(),
+          Math.min(left, QUIET_POLL_INTERVAL_MS)
+        );
+      };
+      op.timer = setTimeout(() => void step(), QUIET_POLL_INTERVAL_MS);
+    };
+    const exhausted = () => {
+      if (this.operation !== op) return;
+      if (!op.notified && !this.listenerCount(EVENTS.PURCHASE_PENDING)) {
+        return quiet(started + QUIET_RECOVERY_MS);
+      }
+      pending();
+    };
     const poll = async (remaining: number) => {
       if (this.operation !== op) return;
       const budget = deadline - Date.now();
-      if (budget <= 0) return pending();
+      if (budget <= 0) return exhausted();
       await this.readStatus(op, Math.min(STATUS_READ_MS, budget));
       if (this.operation !== op) return;
       const left = deadline - Date.now();
-      if (remaining === 1 || left <= 0) return pending();
+      if (remaining === 1 || left <= 0) return exhausted();
       op.timer = setTimeout(
         () => void poll(remaining - 1),
         Math.min(left, ORDER_STATUS_POLL_INTERVAL_MS)
@@ -1533,11 +1641,22 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.setPaymentLoading(true);
       this._setState('processing');
       if (this.operation !== op) return;
-      const resumeResponse = await this.apiClient.resumePayment({
-        signal: this.lifetime.signal,
-        orderId: op.orderId,
-        resumeToken,
-      });
+      let resumeResponse: CreatePaymentResponse;
+      try {
+        resumeResponse = await this.apiClient.resumePayment({
+          signal: this.lifetime.signal,
+          orderId: op.orderId,
+          resumeToken,
+        });
+      } catch (error: unknown) {
+        // The payment exists in Primer once 3DS is resumed: a lost answer is
+        // settled by Billing's order status, never shown as a decline.
+        if (isUnknownOutcome(error)) {
+          if (this.operation === op) this.recover(op);
+          return;
+        }
+        throw error;
+      }
       this.acceptPayment(op, resumeResponse);
     } catch (error: unknown) {
       this.finishLegacy(op, 'failed', error);
@@ -1554,6 +1673,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (result.orderId) {
       this.orderId = op.orderId = result.orderId;
     }
+    if (result.type === 'action_required')
+      this.clientToken = result.clientToken;
+    // A retry may answer with a new order or session: lock those page-wide too.
+    if (this.isPaymentRunning) this.claimPage();
 
     switch (result.type) {
       case 'success':
@@ -1787,6 +1910,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   async destroy() {
     if (this.isDestroyed) return;
     this.isDestroyed = true;
+    pageCheckouts.delete(this);
     const op = this.operation;
     this.operation = undefined;
     const legacy = !(this.primerWrapper instanceof PrimerCheckoutWrapper);
@@ -2119,6 +2243,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (legacy && this.group?.isPaying() && !this.isPaymentRunning) {
       this.setLockedByGroup(true);
     }
+    // A method mounted while another checkout pays this order starts disabled.
+    if (legacy && this.isLockedByPage()) this.updateButtons();
     this._ensureNotDestroyed();
     this.startUnhandledTelemetry(method);
     if (this.isTaxEnabled() && !this.lastTaxInfo) {
