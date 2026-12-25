@@ -188,11 +188,30 @@ When using the default skin, the container element must have the following CSS p
 - `options.onPaymentStarted`, `options.onPaymentFail`, `options.onPaymentCancel`, `options.onLoaderChange`, `options.onMethodsAvailable`, `options.onRenderError` (functions, optional) - Same as in `initMethod`; also available as the events below
 - `options.onInitialized` (function, optional) - Initialized callback
 - `options.onSuccess` (function, optional) - Success callback
-- `options.onPending` (function, optional) - Called with `{ orderId }` when the payment went through on Primer Checkout but Billing has not confirmed the order yet; `onSuccess` or a failure follows once it settles. If it is still not settled after 15 minutes it stays pending: `checkout.checkOrderStatus()` (also on the object `initMethod` returns) asks Billing again and resolves to `'succeeded'`, `'failed'` or `'processing'`
+- `options.onPending` (function, optional) - Called with `{ orderId }` when Billing has not confirmed the outcome. For `initMethod`, use `onPaymentPending`.
 - `options.onError` (function, optional) - Error callback
 - `options.onStatusChange` (function, optional) - State change callback
 
 **Returns:** `Promise<CheckoutInstance>`
+
+#### Checking a pending payment
+
+**Do not ask the shopper to pay again.** The original order can still succeed. Keep its ID and offer a status check, not another submission. Destroying the checkout stops observation, not the charge.
+
+- **Legacy checkout-web v2:** Billing `processing` starts status checks immediately. A silent 3DS challenge starts them after 30 seconds. The SDK makes up to 15 reads, 2 seconds apart, with a 5-second limit per read and 30 seconds overall. If unresolved, the loader stops and the pending callback fires once. Payment methods in the same group and price changes stay locked. Automatic checks stop; a late callback can still resume the outstanding challenge, including on retries. A recognized close allows retry without an error. Primer v2 normally returns one result per challenge and does not always include a payment ID.
+- **Primer Checkout:** when Primer reports success before Billing confirms it, the loader stays on and automatic monitoring continues for 15 minutes after the pending notification.
+
+```javascript
+// In the pending UI, use the checkout or the paying initMethod handle.
+async function checkAgain(checkout) {
+  const status = await checkout.checkOrderStatus();
+  if (status === 'processing') return 'Still awaiting confirmation';
+  // The normal success or failure callback also receives the outcome.
+  return status; // 'succeeded' or 'failed' (including Billing cancellation)
+}
+```
+
+The call rejects outside pending. On v2, concurrent checks share one status-only request. An unavailable or inconclusive answer returns `processing`.
 
 ---
 

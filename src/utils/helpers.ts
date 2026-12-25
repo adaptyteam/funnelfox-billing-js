@@ -258,17 +258,29 @@ export async function retry<T>(
   fn: () => Promise<T>,
   maxAttempts: number = 3,
   baseDelay: number = 1000,
-  delayFor?: (error: unknown) => number | null
+  delayFor?: (error: unknown) => number | null,
+  signal?: AbortSignal
 ): Promise<T> {
   let lastError: any;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (signal?.aborted) throw new Error('Request cancelled');
     try {
       return await fn();
     } catch (error) {
       lastError = error;
-      if (attempt === maxAttempts) throw lastError;
+      if (attempt === maxAttempts || signal?.aborted) throw lastError;
       const delay = delayFor?.(error) ?? baseDelay * Math.pow(2, attempt - 1);
-      await sleep(delay);
+      if (!signal) await sleep(delay);
+      else
+        await new Promise<void>(resolve => {
+          const done = () => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', done);
+            resolve();
+          };
+          const timer = setTimeout(done, delay);
+          signal.addEventListener('abort', done);
+        });
     }
   }
   throw lastError;
@@ -277,10 +289,21 @@ export async function retry<T>(
 export function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
-  message: string = 'Operation timed out'
+  message: string = 'Operation timed out',
+  signal?: AbortSignal
 ): Promise<T> {
-  const timeoutPromise = new Promise<T>((_, reject) => {
-    setTimeout(() => reject(new Error(message)), timeoutMs);
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+    };
+    const cancel = () => {
+      cleanup();
+      reject(new Error(message));
+    };
+    const timer = setTimeout(cancel, timeoutMs);
+    signal?.addEventListener('abort', cancel);
+    if (signal?.aborted) cancel();
+    promise.then(resolve, reject).then(cleanup);
   });
-  return Promise.race([promise, timeoutPromise]) as Promise<T>;
 }
