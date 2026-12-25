@@ -1693,6 +1693,7 @@ describe('isolation', () => {
         'getAvailablePaymentMethods',
         'renderCheckoutTemplatePreview',
         'stripe',
+        'supportsCheckoutGrant',
       ].sort()
     );
     expect(Object.keys(Billing.stripe).sort()).toEqual(

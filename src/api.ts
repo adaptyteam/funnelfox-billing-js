@@ -1,3 +1,5 @@
+import { InvalidGrant, InvalidOrigin } from './yuno/sdk';
+import { Mount } from './mount';
 /**
  * @fileoverview Public API with configuration and orchestration logic
  */
@@ -95,20 +97,20 @@ export async function createCheckout(
   };
   let checkout: CheckoutInstance | undefined;
   try {
-    const { ...checkoutConfig } = options;
+    const { checkoutGrant, ...checkoutConfig } = options;
     // Which Primer SDK to load is known only from the session; each wrapper loads its own when it starts.
     const config = resolveConfig(options, 'createCheckout');
 
     checkout = new CheckoutInstance({
       ...config,
-      checkoutConfig: {
-        ...checkoutConfig,
-      },
+      checkoutConfig,
       loadReport,
     });
-    await checkout.initialize();
+    await checkout.initialize(checkoutGrant);
     return checkout;
   } catch (error) {
+    if (error instanceof InvalidOrigin || error instanceof InvalidGrant)
+      throw error;
     if (checkout) {
       checkout.reportLoadFailure(error);
     } else {
@@ -895,22 +897,32 @@ export async function createStripeCardForm(
     integration: 'stripe' as const,
   };
 
-  const [session, { mountStripeCardForm }] = await Promise.all([
-    sessionService.createSession(sessionParams),
-    import('./stripe/stripe-card-form'),
-  ]);
+  const mount = new Mount([element], sessionParams);
+  try {
+    const [session, { mountStripeCardForm }] = await Promise.all([
+      sessionService.createSession(sessionParams),
+      import('./stripe/stripe-card-form'),
+    ]);
 
-  const apiClient = new APIClient({
-    orgId: config.orgId,
-    baseUrl: config.baseUrl || DEFAULTS.BASE_URL,
-  });
-  apiClient.processSessionResponse(session);
+    const apiClient = new APIClient({
+      orgId: config.orgId,
+      baseUrl: config.baseUrl || DEFAULTS.BASE_URL,
+    });
+    apiClient.processSessionResponse(session);
 
-  return mountStripeCardForm(element, session, {
-    ...params,
-    apiClient,
-    invalidateSession: () => sessionService.invalidate(sessionParams),
-  });
+    mount.check();
+    const form = await mountStripeCardForm(element, session, {
+      ...params,
+      apiClient,
+      mount,
+      invalidateSession: () => sessionService.invalidate(sessionParams),
+    });
+    mount.mounted('stripe');
+    return form;
+  } catch (error) {
+    mount.release();
+    throw error;
+  }
 }
 
 export async function purchaseStripeWallet(

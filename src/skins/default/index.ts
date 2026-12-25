@@ -130,7 +130,7 @@ class DefaultSkin implements Skin {
       );
     });
     this.cardInstance = new CardSkin(
-      document.querySelector('#cardForm'),
+      this.containerEl.querySelector('#cardForm'),
       this.checkoutConfig,
       this.cardSessionFieldConfig
     );
@@ -184,10 +184,8 @@ class DefaultSkin implements Skin {
   }
 
   onLoaderChange = (isLoading: boolean) => {
-    document
-      .querySelectorAll<HTMLDivElement>(
-        `${this.containerSelector} .loader-container`
-      )
+    this.containerEl
+      .querySelectorAll<HTMLDivElement>('.loader-container')
       ?.forEach(loaderEl => {
         loaderEl.style.display = isLoading ? 'flex' : 'none';
       });
@@ -225,9 +223,12 @@ class DefaultSkin implements Skin {
     }
   };
   onSuccess = () => {
-    const successScreenString =
-      document.querySelector('#success-screen')?.innerHTML;
-    const containers = document.querySelectorAll('.ff-payment-container');
+    const successScreenString = this.containerEl.querySelector(
+      '#success-screen, [data-ff-id="success-screen"]'
+    )?.innerHTML;
+    const containers = this.containerEl.querySelectorAll(
+      '.ff-payment-container'
+    );
     containers.forEach(container => {
       container.innerHTML = successScreenString;
     });

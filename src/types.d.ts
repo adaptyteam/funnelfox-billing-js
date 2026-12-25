@@ -317,6 +317,7 @@ export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
 export interface CreateCheckoutOptions extends CheckoutConfigWithCallbacks {
   orgId: string;
   apiConfig?: APIConfig;
+  checkoutGrant?: string;
 }
 
 export type OrderCheckResult = 'succeeded' | 'failed' | 'processing';
@@ -939,6 +940,7 @@ export declare function getAvailableStripePaymentMethods(
 
 // Billing namespace
 export declare const Billing: {
+  readonly supportsCheckoutGrant: boolean;
   configure: typeof configure;
   createCheckout: typeof createCheckout;
   createClientSession: typeof createClientSession;

@@ -51,7 +51,7 @@ export interface Skin {
 
   onLoaderChange?(isLoading: boolean): void;
 
-  onError?(error: Error, paymentMethod?: PaymentMethod): void;
+  onError?(error?: Error, paymentMethod?: PaymentMethod): void;
 
   onMethodRender?(paymentMethod: PaymentMethod): void;
 
