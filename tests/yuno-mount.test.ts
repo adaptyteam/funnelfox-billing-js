@@ -179,7 +179,10 @@ test.each(['session', 'loader'])(
       stripeParams('A')
     );
     await tick();
-    const legacy = await shop.checkout({ priceId: 'new' });
+    const legacy = await shop.checkout({
+      priceId: 'new',
+      checkoutGrant: undefined,
+    });
     expect(shop.calls[1].body).not.toHaveProperty('yuno_card_v2');
     expect(shop.render).toHaveBeenCalledTimes(1);
     session.resolve(reply(stripeSession('A')));
@@ -309,7 +312,10 @@ test('Stripe remounts retire only removed idle forms and keep containment work b
   expect(costs[23]).toBeLessThanOrEqual(costs[2]);
   await expect(forms[0].submit()).rejects.toThrow('Checkout no longer active');
   root().replaceChildren();
-  const blocked = await shop.checkout({ priceId: 'blocked' });
+  const blocked = await shop.checkout({
+    priceId: 'blocked',
+    checkoutGrant: undefined,
+  });
   expect(shop.transactions).toHaveLength(0);
   await blocked.destroy();
   pending.resolve(reply({ order_id: 'first', checkout_status: 'succeeded' }));
@@ -333,7 +339,8 @@ test('preserves a dispatched Stripe charge and its challenge after DOM removal',
   await tick();
   expect(shop.matching('create_payment')).toHaveLength(1);
   root().replaceChildren();
-  const b = await shop.checkout();
+  await expect(shop.checkout()).rejects.toThrow();
+  const b = await shop.checkout({ checkoutGrant: undefined });
   expect(shop.calls[2].body).not.toHaveProperty('yuno_card_v2');
   payment.resolve(
     reply({ order_id: 'A', action_required_token: 'mock-action' })
@@ -629,7 +636,12 @@ describe.each(['stripe', 'tokenize', 'resume', 'approve'])(
         }
         expect(shop.matching(endpoint).length).toBeGreaterThan(0);
         root().replaceChildren();
-        const next = await shop.checkout({ priceId: 'next' });
+        if (!terminal)
+          await expect(shop.checkout({ priceId: 'next' })).rejects.toThrow();
+        const next = await shop.checkout({
+          priceId: 'next',
+          ...(terminal ? {} : { checkoutGrant: undefined }),
+        });
         expect(shop.transactions).toHaveLength(terminal ? 1 : 0);
         await next.destroy();
       }
@@ -682,9 +694,15 @@ describe('host lifetime', () => {
         expect(await outstanding).toBe(true);
       }
       root().replaceChildren();
-      const contender = await shop.checkout({ priceId: 'new' });
+      const settled = state === 'both settled';
+      if (!settled)
+        await expect(shop.checkout({ priceId: 'new' })).rejects.toThrow();
+      const contender = await shop.checkout({
+        priceId: 'new',
+        ...(settled ? {} : { checkoutGrant: undefined }),
+      });
       const request = shop.matching('create_client_session')[1];
-      if (state === 'both settled') {
+      if (settled) {
         expect(request.body.yuno_card_v2).toBe(true);
         expect(shop.transactions).toHaveLength(1);
       } else {
@@ -748,10 +766,16 @@ describe('host lifetime', () => {
       }
     }
     root().replaceChildren();
-    const next = await shop.checkout({ priceId: 'new' });
+    const released = phase === 'cancel before approval';
+    if (!released)
+      await expect(shop.checkout({ priceId: 'new' })).rejects.toThrow();
+    const next = await shop.checkout({
+      priceId: 'new',
+      ...(released ? {} : { checkoutGrant: undefined }),
+    });
     const requests = shop.matching('create_client_session');
     expect(requests).toHaveLength(2);
-    if (phase === 'cancel before approval') {
+    if (released) {
       expect(requests[1].body.yuno_card_v2).toBe(true);
       expect(shop.transactions).toHaveLength(1);
       expect(shop.matching('approve_payment')).toHaveLength(0);

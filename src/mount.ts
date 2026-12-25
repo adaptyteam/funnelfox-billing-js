@@ -70,12 +70,26 @@ export class Mount {
     }
     this.ref = new Weak(this);
     mounts.add(this.ref);
-    for (const root of this.roots) {
-      if (!attached.has(root)) attached.set(root, new Set());
-      attached.get(root).add(this);
-      for (let node = root.parentElement; node; node = node.parentElement)
-        this.previous.add(node);
-    }
+    for (const root of this.roots) this.attach(root);
+  }
+
+  private attach(root: Element) {
+    if (!attached.has(root)) attached.set(root, new Set());
+    attached.get(root).add(this);
+    for (let node = root.parentElement; node; node = node.parentElement)
+      this.previous.add(node);
+  }
+
+  move(from: Element | null, to: Element) {
+    attached.get(from)?.delete(this);
+    this.roots = [
+      ...new Set([to, ...this.roots.filter(root => root !== from)]),
+    ];
+    this.initiallyConnected = [
+      ...this.initiallyConnected.filter(root => root !== from),
+      to,
+    ];
+    this.attach(to);
   }
 
   private overlaps() {

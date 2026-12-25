@@ -95,7 +95,7 @@ test.each<[string, Partial<CreateCheckoutOptions>]>([
 ])('no Yuno selection for %s', async (name, extra) => {
   if (name === 'missing digest') Reflect.deleteProperty(crypto, 'subtle');
   shop.routes[session] = () => reply(primer);
-  const checkout = await shop.checkout(extra);
+  const checkout = await shop.checkout({ checkoutGrant: undefined, ...extra });
   expect(shop.calls).toHaveLength(1);
   expect(shop.calls[0].body).not.toHaveProperty('yuno_card_v2');
   expect(shop.render).toHaveBeenCalledTimes(1);
@@ -356,7 +356,10 @@ test.each([
 test('an ordinary checkout keeps its HTTPS API prefix outside card negotiation', async () => {
   shop.routes[session] = () => reply(primer);
   const baseUrl = 'https://shop.test/billing';
-  const checkout = await shop.checkout({ apiConfig: { baseUrl } });
+  const checkout = await shop.checkout({
+    apiConfig: { baseUrl },
+    checkoutGrant: undefined,
+  });
   expect(checkout.isReady()).toBe(true);
   expect(shop.calls[0].url).toBe(baseUrl + '/fixture/v1/checkout/' + session);
   expect(shop.calls[0].body).not.toHaveProperty('yuno_card_v2');
@@ -390,14 +393,19 @@ test.each(['container', 'control'])(
             },
           };
     const failure = await rejected(
-      shop.checkout({ ...selectors, onError, onStatusChange })
+      shop.checkout({
+        ...selectors,
+        checkoutGrant: undefined,
+        onError,
+        onStatusChange,
+      })
     );
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(failure);
     expect(onStatusChange.mock.calls.map(([state]) => state)).toEqual([
       'error',
     ]);
-    expect(shop.calls).toHaveLength(0);
+    expect(shop.calls).toHaveLength(kind === 'container' ? 1 : 0);
   }
 );
 
@@ -417,6 +425,7 @@ test('custom selectors keep the original provider and controls', async () => {
     '<div id="number"></div><div id="expiry"></div><div id="code"></div><button id="submit"></button><div id="paypal"></div><div id="google"></div><div id="apple"></div>';
   const button = target.querySelector('#submit');
   const checkout = await shop.checkout({
+    checkoutGrant: undefined,
     cardSelectors: {
       cardNumber: '#number',
       expiryDate: '#expiry',
@@ -469,7 +478,7 @@ describe('host lifetime', () => {
             jest.requireActual<typeof import('../src')>('../src').Billing;
         });
         const checkout = await shop.checkout(
-          absent === 'flatMap' ? legacy : {},
+          absent === 'flatMap' ? legacy : { checkoutGrant: undefined },
           client
         );
         ready = checkout.isReady();

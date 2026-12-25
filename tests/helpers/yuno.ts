@@ -12,6 +12,10 @@ export const proof = createHash('sha256')
   .update('synthetic-checkout')
   .digest()
   .toString('base64url');
+export const defaultGrant = createHash('sha256')
+  .update('synthetic-grant')
+  .digest()
+  .toString('base64url');
 export const token = {
   token: 'Q9mTvF-card-W7kP4h',
   checkout_session: 'R8xKdN-rotated-E5dQ8g',
@@ -482,6 +486,9 @@ export function setup({ primerWrappers = false } = {}) {
       onError: log('error'),
       onLoaderChange: log('loader'),
       onStatusChange: log('state'),
+      ...('paymentMethodOrder' in overrides
+        ? {}
+        : { checkoutGrant: defaultGrant }),
       ...overrides,
     });
   const current = () => {

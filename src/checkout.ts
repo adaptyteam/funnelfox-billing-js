@@ -315,19 +315,26 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private reserveMount(requireProtection: boolean) {
     try {
       const capable =
+        requireProtection &&
         !this.group &&
         eligible(this.checkoutConfig, this.region) &&
         supportsNegotiation(this.apiClient.baseUrl, this.orgId);
       if (requireProtection && !capable) throw new InvalidGrant();
       const customElements = this.resolveCustomSelectorElements();
-      const root = this.getContainerElement();
+      const root = requireProtection
+        ? this.getContainerElement()
+        : (this.getContainer() as HTMLElement | null);
       const extras = customElements
         ? [
             ...Object.values(customElements.cardElements),
             ...Object.values(customElements.paymentButtonElements),
           ].filter(Boolean)
         : [];
-      const mount = new Mount([root, ...extras], this.sessionParams(), capable);
+      const mount = new Mount(
+        [root, ...extras].filter(Boolean),
+        this.sessionParams(),
+        capable
+      );
       if (requireProtection && !mount.protectedRoot) {
         mount.release();
         throw new InvalidGrant();
@@ -403,6 +410,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           this.acceptPrimerSession(session);
         }
       } else await this.createSession();
+      this.followContainer();
       this.checkRoot();
       if (!this.#card) {
         mount.watch(this.retireLegacy);
@@ -426,9 +434,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       if (!mount.protectedRoot) await this.primerWrapper.destroy();
       const safe = !this.#card || (await this.#card.destroy());
       if (safe) {
+        this.followContainer();
         if (
-          root === this.getContainer() &&
-          root.isConnected &&
+          (!mount.protectedRoot ||
+            (root === this.getContainer() && root.isConnected)) &&
           mount.active &&
           !this.#negotiation?.signal.aborted
         )
@@ -452,6 +461,15 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.primary?.checkAttachment();
     if (this.root && this.root !== this.getContainer())
       throw new CheckoutError('Checkout container replaced');
+  }
+
+  /** Until the form is rendered, the page may still add its container or replace it with a new one. */
+  private followContainer() {
+    if (!this.primary || this.primary.protectedRoot) return;
+    const container = this.getContainer() as HTMLElement | null;
+    if (!container || container === this.root) return;
+    this.primary.move(this.root, container);
+    this.root = container;
   }
 
   private async initializeCard(
@@ -598,7 +616,6 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       ? await this.group.session(this.sessionParams())
       : await sessionService.createSession(this.sessionParams());
 
-    this.checkRoot();
     this.acceptPrimerSession(response);
   }
 
@@ -1334,7 +1351,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   async _initializePrimerCheckout(
     customElements = this.resolveCustomSelectorElements()
   ) {
-    const containerElement = this.getContainerElement();
+    let containerElement = this.getContainerElement();
 
     // Get selectors (either from config or default skin)
     let cardElements: CardInputElementsWithButton;
@@ -1350,6 +1367,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       paymentMethodOrder = this.checkoutConfig.paymentMethodOrder;
       const defaultSkinCheckoutOptions =
         await this.getDefaultSkinCheckoutOptions();
+      containerElement = this.getContainerElement();
       if (
         !defaultSkinCheckoutOptions.cardElements ||
         !defaultSkinCheckoutOptions.paymentButtonElements
@@ -1958,6 +1976,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         ? (await import('./skins/templates')).default
         : (await import('./skins/default')).default
     ) as SkinFactory;
+    this.followContainer();
     this.checkRoot();
     const skin: Skin = await skinFactory(
       this.checkoutConfig,
