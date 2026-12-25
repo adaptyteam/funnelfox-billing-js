@@ -183,6 +183,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
   private isApplePaySheetOpen = false;
+  private is3dsRunning = false;
   private shouldApplySessionCardholderNameConfig: boolean;
   private cardSessionFieldConfig: CardSessionFieldConfig = {};
   private isTelemetryEnabled = false;
@@ -1151,7 +1152,47 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   private handleSubmit = (isSubmitting: boolean) => {
     this.onLoaderChangeWithRace(isSubmitting);
-    this._setState(isSubmitting ? 'processing' : 'ready');
+    if (!this.is3dsRunning) {
+      this._setState(isSubmitting ? 'processing' : 'ready');
+    }
+  };
+
+  /** Keeps the checkout locked while Primer runs 3DS: no window may cover the form for the shopper to see. */
+  private start3ds() {
+    if (this.is3dsRunning) {
+      return;
+    }
+    this.is3dsRunning = true;
+    window.addEventListener('unhandledrejection', this.handle3dsRejection);
+    this.onLoaderChangeWithRace(true);
+  }
+
+  private release3ds() {
+    if (!this.is3dsRunning) {
+      return;
+    }
+    this.is3dsRunning = false;
+    window.removeEventListener('unhandledrejection', this.handle3dsRejection);
+    this.onLoaderChangeWithRace(false);
+  }
+
+  private abort3ds() {
+    if (this.is3dsRunning) {
+      this.release3ds();
+      this._setState('ready');
+    }
+  }
+
+  // Primer calls none of its callbacks when the 3DS it runs itself throws: the error is only an unhandled rejection.
+  private handle3dsRejection = (event: PromiseRejectionEvent) => {
+    if (event.reason?.code !== 'THREE_DS_AUTH_FAILED') {
+      return;
+    }
+    this.abort3ds();
+    this.emit(
+      EVENTS.PURCHASE_FAILURE,
+      toPaymentFailure(event.reason, this.orderId)
+    );
   };
 
   private handleTokenizeSuccess: OnTokenizeSuccess = async (
@@ -1188,8 +1229,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         },
       });
       const result = this.apiClient.processPaymentResponse(paymentResponse);
+      if (result.type === 'action_required') {
+        this.start3ds();
+      }
       await this._processPaymentResult(result, primerHandler);
     } catch (error: unknown) {
+      this.release3ds();
       this._setState('error');
       this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
       primerHandler.handleFailure(
@@ -1198,7 +1243,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     } finally {
       this.isApplePaySheetOpen = false;
       this.onLoaderChangeWithRace(false);
-      this._setState('ready');
+      if (!this.is3dsRunning) {
+        this._setState('ready');
+      }
     }
   };
 
@@ -1207,6 +1254,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     primerHandler
   ) => {
     if (!this.orderId) {
+      this.abort3ds();
       primerHandler.handleFailure(
         'Order ID not found or checkout has been destroyed'
       );
@@ -1214,6 +1262,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     }
     try {
       this.onLoaderChangeWithRace(true);
+      this.release3ds();
       this._setState('processing');
       const resumeResponse = await this.apiClient.resumePayment({
         orderId: this.orderId as string,
@@ -1301,6 +1350,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       onResumeSuccess: this.handleResumeSuccess,
       onResumeError: error => {
         this.isApplePaySheetOpen = false;
+        this.abort3ds();
         if (
           error.stack?.includes('PROCESSOR_3DS') &&
           error.code === 'RESUME_ERROR' &&
@@ -1313,16 +1363,21 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       },
       onCheckoutFail: error => {
         this.isApplePaySheetOpen = false;
+        this.abort3ds();
         this.emit(EVENTS.PURCHASE_FAILURE, error);
       },
       onTokenizeError: error => {
         this.isApplePaySheetOpen = false;
+        this.abort3ds();
         this.emit(EVENTS.PURCHASE_FAILURE, error);
       },
       onTokenizeStart: () => {
         wasPaymentProcessedStarted = true;
       },
       onTokenizeShouldStart: data => {
+        if (this.is3dsRunning) {
+          return false;
+        }
         if (data.paymentMethodType === PaymentMethod.APPLE_PAY) {
           if (this.isApplePaySheetOpen) {
             return false;
@@ -1463,6 +1518,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (this.isDestroyed) return;
     try {
       this.stopUnhandledTelemetry();
+      this.release3ds();
       if (this.group) {
         this.group.release(this);
       } else {
@@ -1524,7 +1580,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   /** The amount is fixed from the payment start until its outcome. */
   isPriceLocked(): boolean {
-    return this.state === 'processing' || this.isPaymentAttemptOpen;
+    return (
+      this.state === 'processing' ||
+      this.is3dsRunning ||
+      this.isPaymentAttemptOpen
+    );
   }
 
   isProcessing(): boolean {

@@ -350,3 +350,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.19.3] - 2026-12-18
 
 - Checkout template preview (`renderCheckoutTemplatePreview`): the Apple Pay, Google Pay and PayPal stand-ins show the wallet wordmark after the words of the button type, like the real buttons, instead of plain text. The live checkout is unchanged. (FFB-1299)
+
+## [Unreleased]
+
+- Card payments on checkout-web v2 keep the loader on and the form disabled while 3DS runs, until the payment result or until the shopper closes the 3DS window. Before, the loader went off as soon as Billing asked for 3DS, and when Primer runs 3DS without a window the open form let the shopper press Continue again, which could cancel the payment in progress. `checkout.updatePrice()` is refused during 3DS, as during the rest of the payment. When the 3DS Primer runs itself throws, `purchase-failure` is now emitted: Primer reports that error to no callback. (FFB-1343)
