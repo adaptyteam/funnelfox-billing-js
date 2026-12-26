@@ -62,6 +62,12 @@ describe('purchase failure', () => {
       } as unknown as CheckoutConfigWithCallbacks,
     });
     checkout.orderId = 'o1';
+    if (apiMethod === 'resumePayment') {
+      checkout.apiClient.createPayment = jest.fn().mockResolvedValue({
+        status: 'success',
+        data: { order_id: 'o1', action_required_token: 'challenge' },
+      });
+    }
     checkout.apiClient[apiMethod] = jest.fn().mockResolvedValue({
       status: 'success',
       data: response,
@@ -73,8 +79,11 @@ describe('purchase failure', () => {
     checkout: CheckoutInstance,
     handler: 'handleTokenizeSuccess' | 'handleResumeSuccess',
     handlerData: unknown
-  ) =>
-    (
+  ) => {
+    if (handler === 'handleResumeSuccess') {
+      await invokeHandler(checkout, 'handleTokenizeSuccess', { token: 'pm' });
+    }
+    await (
       checkout as unknown as {
         handleTokenizeSuccess: (
           d: unknown,
@@ -82,7 +91,11 @@ describe('purchase failure', () => {
         ) => Promise<void>;
         handleResumeSuccess: (d: unknown, h: unknown) => Promise<void>;
       }
-    )[handler](handlerData, { handleFailure: jest.fn() });
+    )[handler](handlerData, {
+      handleFailure: jest.fn(),
+      continueWithNewClientToken: jest.fn(),
+    });
+  };
 
   test('emits a plain Error with the decline code and source on resume', async () => {
     const checkout = buildCheckout('resumePayment', {
