@@ -363,6 +363,45 @@ describe('loader during the 3DS step', () => {
     }
   });
 
+  test('another checkout of the same buyer on its own order cannot pay while 3DS runs (card + Google Pay)', async () => {
+    const card = await reach3ds();
+    // The funnel's wallet method group holds its own order and client session.
+    const wallet = await startCardPayment({
+      order: 'order-456',
+      token: 'other-token',
+      user: 'user-1',
+    });
+    // A different buyer on the page is not blocked.
+    const stranger = await startCardPayment({
+      order: 'order-789',
+      token: 'stranger-token',
+      user: 'user-2',
+    });
+    try {
+      expect(wallet.isFormDisabled()).toBe(true);
+      expect(
+        wallet.primerOptions.onTokenizeShouldStart({
+          paymentMethodType: 'GOOGLE_PAY',
+        })
+      ).toBe(false);
+      const calls = (global.fetch as jest.Mock).mock.calls.length;
+      await wallet.primerOptions.onTokenizeSuccess(
+        { token: 'gp' },
+        wallet.handler
+      );
+      expect(global.fetch).toHaveBeenCalledTimes(calls);
+      expect(wallet.handler.handleFailure).toHaveBeenCalled();
+      expect(stranger.isFormDisabled()).not.toBe(true);
+
+      await card.checkout.destroy();
+      expect(wallet.isFormDisabled()).toBe(false);
+    } finally {
+      await card.checkout.destroy();
+      await wallet.checkout.destroy();
+      await stranger.checkout.destroy();
+    }
+  });
+
   test('destroying the paying checkout releases the page lock', async () => {
     const card = await reach3ds();
     const wallet = await startCardPayment();
@@ -537,6 +576,75 @@ describe('loader during the 3DS step', () => {
           String(url).includes('resume_payment')
         )
       ).toHaveLength(1);
+    });
+
+    const createCalls = (fetch: jest.Mock) =>
+      fetch.mock.calls.filter(([url]) =>
+        String(url).includes('create_payment')
+      );
+
+    test('a lost create_payment answer is checked with Billing: a payment that went through succeeds', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      fetch.mockImplementation(async (url: string) => {
+        if (String(url).includes('create_payment'))
+          throw new TypeError('Failed to fetch');
+        return status('succeeded');
+      });
+      const run = p.primerOptions.onTokenizeSuccess({ token: 'pm' }, p.handler);
+      await jest.advanceTimersByTimeAsync(10000);
+      await run;
+      await jest.advanceTimersByTimeAsync(0);
+      // The retries share one idempotency key; no error, no unlocked form in between.
+      expect(createCalls(fetch)).toHaveLength(3);
+      expect(p.failures).toHaveLength(0);
+      expect(p.handler.handleFailure).not.toHaveBeenCalled();
+      expect(p.handler.handleSuccess).toHaveBeenCalledTimes(1);
+    });
+
+    test('a lost create_payment answer Billing never settles opens the form again on the same order', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      fetch.mockImplementation(async (url: string) => {
+        if (String(url).includes('create_payment'))
+          throw new TypeError('Failed to fetch');
+        return status('processing');
+      });
+      const run = p.primerOptions.onTokenizeSuccess({ token: 'pm' }, p.handler);
+      await jest.advanceTimersByTimeAsync(10000);
+      await run;
+      // Still checking Billing: the form stays locked and no error is shown yet.
+      expect(p.failures).toHaveLength(0);
+      expect(p.isFormDisabled()).toBe(true);
+      expect(p.loader).not.toContain(false);
+      await jest.advanceTimersByTimeAsync(30000);
+      expect(p.failures).toHaveLength(1);
+      expect(p.handler.handleFailure).toHaveBeenCalledTimes(1);
+      expectReleased(p);
+      expect(p.checkout.getStatus().orderId).toBe('order-123');
+      expect(createCalls(fetch)).toHaveLength(3);
+    });
+
+    test('a definite create_payment rejection still fails right away', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      fetch.mockResolvedValue({
+        ok: false,
+        status: 400,
+        json: () =>
+          Promise.resolve({
+            status: 'error',
+            error: [{ msg: 'Bad request', code: 'bad_request' }],
+          }),
+      } as Response);
+      const run = p.primerOptions.onTokenizeSuccess({ token: 'pm' }, p.handler);
+      await jest.advanceTimersByTimeAsync(10000);
+      await run;
+      expect(p.failures).toHaveLength(1);
+      expectReleased(p);
+      expect(
+        fetch.mock.calls.filter(([url]) => String(url).includes('order_status'))
+      ).toHaveLength(0);
     });
 
     test('a definite resume_payment decline still fails right away', async () => {

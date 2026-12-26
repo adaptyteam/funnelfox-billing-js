@@ -180,6 +180,10 @@ type LegacyOperation = {
   // Primer's own 3DS failure is a page-wide rejection with no owner. It only
   // starts the Billing check early; Billing alone decides the outcome.
   hint?: (event: PromiseRejectionEvent) => void;
+  // The create_payment answer was lost: the payment may not exist. Billing still reporting it as
+  // processing when recovery ends means nothing will settle without the buyer, so the form opens
+  // again with this error, on the same order (Billing refuses a second charge of a paid order).
+  lostCreate?: unknown;
 };
 type OrderSettlementHandlers = {
   finish: () => void;
@@ -188,7 +192,8 @@ type OrderSettlementHandlers = {
 
 // Billing cancels the pending payment of an order when another payment starts on it, and a
 // funnel mounts card and wallets as separate checkouts (separate groups or bare initMethod)
-// that share the cached order and client session. Lock across the whole page, not per group.
+// that may share the cached order and client session, or hold their own for the same buyer.
+// Lock across the whole page, not per group, by order, session and buyer.
 const pagePayers = new Map<string, CheckoutInstance>();
 const pageCheckouts = new Set<CheckoutInstance>();
 
@@ -1273,9 +1278,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   }
 
   private pageKeys(): string[] {
+    const externalId = this.checkoutConfig.customer?.externalId;
     return [
       this.orderId && `order:${this.orderId}`,
       this.clientToken && `session:${this.clientToken}`,
+      // Card and wallets of one funnel can hold different orders and sessions: the buyer is what they share.
+      externalId && `customer:${this.orgId}:${externalId}`,
     ].filter((key): key is string => !!key);
   }
 
@@ -1501,6 +1509,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
     const exhausted = () => {
       if (this.operation !== op) return;
+      if (op.lostCreate !== undefined) {
+        return this.finishLegacy(op, 'failed', op.lostCreate);
+      }
       if (!op.notified && !this.listenerCount(EVENTS.PURCHASE_PENDING)) {
         return quiet(started + QUIET_RECOVERY_MS);
       }
@@ -1569,18 +1580,32 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.cachedSessionResponse?.airwallexDeviceId,
       ]);
       if (this.operation !== op) return;
-      const paymentResponse = await this.apiClient.createPayment({
-        signal: this.lifetime.signal,
-        orderId: op.orderId,
-        paymentMethodToken: paymentMethodTokenData.token,
-        email: this.getPaymentEmailAddress(),
-        countryCode: this.getPaymentCountryCode(),
-        postalCode: this.getPaymentPostalCode(),
-        clientMetadata: {
-          radarSessionId,
-          airwallexDeviceId,
-        },
-      });
+      let paymentResponse: CreatePaymentResponse;
+      try {
+        paymentResponse = await this.apiClient.createPayment({
+          signal: this.lifetime.signal,
+          orderId: op.orderId,
+          paymentMethodToken: paymentMethodTokenData.token,
+          email: this.getPaymentEmailAddress(),
+          countryCode: this.getPaymentCountryCode(),
+          postalCode: this.getPaymentPostalCode(),
+          clientMetadata: {
+            radarSessionId,
+            airwallexDeviceId,
+          },
+        });
+      } catch (error: unknown) {
+        // The payment may exist even though every retry lost its answer: Billing's order status
+        // settles it before the form opens for another attempt.
+        if (isUnknownOutcome(error) && !this.lifetime.signal.aborted) {
+          if (this.operation === op) {
+            op.lostCreate = error;
+            this.recover(op);
+          }
+          return;
+        }
+        throw error;
+      }
       this.acceptPayment(op, paymentResponse);
     } catch (error: unknown) {
       this.finishLegacy(op, 'failed', error);
