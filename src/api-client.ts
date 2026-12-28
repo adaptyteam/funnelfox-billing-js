@@ -240,6 +240,9 @@ class APIClient {
     taxCalculationId?: string;
     clientMetadata?: MetadataType;
     signal?: AbortSignal;
+    idempotencyKey?: string;
+    /** Sends the request without retries. */
+    once?: boolean;
   }): Promise<CreatePaymentResponse> {
     const payload: CreatePaymentRequest = {
       order_id: params.orderId,
@@ -262,15 +265,21 @@ class APIClient {
       payload.tax_calculation_id = params.taxCalculationId;
     }
     // One key per Pay press, so the retries below are answered with the first result instead of a second charge.
-    const idempotencyKey = createIdempotencyKey();
+    const idempotencyKey = params.idempotencyKey ?? createIdempotencyKey();
     if (idempotencyKey) {
       payload.idempotency_key = idempotencyKey;
     }
-    return (await this.request(API_ENDPOINTS.CREATE_PAYMENT, {
+    const options = {
       ...(params.signal && { signal: params.signal }),
       method: 'POST',
       body: JSON.stringify(payload),
-    })) as CreatePaymentResponse;
+    };
+    return (await (params.once
+      ? this.requestOnce(API_ENDPOINTS.CREATE_PAYMENT, options)
+      : this.request(
+          API_ENDPOINTS.CREATE_PAYMENT,
+          options
+        ))) as CreatePaymentResponse;
   }
 
   /** Primer Checkout: approve the payment attempt Primer opened after tokenizing. */

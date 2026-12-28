@@ -20,7 +20,8 @@ import {
   resolveTaxDisplay,
 } from './utils/helpers';
 import { toPaymentFailure } from './utils/payment-failure';
-import APIClient from './api-client';
+import APIClient, { getResponseErrorCodes } from './api-client';
+import { createIdempotencyKey } from './utils/idempotency-key';
 import sessionService, {
   type SessionParams,
 } from './shared/services/session-service';
@@ -48,7 +49,14 @@ function isUnknownOutcome(error: unknown): boolean {
   if (error instanceof NetworkError) return true;
   if (error instanceof APIError) {
     const status = error.statusCode;
-    return status == null || status >= 500 || status === 408;
+    return (
+      status == null ||
+      status >= 500 ||
+      status === 408 ||
+      getResponseErrorCodes(error.response).includes(
+        'idempotency_key_in_progress'
+      )
+    );
   }
   return false;
 }
@@ -154,6 +162,11 @@ const RECOVERY_MS = 30000;
 const QUIET_RECOVERY_MS = 180000;
 const QUIET_POLL_INTERVAL_MS = 10000;
 const STATUS_READ_MS = 5000;
+// Billing allows 10 create_payment requests per payment token and the first press already spends 3.
+const CREATE_RESEND_ATTEMPTS = 6;
+const CREATE_RESEND_INTERVAL_MS = 5000;
+// Billing holds a resend for up to 13 seconds while the first request is still charging.
+const CREATE_RESEND_TIMEOUT_MS = 15000;
 
 // Redirect resumes can include a Primer paymentId. Use it only to reject a
 // mismatch, never as proof of payment or as a Billing order identifier.
@@ -180,10 +193,15 @@ type LegacyOperation = {
   // Primer's own 3DS failure is a page-wide rejection with no owner. It only
   // starts the Billing check early; Billing alone decides the outcome.
   hint?: (event: PromiseRejectionEvent) => void;
-  // The create_payment answer was lost: the payment may not exist. Billing still reporting it as
-  // processing when recovery ends means nothing will settle without the buyer, so the form opens
-  // again with this error, on the same order (Billing refuses a second charge of a paid order).
-  lostCreate?: unknown;
+  // The create_payment answer was lost: the payment may not exist, and after a decline it belongs to a new
+  // order the SDK has never seen. The same press sent again is answered with that payment's own result.
+  lostCreate?: {
+    error: unknown;
+    resend?: (signal: AbortSignal) => Promise<CreatePaymentResponse>;
+  };
+  // Primer gave up on this payment's 3DS or the answer to its resume was lost: the shopper has nothing left to
+  // complete, so a payment Billing still reports as processing after the check will not settle.
+  isActionBroken?: boolean;
 };
 type OrderSettlementHandlers = {
   finish: () => void;
@@ -664,8 +682,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   async checkOrderStatus(): Promise<OrderOutcome> {
     const op = this.operation;
     // Also while the SDK still checks on its own (a host with no onPending handler).
-    if (op?.phase === 'pending' || op?.phase === 'polling')
+    if (op?.phase === 'pending' || op?.phase === 'polling') {
+      // The order known here may be the previous, declined one.
+      if (op.lostCreate?.resend) return 'processing';
       return this.readStatus(op, STATUS_READ_MS);
+    }
     const settlement = this.pendingSettlement;
     if (!this.isOrderPending || !settlement) {
       throw new CheckoutError('No payment is waiting for confirmation');
@@ -1510,7 +1531,15 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const exhausted = () => {
       if (this.operation !== op) return;
       if (op.lostCreate !== undefined) {
-        return this.finishLegacy(op, 'failed', op.lostCreate);
+        return this.finishLegacy(op, 'failed', op.lostCreate.error);
+      }
+      // Billing cancels the unfinished payment before it charges the order again, or refuses.
+      if (op.isActionBroken && !this.listenerCount(EVENTS.PURCHASE_PENDING)) {
+        return this.finishLegacy(
+          op,
+          'failed',
+          new CheckoutError('The payment was not completed. Please try again.')
+        );
       }
       if (!op.notified && !this.listenerCount(EVENTS.PURCHASE_PENDING)) {
         return quiet(started + QUIET_RECOVERY_MS);
@@ -1530,7 +1559,50 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         Math.min(left, ORDER_STATUS_POLL_INTERVAL_MS)
       );
     };
-    void poll(ORDER_STATUS_POLL_ATTEMPTS);
+    const resend = async (remaining: number) => {
+      if (this.operation !== op) return;
+      const budget = deadline - Date.now();
+      if (remaining === 0 || budget <= 0) return exhausted();
+      if (
+        await this.resendCreate(op, Math.min(CREATE_RESEND_TIMEOUT_MS, budget))
+      )
+        return;
+      op.timer = setTimeout(
+        () => void resend(remaining - 1),
+        CREATE_RESEND_INTERVAL_MS
+      );
+    };
+    if (op.lostCreate?.resend) void resend(CREATE_RESEND_ATTEMPTS);
+    else void poll(ORDER_STATUS_POLL_ATTEMPTS);
+  }
+
+  /** Resolves to true once the lost answer is known and handled, or the payment is over. */
+  private async resendCreate(
+    op: LegacyOperation,
+    budget: number
+  ): Promise<boolean> {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const timer = setTimeout(cancel, budget);
+    op.cancelRead = cancel;
+    let response: CreatePaymentResponse | undefined;
+    try {
+      response = await op.lostCreate?.resend?.(controller.signal);
+    } catch (error) {
+      if (this.operation === op && isUnknownOutcome(error)) return false;
+      this.finishLegacy(op, 'failed', error);
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (this.operation !== op || !response) return true;
+    op.lostCreate = undefined;
+    try {
+      this.acceptPayment(op, response);
+    } catch (error) {
+      this.finishLegacy(op, 'failed', error);
+    }
+    return true;
   }
 
   private handleTokenizeSuccess: OnTokenizeSuccess = async (
@@ -1580,26 +1652,41 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.cachedSessionResponse?.airwallexDeviceId,
       ]);
       if (this.operation !== op) return;
+      const idempotencyKey = createIdempotencyKey() ?? undefined;
+      const payment = {
+        idempotencyKey,
+        orderId: op.orderId,
+        paymentMethodToken: paymentMethodTokenData.token,
+        email: this.getPaymentEmailAddress(),
+        countryCode: this.getPaymentCountryCode(),
+        postalCode: this.getPaymentPostalCode(),
+        clientMetadata: {
+          radarSessionId,
+          airwallexDeviceId,
+        },
+      };
       let paymentResponse: CreatePaymentResponse;
       try {
         paymentResponse = await this.apiClient.createPayment({
+          ...payment,
           signal: this.lifetime.signal,
-          orderId: op.orderId,
-          paymentMethodToken: paymentMethodTokenData.token,
-          email: this.getPaymentEmailAddress(),
-          countryCode: this.getPaymentCountryCode(),
-          postalCode: this.getPaymentPostalCode(),
-          clientMetadata: {
-            radarSessionId,
-            airwallexDeviceId,
-          },
         });
       } catch (error: unknown) {
         // The payment may exist even though every retry lost its answer: Billing's order status
         // settles it before the form opens for another attempt.
         if (isUnknownOutcome(error) && !this.lifetime.signal.aborted) {
           if (this.operation === op) {
-            op.lostCreate = error;
+            op.lostCreate = {
+              error,
+              resend: idempotencyKey
+                ? signal =>
+                    this.apiClient.createPayment({
+                      ...payment,
+                      signal,
+                      once: true,
+                    })
+                : undefined,
+            };
             this.recover(op);
           }
           return;
@@ -1611,6 +1698,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.finishLegacy(op, 'failed', error);
     }
   };
+
+  /** Primer's 3DS rejection names no payment, so it can be tied to one only when no other runs on the page. */
+  private isOnlyPagePayment() {
+    return [...pageCheckouts].every(
+      other => other === this || !other.operation
+    );
+  }
 
   private bindAction(action: LegacyOperation, token: string) {
     const options = this.legacyOptions;
@@ -1677,7 +1771,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         // The payment exists in Primer once 3DS is resumed: a lost answer is
         // settled by Billing's order status, never shown as a decline.
         if (isUnknownOutcome(error)) {
-          if (this.operation === op) this.recover(op);
+          if (this.operation === op) {
+            op.isActionBroken = true;
+            this.recover(op);
+          }
           return;
         }
         throw error;
@@ -1722,6 +1819,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
             op.phase !== 'action'
           )
             return;
+          op.isActionBroken = this.isOnlyPagePayment();
           clearTimeout(op.timer);
           this.recover(op);
         };
