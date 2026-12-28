@@ -36,6 +36,7 @@ type Phase =
   | 'paused'
   | 'spent'
   | 'destroyed';
+const CANCEL_GRACE_MS = 1000;
 const stopped = () => new Error('Card request no longer active');
 
 export class Card {
@@ -53,7 +54,7 @@ export class Card {
   private changedEmail?: string;
   private continuation?: Promise<void>;
   private opening = false;
-  private interrupted = false;
+  private openedAt = -Infinity;
 
   constructor(
     private client: APIClient,
@@ -116,8 +117,9 @@ export class Card {
         if (this.phase === 'submitted' || this.phase === 'paused') {
           const closed =
             event?.status === 'PENDING' && event.substatus === 'USER_CANCEL';
-          if (closed) this.pause();
-          else void this.payment.check();
+          if (closed) {
+            if (!this.isPreviousWindow()) this.pause();
+          } else void this.payment.check();
         } else if (this.phase === 'collecting' || this.phase === 'hashing') {
           const status =
             event?.status === 'INTERNAL_ERROR'
@@ -207,53 +209,69 @@ export class Card {
   // Yuno cannot cancel a payment that waits for the bank, so the buyer can only return to it.
   private pause() {
     if (this.phase !== 'submitted') return;
-    // Yuno does not say which window a cancellation belongs to, and it can repeat the one of the previous window.
-    if (this.opening) {
-      this.interrupted = true;
-      return;
-    }
     this.phase = 'paused';
     this.slots.forEach(slot => slot.setAttribute('inert', ''));
     this.setDisabled(this.disabled);
     this.releaseLoader();
-    // A loader listener can reopen the challenge or destroy the checkout.
+    // A loader listener can destroy the checkout.
     if (this.phase !== 'paused') return;
     this.hooks.paused();
     void this.payment.check();
   }
 
-  private reopenChallenge() {
+  // Yuno does not say which window a cancellation belongs to. It resolves continuePayment() before the new window
+  // is on screen, so a cancellation that comes earlier, or right after, can only be about the previous one.
+  private isPreviousWindow() {
+    return this.opening || Date.now() - this.openedAt < CANCEL_GRACE_MS;
+  }
+
+  /** False when a loader listener has ended the wait. */
+  private waitForBank(): boolean {
     this.phase = 'submitted';
-    this.opening = true;
-    this.interrupted = false;
     this.setDisabled(this.disabled);
     this.loading = true;
     this.hooks.loading(true);
-    if (this.phase !== 'submitted') return;
+    if (this.phase !== 'submitted') return false;
     void this.payment.resume();
-    void this.continueChallenge();
+    return true;
   }
 
-  private async continueChallenge() {
+  private async reopenChallenge() {
+    // The press can come from a loader or status listener: let the others hear about the pause first.
     await Promise.resolve();
-    if (this.phase !== 'submitted') return;
+    if (this.phase !== 'paused' || this.disabled) return;
+    this.opening = true;
+    if (!this.waitForBank()) return;
+    let continuation = this.continuation;
     try {
-      this.continuation ??= this.tx.continuePayment().finally(() => {
-        this.continuation = undefined;
-      });
-      await withTimeout(this.continuation, 30000);
+      if (!continuation) {
+        continuation = this.tx.continuePayment().finally(() => {
+          this.continuation = undefined;
+        });
+        this.continuation = continuation;
+      }
+      await withTimeout(continuation, 30000);
+      this.openedAt = Date.now();
+      this.opening = false;
     } catch {
-      this.interrupted = true;
+      this.opening = false;
+      this.pause();
+      // A continuation that only timed out can still open its window, with the button already given back.
+      void continuation?.then(
+        () => {
+          this.openedAt = Date.now();
+          if (this.phase === 'paused') this.waitForBank();
+        },
+        () => undefined
+      );
     }
-    this.opening = false;
-    if (this.interrupted) this.pause();
   }
 
   private press = (event: Event) => {
     event.preventDefault();
     if (this.disabled) return;
     if (this.phase === 'paused') {
-      this.reopenChallenge();
+      void this.reopenChallenge();
       return;
     }
     if (this.phase !== 'ready') return;
