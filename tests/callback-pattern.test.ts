@@ -236,6 +236,57 @@ describe('Callback Pattern Tests', () => {
       expect(checkoutConfig.card.cardholderName.required).toBe(false);
     });
 
+    test.each([
+      ['off when neither sets it', undefined, undefined, false],
+      ['the session flag when the option is absent', undefined, true, true],
+      ['the option over the session flag', false, true, false],
+      ['the option without a session flag', true, undefined, true],
+    ])(
+      'createCheckout resolves card brand icons: %s',
+      async (_name, cardBrandIcons, sessionFlag, expected) => {
+        configure({
+          baseUrl: 'https://api.example.com',
+          orgId: 'test-org',
+        });
+        const fetchMock = global.fetch as jest.MockedFunction<typeof fetch>;
+        fetchMock.mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              status: 'success',
+              data: {
+                client_token: 'test-token',
+                order_id: 'order-123',
+                show_card_brand_icons: sessionFlag,
+              },
+            }),
+        } as Response);
+
+        await createCheckout({
+          priceId: 'price-123',
+          customer: {
+            externalId: `user-card-brands-${String(cardBrandIcons)}-${String(sessionFlag)}`,
+            email: 'test@example.com',
+          },
+          container: '#test-container',
+          cardBrandIcons,
+        });
+
+        const renderCheckout = (
+          PrimerWrapper as unknown as jest.Mock
+        ).mock.results
+          .map(result => result.value)
+          .find(
+            instance =>
+              (instance?.renderCheckout as jest.Mock)?.mock.calls.length > 0
+          )?.renderCheckout as jest.Mock;
+        const checkoutOptions = renderCheckout.mock.calls[0][1];
+        const renderOptions = renderCheckout.mock.calls[0][2];
+        expect(renderOptions.cardBrandIcons).toBe(expected);
+        expect(checkoutOptions).not.toHaveProperty('cardBrandIcons');
+      }
+    );
+
     test('createCheckout stores detected country, defaults, and per-country overrides', async () => {
       configure({
         baseUrl: 'https://api.example.com',

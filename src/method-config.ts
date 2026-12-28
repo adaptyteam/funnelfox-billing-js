@@ -35,5 +35,6 @@ export function methodCheckoutConfig(
     onTaxPending: options.onTaxPending,
     texts: options.texts,
     locale: options.locale,
+    cardBrandIcons: options.cardBrandIcons,
   };
 }
