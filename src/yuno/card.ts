@@ -36,7 +36,6 @@ type Phase =
   | 'paused'
   | 'spent'
   | 'destroyed';
-const CANCEL_GRACE_MS = 1000;
 const stopped = () => new Error('Card request no longer active');
 
 export class Card {
@@ -54,7 +53,6 @@ export class Card {
   private changedEmail?: string;
   private continuation?: Promise<void>;
   private opening = false;
-  private openedAt = -Infinity;
 
   constructor(
     private client: APIClient,
@@ -117,8 +115,11 @@ export class Card {
         if (this.phase === 'submitted' || this.phase === 'paused') {
           const closed =
             event?.status === 'PENDING' && event.substatus === 'USER_CANCEL';
+          // Yuno does not say which window a cancellation belongs to, but it removes the open one right after it, and
+          // shows a reopened one only once continuePayment() has resolved. So a cancellation that comes earlier
+          // repeats the previous one, and any later one leaves the buyer with no window.
           if (closed) {
-            if (!this.isPreviousWindow()) this.pause();
+            if (!this.opening) this.pause();
           } else void this.payment.check();
         } else if (this.phase === 'collecting' || this.phase === 'hashing') {
           const status =
@@ -219,12 +220,6 @@ export class Card {
     void this.payment.check();
   }
 
-  // Yuno does not say which window a cancellation belongs to. It resolves continuePayment() before the new window
-  // is on screen, so a cancellation that comes earlier, or right after, can only be about the previous one.
-  private isPreviousWindow() {
-    return this.opening || Date.now() - this.openedAt < CANCEL_GRACE_MS;
-  }
-
   /** False when a loader listener has ended the wait. */
   private waitForBank(): boolean {
     this.phase = 'submitted';
@@ -251,7 +246,6 @@ export class Card {
         this.continuation = continuation;
       }
       await withTimeout(continuation, 30000);
-      this.openedAt = Date.now();
       this.opening = false;
     } catch {
       this.opening = false;
@@ -259,7 +253,6 @@ export class Card {
       // A continuation that only timed out can still open its window, with the button already given back.
       void continuation?.then(
         () => {
-          this.openedAt = Date.now();
           if (this.phase === 'paused') this.waitForBank();
         },
         () => undefined
