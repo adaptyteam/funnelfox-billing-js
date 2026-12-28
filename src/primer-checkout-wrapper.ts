@@ -104,6 +104,10 @@ const bankOrders = new Map<string, BankOrder>();
 // Primer reports readiness within seconds; a checkout that never gets there is a failed initialization.
 const READY_TIMEOUT_MS = 30000;
 const RESUME_TIMEOUT_MS = 30000;
+// Primer leaves for the bank a moment after the approval is answered and tells nobody when.
+const REDIRECT_LEAVE_MS = 10000;
+// The approval itself is given up on after 60 seconds; a script it waits for can hang longer.
+const REDIRECT_APPROVAL_MS = 90000;
 
 /**
  * One `<primer-checkout>` per client session: Primer supports a single checkout per page, while the funnel renders
@@ -368,11 +372,39 @@ class SharedCheckout {
   }
 
   /** An attempt can end while its approval is in flight, and Primer may still leave for the bank after it. */
+  get isApprovingRedirect() {
+    return this.redirectApprovals > 0;
+  }
+
   get isRedirectOpen() {
     return (
       this.attempt?.method === PaymentMethod.ADYEN_IDEAL ||
-      this.redirectApprovals > 0
+      this.isApprovingRedirect
     );
+  }
+
+  private holdRedirect() {
+    let isHeld = true;
+    this.redirectApprovals += 1;
+    const release = () => {
+      if (!isHeld) {
+        return;
+      }
+      isHeld = false;
+      clearTimeout(timer);
+      this.redirectApprovals -= 1;
+      removeIfUnused(this);
+    };
+    let timer = setTimeout(release, REDIRECT_APPROVAL_MS);
+    return {
+      release,
+      releaseLater: () => {
+        clearTimeout(timer);
+        if (isHeld) {
+          timer = setTimeout(release, REDIRECT_LEAVE_MS);
+        }
+      },
+    };
   }
 
   hold(owner: object, held: boolean) {
@@ -429,7 +461,7 @@ class SharedCheckout {
       this.holders.size > 0 ||
       (bankOrder && !bankOrder.isChecked) ||
       (detail.paymentMethodType === PaymentMethod.ADYEN_IDEAL &&
-        isRedirectOpenElsewhere(this))
+        (this.isApprovingRedirect || isRedirectOpenElsewhere(this)))
     ) {
       detail.abortPaymentCreation();
       this.reportedAbort = detail.paymentMethodType as PaymentMethod;
@@ -483,10 +515,10 @@ class SharedCheckout {
   private async onApprovalRequired(event: CustomEvent<ApprovalDetail>) {
     const { paymentAttemptId, continueFlow } = event.detail;
     const attempt = this.attempt;
-    const isRedirect = attempt?.method === PaymentMethod.ADYEN_IDEAL;
-    if (isRedirect) {
-      this.redirectApprovals += 1;
-    }
+    const hold =
+      attempt?.method === PaymentMethod.ADYEN_IDEAL
+        ? this.holdRedirect()
+        : undefined;
     try {
       if (!attempt) {
         throw new PrimerError('No payment method is waiting for this approval');
@@ -506,10 +538,12 @@ class SharedCheckout {
     } catch (error) {
       // eslint-disable-next-line no-console
       console.warn('Primer Checkout continueFlow failed', error);
-    } finally {
-      if (isRedirect) {
-        this.redirectApprovals -= 1;
-      }
+    }
+    // While its attempt is open, the attempt itself keeps other iDEAL payments out.
+    if (this.attempt === attempt || attempt?.approvalError) {
+      hold?.release();
+    } else {
+      hold?.releaseLater();
     }
   }
 }
@@ -544,7 +578,7 @@ function releaseCheckout(checkout: SharedCheckout) {
 }
 
 function removeIfUnused(checkout: SharedCheckout) {
-  if (checkout.users > 0 || checkout.isPaying) {
+  if (checkout.users > 0 || checkout.isPaying || checkout.isApprovingRedirect) {
     return;
   }
   checkout.remove();
