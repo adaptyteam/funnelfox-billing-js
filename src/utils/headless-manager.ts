@@ -59,9 +59,12 @@ export class HeadlessManager {
   getOrCreate(
     clientToken: string,
     options: HeadlessOptions,
-    method?: PaymentMethod
+    method?: PaymentMethod,
+    owner = ''
   ): Promise<PrimerHeadlessCheckout> {
-    const key = this.generateKey(clientToken, options, method);
+    // Headless captures the callbacks at creation. Never route a replacement
+    // or another group's events to the first wrapper with matching options.
+    const key = `${owner}:${this.generateKey(clientToken, options, method)}`;
 
     // Return cached promise if exists
     const cached = this.cache.get(key);
@@ -71,6 +74,9 @@ export class HeadlessManager {
     const previousQueue = this.queue;
     const promise = (async () => {
       await previousQueue; // Wait for previous creation
+      if (this.cache.get(key) !== promise) {
+        throw new PrimerError('Checkout has been destroyed');
+      }
 
       const primerOptions = merge<HeadlessUniversalCheckoutOptions>(
         {
@@ -86,11 +92,14 @@ export class HeadlessManager {
           primerOptions
         );
         const headless = await headlessResult;
+        if (this.cache.get(key) !== promise) {
+          throw new PrimerError('Checkout has been destroyed');
+        }
         await headless.start();
         return headless;
       } catch (error: unknown) {
         // Remove from cache on failure
-        this.cache.delete(key);
+        if (this.cache.get(key) === promise) this.cache.delete(key);
         throw new PrimerError(
           'Failed to create Primer headless checkout',
           error
