@@ -83,12 +83,16 @@ class APIClient {
           return await withTimeout(
             this._makeRequest(url, requestOptions),
             this.timeout,
-            'Request timed out'
+            'Request timed out',
+            options.signal
           );
         },
-        this.retryAttempts,
+        options.signal && endpoint === API_ENDPOINTS.RESUME_PAYMENT
+          ? 1
+          : this.retryAttempts,
         DEFAULTS.RETRY_BASE_DELAY,
-        retryAfterMs
+        retryAfterMs,
+        options.signal
       );
     } catch (error: unknown) {
       if (error instanceof Error && error.name === 'APIError') {
@@ -235,6 +239,7 @@ class APIClient {
     subdivision?: string;
     taxCalculationId?: string;
     clientMetadata?: MetadataType;
+    signal?: AbortSignal;
   }): Promise<CreatePaymentResponse> {
     const payload: CreatePaymentRequest = {
       order_id: params.orderId,
@@ -262,6 +267,7 @@ class APIClient {
       payload.idempotency_key = idempotencyKey;
     }
     return (await this.request(API_ENDPOINTS.CREATE_PAYMENT, {
+      ...(params.signal && { signal: params.signal }),
       method: 'POST',
       body: JSON.stringify(payload),
     })) as CreatePaymentResponse;
@@ -304,14 +310,21 @@ class APIClient {
     )) as CreatePaymentResponse;
   }
 
-  /** Primer Checkout: the order's payment outcome and decline reason, which the browser SDK does not get. */
-  async orderStatus(params: {
-    orderId: string;
-  }): Promise<CreatePaymentResponse> {
-    return (await this.request(API_ENDPOINTS.ORDER_STATUS, {
+  /** Legacy recovery owns its deadline and retries; Primer Checkout keeps the normal request policy. */
+  async orderStatus(
+    params: { orderId: string },
+    signal?: AbortSignal
+  ): Promise<CreatePaymentResponse> {
+    const options = {
       method: 'POST',
       body: JSON.stringify({ order_id: params.orderId }),
-    })) as CreatePaymentResponse;
+    };
+    return (await (signal
+      ? this.requestOnce(API_ENDPOINTS.ORDER_STATUS, { ...options, signal })
+      : this.request(
+          API_ENDPOINTS.ORDER_STATUS,
+          options
+        ))) as CreatePaymentResponse;
   }
 
   async recalculateTax(params: {
@@ -351,12 +364,14 @@ class APIClient {
   async resumePayment(params: {
     orderId: string;
     resumeToken: string;
+    signal?: AbortSignal;
   }): Promise<CreatePaymentResponse> {
     const payload = {
       order_id: params.orderId,
       resume_token: params.resumeToken,
     };
     return (await this.request(API_ENDPOINTS.RESUME_PAYMENT, {
+      ...(params.signal && { signal: params.signal }),
       method: 'POST',
       body: JSON.stringify(payload),
     })) as CreatePaymentResponse;
