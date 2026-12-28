@@ -58,6 +58,15 @@
   height: 52px !important;
   border-radius: var(--ff-radius) !important;
 }
+.ff-tpl .ff-primer-wallet {
+  --apple-pay-button-border-radius: var(--ff-radius);
+}
+/* Wallet buttons are 48 px like the template's PayPal button and fields. Primer sizes Apple Pay from the spacing
+   token on the root element (20 px + 2 x 14 px), so it has to be set there while a template is on the page. */
+.ff-tpl .ff-primer-wallet,
+html:root:has(.ff-tpl .ff-primer-wallet) {
+  --primer-space-medium: 14px;
+}
 
 .ff-tpl .ff-tpl-divider {
   display: flex;
@@ -397,7 +406,9 @@
 
 /* Primer Checkout's secure card inputs, sized and coloured like the template's own fields (48 px: 20 px line +
    2 x 13 px inset + 2 x 1 px border). Their text colours come from the checkout element, see themePrimerCheckoutTokens. */
-.ff-tpl .ff-primer-card primer-card-form {
+.ff-tpl .ff-primer-card primer-card-form,
+.ff-tpl .ff-primer-card .card-form-row primer-input-card-expiry,
+.ff-tpl .ff-primer-card .card-form-row primer-input-cvv {
   --primer-typography-body-large-size: 16px;
   --primer-typography-body-large-line-height: 20px;
   --primer-space-medium: 13px;

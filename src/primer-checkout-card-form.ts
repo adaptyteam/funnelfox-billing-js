@@ -58,9 +58,33 @@ primer-portal-dialog {
   left: 0;
   z-index: 100000;
 }
-/* Primer sizes a wallet button as 20 px + 2 x --primer-space-medium: 54 px, as in the legacy skin. */
+/* Primer sizes a wallet button as 20 px + 2 x --primer-space-medium: 54 px with a 28 px radius, as in the legacy skin. The width
+   follows the container, also one that centres its content (the default skin's wallet blocks), as the legacy
+   buttons with buttonSizeMode fill did. */
 .ff-primer-wallet {
   --primer-space-medium: 17px;
+  --apple-pay-button-border-radius: 28px;
+  width: 100%;
+}
+/* The Apple Pay button takes its height from the token on the document element, not from its host, and Primer
+   declares the token on :root, so a more specific selector is needed. Everything else Primer renders outside
+   <primer-checkout> (the method providers, the 3DS dialog) keeps Primer's default, 12 px in the pinned version,
+   unless a rule above or below sets its own. */
+html:root {
+  --primer-space-medium: 17px;
+}
+primer-provider,
+primer-portal-dialog {
+  --primer-space-medium: 12px;
+}
+/* The expiry and CVV iframes are 20 px tall, but Primer aligns them to the top of a line-height tall slot, while the
+   number field centres its iframe. A 20 px line keeps their 36 px field and puts the text in the middle, 3 px
+   closer to the left border than in the number field. Only in the SDK's card markup: a host's own markup keeps
+   the tokens it sets on its card form. */
+.ff-primer-card .card-form-row primer-input-card-expiry,
+.ff-primer-card .card-form-row primer-input-cvv {
+  --primer-typography-body-large-line-height: 20px;
+  --primer-space-medium: 7px;
 }
 /* The legacy hosted-input container is 3 px taller than its field: the gap under its inline iframe. */
 .ff-primer-card primer-input-card-number,
@@ -96,7 +120,15 @@ export interface PrimerCardForm {
    */
   ownFieldsValid(): boolean | ConfigurationError;
   setDisabled(disabled: boolean): void;
+  /** Keeps the form's current height while a payment is under way, for the time Primer hides the paid form. */
+  holdSize(hold: boolean): void;
   destroy(): void;
+}
+
+function isLoader(node: ChildNode) {
+  return (
+    node instanceof HTMLElement && node.classList.contains('loader-container')
+  );
 }
 
 function cardFormNodes(
@@ -160,8 +192,10 @@ export function renderPrimerCardForm(
   );
   const cardNodes = cardFormNodes(elements);
   const formRoot = skinRoot || closestCommonAncestor(cardNodes, htmlNode);
+  // Primer stops rendering the provider's content once its payment succeeds, while Billing may still be confirming
+  // the order: the skin's loader stays outside, over the form root.
   const movedNodes = skinRoot
-    ? Array.from(formRoot.childNodes)
+    ? Array.from(formRoot.childNodes).filter(node => !isLoader(node))
     : cardFormRange(formRoot, cardNodes);
 
   const form = document.createElement('primer-card-form');
@@ -323,6 +357,7 @@ export function renderPrimerCardForm(
     button,
   ];
 
+  let heldMinHeight: string | undefined;
   return {
     submit,
     ownFieldsValid: () => getMissingFieldsError() ?? validateOwnFields(),
@@ -334,7 +369,21 @@ export function renderPrimerCardForm(
         }
       }
     },
+    holdSize: (hold: boolean) => {
+      if (hold && heldMinHeight === undefined) {
+        heldMinHeight = formRoot.style.minHeight;
+        // The computed height is the box min-height applies to, whatever the box-sizing and transforms.
+        formRoot.style.minHeight = getComputedStyle(formRoot).height;
+      } else if (!hold && heldMinHeight !== undefined) {
+        formRoot.style.minHeight = heldMinHeight;
+        heldMinHeight = undefined;
+      }
+    },
     destroy: () => {
+      if (heldMinHeight !== undefined) {
+        formRoot.style.minHeight = heldMinHeight;
+        heldMinHeight = undefined;
+      }
       elements.cardholderName?.removeEventListener('input', onCardholderInput);
       elements.emailAddress?.removeEventListener('input', onEmailInput);
       elements.countrySelector?.removeEventListener('change', onCountryChange);
