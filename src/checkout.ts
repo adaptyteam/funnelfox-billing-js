@@ -35,6 +35,7 @@ import {
   ORDER_STATUS_POLL_INTERVAL_MS,
   PENDING_ORDER_POLL_ATTEMPTS,
   PENDING_ORDER_POLL_INTERVAL_MS,
+  REDIRECT_CLOSED_POLL_ATTEMPTS,
 } from './constants';
 import {
   APIError,
@@ -184,6 +185,12 @@ type LegacyOperation = {
   // processing when recovery ends means nothing will settle without the buyer, so the form opens
   // again with this error, on the same order (Billing refuses a second charge of a paid order).
   lostCreate?: unknown;
+  // Only the latest recovery of the operation may poll: closing the bank's page restarts it.
+  recoveryRun?: number;
+  challenge?: { paymentId?: string };
+  // The buyer pays on a bank's page (iDEAL) and may spend minutes there.
+  isRedirect?: boolean;
+  isRedirectClosed?: boolean;
 };
 type OrderSettlementHandlers = {
   finish: () => void;
@@ -1384,6 +1391,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   private cancelRecovery(op: LegacyOperation) {
     clearTimeout(op.timer);
     op.cancelRead?.();
+    op.read = undefined;
     if (op.hint) {
       window.removeEventListener('unhandledrejection', op.hint);
       op.hint = undefined;
@@ -1398,6 +1406,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (this.operation !== op) return;
     this.operation = undefined;
     this.cancelRecovery(op);
+    // A closed page cannot come back, and left open it would make the resume of a retry ambiguous.
+    if (op.isRedirectClosed && op.challenge) {
+      this.openChallenges.delete(op.challenge);
+    }
     this.isApplePaySheetOpen = false;
     try {
       if (outcome === 'succeeded') {
@@ -1489,7 +1501,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         try {
           this.apiClient.processPaymentResponse(value);
         } catch (error) {
-          this.finishLegacy(op, 'failed', error);
+          const isNotCompleted =
+            op.isRedirectClosed && data.checkout_status === 'cancelled';
+          this.finishLegacy(
+            op,
+            'failed',
+            isNotCompleted ? this.paymentNotCompletedError() : error
+          );
           return 'failed';
         }
       }
@@ -1499,17 +1517,23 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     return read;
   }
 
-  private recover(op: LegacyOperation) {
+  private recover(
+    op: LegacyOperation,
+    attempts: number = ORDER_STATUS_POLL_ATTEMPTS
+  ) {
     if (this.operation !== op) return;
+    const run = (op.recoveryRun ?? 0) + 1;
+    op.recoveryRun = run;
+    const isStale = () => this.operation !== op || op.recoveryRun !== run;
     op.phase = 'polling';
     const started = Date.now();
     const deadline = started + RECOVERY_MS;
     this._setState('processing');
     const pending = () => {
-      if (this.operation !== op) return;
+      if (isStale()) return;
       op.phase = 'pending';
       this.setPaymentLoading(false);
-      if (this.operation !== op || op.notified) return;
+      if (isStale() || op.notified) return;
       op.notified = true;
       this.emit(EVENTS.PURCHASE_PENDING, { orderId: op.orderId });
     };
@@ -1517,11 +1541,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     // reason; keep the loader and keep asking Billing, less often, before giving up.
     const quiet = (quietDeadline: number) => {
       const step = async () => {
-        if (this.operation !== op) return;
+        if (isStale()) return;
         const budget = quietDeadline - Date.now();
         if (budget <= 0) return pending();
         await this.readStatus(op, Math.min(STATUS_READ_MS, budget));
-        if (this.operation !== op) return;
+        if (isStale()) return;
         const left = quietDeadline - Date.now();
         if (left <= 0) return pending();
         op.timer = setTimeout(
@@ -1532,21 +1556,28 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       op.timer = setTimeout(() => void step(), QUIET_POLL_INTERVAL_MS);
     };
     const exhausted = () => {
-      if (this.operation !== op) return;
+      if (isStale()) return;
       if (op.lostCreate !== undefined) {
         return this.finishLegacy(op, 'failed', op.lostCreate);
       }
-      if (!op.notified && !this.listenerCount(EVENTS.PURCHASE_PENDING)) {
+      if (op.isRedirectClosed) {
+        return this.finishLegacy(op, 'failed', this.paymentNotCompletedError());
+      }
+      // A buyer still at the bank is not a stuck payment: a host may leave the checkout on `onPending`.
+      if (
+        !op.notified &&
+        (op.isRedirect || !this.listenerCount(EVENTS.PURCHASE_PENDING))
+      ) {
         return quiet(started + QUIET_RECOVERY_MS);
       }
       pending();
     };
     const poll = async (remaining: number) => {
-      if (this.operation !== op) return;
+      if (isStale()) return;
       const budget = deadline - Date.now();
       if (budget <= 0) return exhausted();
       await this.readStatus(op, Math.min(STATUS_READ_MS, budget));
-      if (this.operation !== op) return;
+      if (isStale()) return;
       const left = deadline - Date.now();
       if (remaining === 1 || left <= 0) return exhausted();
       op.timer = setTimeout(
@@ -1554,7 +1585,24 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         Math.min(left, ORDER_STATUS_POLL_INTERVAL_MS)
       );
     };
-    void poll(ORDER_STATUS_POLL_ATTEMPTS);
+    void poll(attempts);
+  }
+
+  private paymentNotCompletedError() {
+    return new Error(
+      resolveTexts(this.checkoutConfig.texts).paymentNotCompleted
+    );
+  }
+
+  /**
+   * The buyer closed the bank's page without coming back through it. They may have paid just before closing it,
+   * so Billing is asked briefly; an unpaid attempt ends as not completed and the buyer can pay again.
+   */
+  private handleRedirectClosed(op: LegacyOperation) {
+    op.isRedirectClosed = true;
+    this.cancelRecovery(op);
+    this.setPaymentLoading(true);
+    this.recover(op, REDIRECT_CLOSED_POLL_ATTEMPTS);
   }
 
   private handleTokenizeSuccess: OnTokenizeSuccess = async (
@@ -1639,6 +1687,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (!options) return;
     const challenge = { paymentId: primerPaymentId(token) };
     this.openChallenges.add(challenge);
+    action.challenge = challenge;
     // Billing can settle before the overlay resolves. In that case a later
     // fixed SDK dispatch must not be assigned to B by recency alone.
     const claim = (paymentId?: string) => {
@@ -1732,6 +1781,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       case 'action_required': {
         const handler = op.handler;
         op.phase = 'action';
+        op.isRedirect =
+          this.activePaymentMethodType === PaymentMethod.ADYEN_IDEAL;
         this.clientToken = result.clientToken;
         this._setState('action_required');
         if (this.operation !== op) return;
@@ -1822,6 +1873,17 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         return !this.isPaymentRefused();
       },
       onPaymentMethodAction: action => {
+        const op = this.operation;
+        // Primer reports a closed bank page only by unselecting the method.
+        if (
+          action === 'PAYMENT_METHOD_UNSELECTED' &&
+          op?.isRedirect &&
+          !op.isRedirectClosed
+        ) {
+          wasPaymentProcessedStarted = false;
+          this.handleRedirectClosed(op);
+          return;
+        }
         if (this.isDestroyed || this.isPaymentRunning) return;
         switch (action) {
           case 'PAYMENT_METHOD_SELECTED':
