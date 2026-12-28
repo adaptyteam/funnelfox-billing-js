@@ -109,23 +109,101 @@ test('a challenge that cannot be reopened gives the button back', async () => {
   await checkout.destroy();
 });
 
-test('a late rejection does not interrupt a newer challenge', async () => {
+test('a payment is not continued after the checkout is destroyed in the same turn', async () => {
   const { checkout, tx } = await challenge();
-  const first = deferred();
-  tx.continuePayment.mockReturnValueOnce(first.promise);
+  tx.closeChallenge();
+  await tick();
+  shop.button().click();
+  void checkout.destroy();
+  await tick();
+  expect(checkout.isDestroyed).toBe(true);
+  expect(tx.continuePayment).not.toHaveBeenCalled();
+  expect(tx.unmount).toHaveBeenCalledTimes(1);
+});
+
+test('a repeated cancellation cannot start a second continuation while one is opening', async () => {
+  const { checkout, tx } = await challenge();
+  const opening = deferred();
+  tx.continuePayment.mockReturnValueOnce(opening.promise);
   tx.closeChallenge();
   shop.button().click();
   await tick();
   tx.closeChallenge();
+  shop.button().click();
+  await tick();
+  expect(tx.continuePayment).toHaveBeenCalledTimes(1);
+  expect(checkout.getStatus().state).toBe('processing');
+  expect(shop.button().disabled).toBe(true);
+  opening.resolve();
+  await tick();
+  expect(checkout.getStatus().state).toBe('action_required');
+  expect(shop.button().disabled).toBe(false);
   shop.button().click();
   await tick();
   expect(tx.continuePayment).toHaveBeenCalledTimes(2);
-  first.reject(Error('closed'));
-  await tick();
   expect(checkout.getStatus().state).toBe('processing');
-  expect(shop.button().disabled).toBe(true);
   await checkout.destroy();
 });
+
+test('a cancellation before the continuation begins is not lost', async () => {
+  const { checkout, tx } = await challenge();
+  tx.closeChallenge();
+  shop.button().click();
+  tx.closeChallenge();
+  await tick();
+  expect(tx.continuePayment).toHaveBeenCalledTimes(1);
+  expect(checkout.getStatus().state).toBe('action_required');
+  expect(shop.button().disabled).toBe(false);
+  await checkout.destroy();
+});
+
+test('a continuation that hangs returns the button and is never doubled', async () => {
+  const { checkout, tx } = await challenge();
+  const opening = deferred();
+  tx.continuePayment.mockReturnValueOnce(opening.promise);
+  tx.closeChallenge();
+  shop.button().click();
+  await tick(30000);
+  expect(checkout.getStatus().state).toBe('action_required');
+  expect(shop.button().disabled).toBe(false);
+  shop.button().click();
+  await tick();
+  expect(tx.continuePayment).toHaveBeenCalledTimes(1);
+  expect(checkout.getStatus().state).toBe('processing');
+  opening.reject(Error('closed'));
+  await tick();
+  expect(checkout.getStatus().state).toBe('action_required');
+  shop.button().click();
+  await tick();
+  expect(tx.continuePayment).toHaveBeenCalledTimes(2);
+  expect(checkout.getStatus().state).toBe('processing');
+  await checkout.destroy();
+});
+
+test.each(['status-change', 'loader-change'] as const)(
+  'a challenge reopened from a %s listener keeps its loader',
+  async event => {
+    const { checkout, tx } = await challenge();
+    let reopened = false;
+    checkout.on(event, (value: unknown) => {
+      if (reopened || (value !== 'action_required' && value !== false)) return;
+      reopened = true;
+      shop.button().click();
+    });
+    tx.closeChallenge();
+    await tick();
+    expect(reopened).toBe(true);
+    expect(tx.continuePayment).toHaveBeenCalledTimes(1);
+    expect(shop.observe()).toEqual([
+      ['loader', false],
+      ['loader', true],
+    ]);
+    expect(checkout.getStatus().state).toBe('processing');
+    expect(message()).toBe('');
+    expect(shop.button().disabled).toBe(true);
+    await checkout.destroy();
+  }
+);
 
 test.each(['succeeded', 'failed', 'cancelled'])(
   'Billing settles a payment left at a closed challenge: %s',

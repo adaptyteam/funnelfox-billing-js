@@ -51,7 +51,9 @@ export class Card {
   private ack?: (ok: boolean) => void;
   private payment?: Payment;
   private changedEmail?: string;
-  private reopening?: symbol;
+  private continuation?: Promise<void>;
+  private opening = false;
+  private interrupted = false;
 
   constructor(
     private client: APIClient,
@@ -205,30 +207,46 @@ export class Card {
   // Yuno cannot cancel a payment that waits for the bank, so the buyer can only return to it.
   private pause() {
     if (this.phase !== 'submitted') return;
+    // Yuno does not say which window a cancellation belongs to, and it can repeat the one of the previous window.
+    if (this.opening) {
+      this.interrupted = true;
+      return;
+    }
     this.phase = 'paused';
-    this.reopening = undefined;
     this.slots.forEach(slot => slot.setAttribute('inert', ''));
     this.setDisabled(this.disabled);
-    this.hooks.paused();
     this.releaseLoader();
+    // A loader listener can reopen the challenge or destroy the checkout.
+    if (this.phase !== 'paused') return;
+    this.hooks.paused();
     void this.payment.check();
   }
 
   private reopenChallenge() {
-    const tx = this.tx;
-    const reopening = Symbol('challenge');
-    this.reopening = reopening;
     this.phase = 'submitted';
+    this.opening = true;
+    this.interrupted = false;
     this.setDisabled(this.disabled);
     this.loading = true;
     this.hooks.loading(true);
-    if (this.tx !== tx) return;
+    if (this.phase !== 'submitted') return;
     void this.payment.resume();
-    void Promise.resolve()
-      .then(() => tx.continuePayment())
-      .catch(() => {
-        if (this.reopening === reopening) this.pause();
+    void this.continueChallenge();
+  }
+
+  private async continueChallenge() {
+    await Promise.resolve();
+    if (this.phase !== 'submitted') return;
+    try {
+      this.continuation ??= this.tx.continuePayment().finally(() => {
+        this.continuation = undefined;
       });
+      await withTimeout(this.continuation, 30000);
+    } catch {
+      this.interrupted = true;
+    }
+    this.opening = false;
+    if (this.interrupted) this.pause();
   }
 
   private press = (event: Event) => {
