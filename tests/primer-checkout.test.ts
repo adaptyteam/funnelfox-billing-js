@@ -1326,6 +1326,30 @@ describe('a buyer who leaves for the bank page and comes back', () => {
     expect(next.continuePaymentCreation).toHaveBeenCalledTimes(1);
   });
 
+  test('an approval lost after its attempt ended keeps iDEAL of the others out until Primer has left', async () => {
+    const { first, second } = await renderTwoCheckouts();
+    const leaving = holdTimers(10000);
+    const { held, release } = holdAnswers('/v1/checkout/approve_payment');
+    await beginPayment(first.checkout, 'ADYEN_IDEAL');
+    const lateApproval = requestApproval(first.checkout);
+    await until(() => held.length > 0);
+    dispatch(
+      'primer:payment-cancel',
+      { paymentMethodType: 'ADYEN_IDEAL' },
+      false,
+      first.checkout
+    );
+    release();
+    held[0]({ status: 'error', error: [{ msg: 'Timed out' }] });
+    await lateApproval;
+    const refused = await beginPayment(second.checkout, 'ADYEN_IDEAL');
+    expect(refused.continuePaymentCreation).not.toHaveBeenCalled();
+
+    leaving.run();
+    const next = await beginPayment(second.checkout, 'ADYEN_IDEAL');
+    expect(next.continuePaymentCreation).toHaveBeenCalledTimes(1);
+  });
+
   test('an approval that never ends stops keeping iDEAL out', async () => {
     const { first, second } = await renderTwoCheckouts();
     const givingUp = holdTimers(90000);

@@ -539,10 +539,11 @@ class SharedCheckout {
       // eslint-disable-next-line no-console
       console.warn('Primer Checkout continueFlow failed', error);
     }
-    // While its attempt is open, the attempt itself keeps other iDEAL payments out.
-    if (this.attempt === attempt || attempt?.approvalError) {
+    if (this.attempt === attempt) {
+      // The attempt itself keeps other iDEAL payments out from here on.
       hold?.release();
     } else {
+      // Even after an error: our backend may have approved a request whose answer was lost.
       hold?.releaseLater();
     }
   }
