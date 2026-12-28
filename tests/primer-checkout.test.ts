@@ -1228,8 +1228,41 @@ describe('a buyer who leaves for the bank page and comes back', () => {
     expect(savedOrder()).toMatchObject({ orderId: 'order-2' });
   });
 
+  /** Timers of this length wait until the test runs them. */
+  function holdTimers(delay: number) {
+    const start = window.setTimeout;
+    const waiting = new Map<number, () => void>();
+    const clear = window.clearTimeout;
+    let lastId = -1;
+    jest.spyOn(window, 'setTimeout').mockImplementation(((
+      run: () => void,
+      ms?: number
+    ) => {
+      if (ms !== delay) {
+        return start(run, ms);
+      }
+      waiting.set(lastId, run);
+      lastId -= 1;
+      return lastId + 1;
+    }) as typeof window.setTimeout);
+    jest.spyOn(window, 'clearTimeout').mockImplementation(id => {
+      waiting.delete(id as number);
+      clear(id);
+    });
+    return {
+      waiting,
+      run: () => {
+        for (const [id, callback] of [...waiting]) {
+          waiting.delete(id);
+          callback();
+        }
+      },
+    };
+  }
+
   test('an approval that arrives after its attempt ended does not replace the order of another checkout', async () => {
     const { first, second } = await renderTwoCheckouts();
+    const leaving = holdTimers(10000);
     const { held, release } = holdAnswers('/v1/checkout/approve_payment');
     await beginPayment(first.checkout, 'ADYEN_IDEAL');
     const lateApproval = requestApproval(first.checkout);
@@ -1251,10 +1284,74 @@ describe('a buyer who leaves for the bank page and comes back', () => {
     await lateApproval;
     expect(savedOrder()).toBeNull();
 
+    // Primer writes its redirect key and leaves only after the approval is answered.
+    const early = await beginPayment(second.checkout, 'ADYEN_IDEAL');
+    expect(early.continuePaymentCreation).not.toHaveBeenCalled();
+    const again = await beginPayment(first.checkout, 'ADYEN_IDEAL');
+    expect(again.continuePaymentCreation).not.toHaveBeenCalled();
+    leaving.run();
+
     approveNextOrder();
     const next = await pay(second.checkout, 'ADYEN_IDEAL');
     expect(next.continuePaymentCreation).toHaveBeenCalledTimes(1);
     expect(savedOrder()).toMatchObject({ orderId: 'order-2' });
+  });
+
+  test('a checkout destroyed during its approval keeps iDEAL of the others out until Primer has left', async () => {
+    const { first, second } = await renderTwoCheckouts();
+    const leaving = holdTimers(10000);
+    const { held, release } = holdAnswers('/v1/checkout/approve_payment');
+    await beginPayment(first.checkout, 'ADYEN_IDEAL');
+    const lateApproval = requestApproval(first.checkout);
+    await until(() => held.length > 0);
+    dispatch(
+      'primer:payment-cancel',
+      { paymentMethodType: 'ADYEN_IDEAL' },
+      false,
+      first.checkout
+    );
+    await first.method.destroy?.();
+    release();
+    held[0](paymentData({ checkout_status: 'processing' }));
+    await lateApproval;
+    await until(() => leaving.waiting.size > 0);
+
+    const refused = await beginPayment(second.checkout, 'ADYEN_IDEAL');
+    expect(refused.continuePaymentCreation).not.toHaveBeenCalled();
+
+    leaving.run();
+    expect(first.checkout.isConnected).toBe(false);
+    approveNextOrder();
+    const next = await pay(second.checkout, 'ADYEN_IDEAL');
+    expect(next.continuePaymentCreation).toHaveBeenCalledTimes(1);
+  });
+
+  test('an approval that never ends stops keeping iDEAL out', async () => {
+    const { first, second } = await renderTwoCheckouts();
+    const givingUp = holdTimers(90000);
+    const { held, release } = holdAnswers('/v1/checkout/approve_payment');
+    await beginPayment(first.checkout, 'ADYEN_IDEAL');
+    dispatch(
+      'primer:payment-approval-required',
+      { paymentAttemptId: 'att-1', continueFlow: jest.fn() },
+      false,
+      first.checkout
+    );
+    await until(() => held.length > 0);
+    dispatch(
+      'primer:payment-cancel',
+      { paymentMethodType: 'ADYEN_IDEAL' },
+      false,
+      first.checkout
+    );
+    release();
+    const refused = await beginPayment(second.checkout, 'ADYEN_IDEAL');
+    expect(refused.continuePaymentCreation).not.toHaveBeenCalled();
+
+    givingUp.run();
+    approveNextOrder();
+    const next = await pay(second.checkout, 'ADYEN_IDEAL');
+    expect(next.continuePaymentCreation).toHaveBeenCalledTimes(1);
   });
 
   test('after a failed bank payment the buyer pays again on the order of the new session', async () => {
