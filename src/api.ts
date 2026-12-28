@@ -848,13 +848,15 @@ export async function getAvailablePaymentMethods(params: {
     }
 
     return await new Promise<PaymentMethod[]>((resolve, reject) => {
-      const primerWrapper = new PrimerWrapper(excludedMethods);
+      const primerWrapper = new PrimerWrapper();
       primerWrapper
         .initializeHeadlessCheckout(clientToken, {
           onTokenizeSuccess: () => {},
           onResumeSuccess: () => {},
           onAvailablePaymentMethodsLoad: methods => {
-            resolve(methods);
+            resolve(
+              methods.filter(method => !excludedMethods.includes(method))
+            );
             primerWrapper.destroy();
           },
           //fix of lose prefer_vault option

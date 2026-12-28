@@ -54,7 +54,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
   private applePayOptions?: CheckoutOptions['applePay'];
   private availableMethods: PaymentMethod[] = [];
   private paymentMethodsInterfaces?: PaymentMethodInterface[] = [];
-  private static readonly headlessManager = new HeadlessManager();
+  private readonly headlessManager = new HeadlessManager();
 
   constructor(private readonly excludedMethods: PaymentMethod[] = []) {}
 
@@ -71,14 +71,10 @@ class PrimerWrapper implements PrimerWrapperInterface {
   }
 
   /**
-   * Loads Primer SDK if not already available
+   * Loads Primer SDK unless it is ready; a script on the page may still lack its stylesheet, which the loader knows
    * @param version - Optional version to load (uses default if not specified)
    */
   async ensurePrimerLoaded(version?: string): Promise<void> {
-    if (this.isPrimerAvailable()) {
-      return;
-    }
-
     try {
       await loadPrimerSDK(version);
     } catch (error) {
@@ -105,7 +101,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
   ) {
     await this.ensurePrimerLoaded();
     this.applePayOptions = options.applePay;
-    this.currentHeadless = PrimerWrapper.headlessManager.getOrCreate(
+    this.currentHeadless = this.headlessManager.getOrCreate(
       clientToken,
       options,
       method
@@ -754,7 +750,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
 
   async destroy() {
     if (this.currentHeadless) {
-      PrimerWrapper.headlessManager.remove(this.currentHeadless);
+      this.headlessManager.remove(this.currentHeadless);
       this.currentHeadless = null;
     }
     if (this.destroyCallbacks) {

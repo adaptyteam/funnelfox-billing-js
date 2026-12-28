@@ -18,6 +18,16 @@ const INTEGRITY_HASHES: Record<string, { js: string; css?: string }> = {
 
 let loadingPromise: Promise<void> | null = null;
 let isLoaded = false;
+// From then on window.Primer may come from our own script, whose stylesheet can still be missing.
+let hasRequestedAssets = false;
+
+function isPrimerOnWindow(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    !!window.Primer &&
+    typeof window.Primer.createHeadless === 'function'
+  );
+}
 
 /**
  * Waits for window.Primer to be available
@@ -27,11 +37,7 @@ function waitForPrimer(timeout = 10000): Promise<void> {
     const startTime = Date.now();
 
     const check = () => {
-      if (
-        typeof window !== 'undefined' &&
-        window.Primer &&
-        typeof window.Primer.createHeadless === 'function'
-      ) {
+      if (isPrimerOnWindow()) {
         resolve();
         return;
       }
@@ -67,11 +73,7 @@ export async function loadPrimerSDK(version?: string): Promise<void> {
   }
 
   // Check if Primer is already available (user may have loaded it manually)
-  if (
-    typeof window !== 'undefined' &&
-    window.Primer &&
-    typeof window.Primer.createHeadless === 'function'
-  ) {
+  if (!hasRequestedAssets && isPrimerOnWindow()) {
     isLoaded = true;
     return;
   }
@@ -82,6 +84,7 @@ export async function loadPrimerSDK(version?: string): Promise<void> {
 
   const hashes = INTEGRITY_HASHES[ver];
 
+  hasRequestedAssets = true;
   loadingPromise = (async () => {
     const assets = new AbortController();
     const timer = setTimeout(
@@ -97,13 +100,15 @@ export async function loadPrimerSDK(version?: string): Promise<void> {
           crossOrigin: 'anonymous',
           signal: assets.signal,
         }),
-        loadScript({
-          src: jsUrl,
-          integrity: hashes?.js,
-          crossOrigin: 'anonymous',
-          appendTo: 'head',
-          signal: assets.signal,
-        }),
+        isPrimerOnWindow()
+          ? undefined
+          : loadScript({
+              src: jsUrl,
+              integrity: hashes?.js,
+              crossOrigin: 'anonymous',
+              appendTo: 'head',
+              signal: assets.signal,
+            }),
       ]);
       clearTimeout(timer);
 
@@ -136,4 +141,5 @@ export function isPrimerLoaded(): boolean {
 export function resetPrimerLoader(): void {
   loadingPromise = null;
   isLoaded = false;
+  hasRequestedAssets = false;
 }

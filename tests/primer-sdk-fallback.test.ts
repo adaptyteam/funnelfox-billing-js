@@ -254,24 +254,31 @@ describe('choosing the Primer SDK of the page', () => {
         );
       const url = (asset: HTMLScriptElement | HTMLLinkElement) =>
         asset instanceof HTMLScriptElement ? asset.src : asset.href;
+      const finishLoading = (loaded: ReturnType<typeof assets>) =>
+        loaded.forEach(asset => {
+          if (asset instanceof HTMLScriptElement) {
+            (window as unknown as { Primer: unknown }).Primer = {
+              createHeadless: jest.fn(),
+            };
+          }
+          asset.dispatchEvent(new Event('load'));
+        });
 
       const failed = choosePrimerSdk('org');
       failed.catch(() => undefined);
       await jest.advanceTimersByTimeAsync(0);
       expect(assets()).toHaveLength(2);
-      assets()
-        .filter(asset => !url(asset).endsWith(hanging))
-        .forEach(asset => asset.dispatchEvent(new Event('load')));
+      finishLoading(assets().filter(asset => !url(asset).endsWith(hanging)));
       await jest.advanceTimersByTimeAsync(PRIMER_LEGACY_LOAD_TIMEOUT_MS);
       await expect(failed).rejects.toThrow('Failed to load Primer Checkout');
       expect(assets().some(asset => url(asset).endsWith(hanging))).toBe(false);
 
       const retried = choosePrimerSdk('org');
       await jest.advanceTimersByTimeAsync(0);
-      (window as unknown as { Primer: unknown }).Primer = {
-        createHeadless: jest.fn(),
-      };
-      assets().forEach(asset => asset.dispatchEvent(new Event('load')));
+      expect(
+        assets().filter(asset => url(asset).endsWith(hanging))
+      ).toHaveLength(1);
+      finishLoading(assets());
       await jest.advanceTimersByTimeAsync(0);
       await expect(retried).resolves.toMatchObject({ sdk: 'legacy' });
       assets().forEach(asset => asset.remove());
@@ -549,6 +556,106 @@ describe('a primer_sdk=checkout session on checkout-web v2', () => {
     await checkout.destroy();
   });
 
+  test('two checkouts of one session each show their buttons and get their own payment', async () => {
+    legacySdk.mockImplementation(async () => {
+      (window as unknown as { Primer: unknown }).Primer = {
+        createHeadless: async (
+          _token: string,
+          options: {
+            onTokenizeSuccess: (data: unknown, handler: unknown) => unknown;
+            onAvailablePaymentMethodsLoad: (items: unknown[]) => void;
+          }
+        ) => ({
+          start: async () =>
+            options.onAvailablePaymentMethodsLoad([{ type: 'PAYPAL' }]),
+          createPaymentMethodManager: async () => ({
+            createButton: () => {
+              const button = document.createElement('button');
+              button.onclick = () =>
+                options.onTokenizeSuccess(
+                  { token: 'paypal-token' },
+                  {
+                    handleSuccess: jest.fn(),
+                    handleFailure: jest.fn(),
+                    continueWithNewClientToken: jest.fn(),
+                  }
+                );
+              return {
+                render: async (node: HTMLElement) => node.appendChild(button),
+                setDisabled: jest.fn(),
+                clean: () => button.remove(),
+              };
+            },
+          }),
+        }),
+      };
+    });
+    const session = (global.fetch as jest.Mock).getMockImplementation()!;
+    (global.fetch as jest.Mock).mockImplementation(async url =>
+      String(url).includes('create_payment')
+        ? {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'success',
+              data: {
+                checkout_status: 'succeeded',
+                order_id: `order-${userSeq}`,
+              },
+            }),
+          }
+        : session()
+    );
+    const options = methodOptions();
+    const mount = (name: string, onSuccess: () => void) => {
+      const container = document.createElement('div');
+      container.id = name;
+      container.innerHTML = ['number', 'expiry', 'cvv', 'pay']
+        .concat(['paypal', 'google', 'apple'])
+        .map(part => `<div id="${name}-${part}"></div>`)
+        .join('');
+      document.body.appendChild(container);
+      return createCheckout({
+        orgId: options.orgId,
+        apiConfig: { baseUrl: options.baseUrl },
+        priceId: options.priceId,
+        customer: { externalId: options.externalId, email: 'a@b.test' },
+        container: `#${name}`,
+        cardSelectors: {
+          cardNumber: `#${name}-number`,
+          expiryDate: `#${name}-expiry`,
+          cvv: `#${name}-cvv`,
+          button: `#${name}-pay`,
+        },
+        paymentButtonSelectors: {
+          paypal: `#${name}-paypal`,
+          googlePay: `#${name}-google`,
+          applePay: `#${name}-apple`,
+        },
+        onSuccess,
+      });
+    };
+    const firstPaid = jest.fn();
+    const secondPaid = jest.fn();
+
+    const [first, second] = await Promise.all([
+      mount('first', firstPaid),
+      mount('second', secondPaid),
+    ]);
+    const buttons = (name: string) =>
+      document.querySelectorAll<HTMLButtonElement>(`#${name}-paypal button`);
+
+    expect(second.orderId).toBe(first.orderId);
+    expect(buttons('first')).toHaveLength(1);
+    expect(buttons('second')).toHaveLength(1);
+    await first.destroy();
+    buttons('second')[0].click();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(secondPaid).toHaveBeenCalledTimes(1);
+    expect(firstPaid).not.toHaveBeenCalled();
+    await second.destroy();
+  });
+
   test('a group destroyed while the module loads renders nothing and sends no crash report', async () => {
     let fail: (error: Error) => void = () => undefined;
     ownHost.mockImplementation(
@@ -598,5 +705,27 @@ describe('a primer_sdk=checkout session on checkout-web v2', () => {
         '/sdk_report/org/ready',
       ],
     ]);
+  });
+
+  test('getAvailablePaymentMethods is empty when v2 offers only iDEAL', async () => {
+    installLegacyPrimer(['ADYEN_IDEAL']);
+
+    await expect(
+      getAvailablePaymentMethods({
+        orgId: 'org',
+        baseUrl: 'https://billing.test',
+      })
+    ).resolves.toEqual([]);
+  });
+
+  test('getAvailablePaymentMethods still fails when v2 offers nothing', async () => {
+    installLegacyPrimer([]);
+
+    await expect(
+      getAvailablePaymentMethods({
+        orgId: 'org',
+        baseUrl: 'https://billing.test',
+      })
+    ).rejects.toThrow('Failed to create Primer headless checkout');
   });
 });
