@@ -255,7 +255,8 @@ export function releaseRedirectReturn(owner: object, finished: boolean) {
       removeReturnToken();
       return;
     }
-    // A router may have put the return of another payment in the address meanwhile: it is for whoever waits.
+    // A router may have put the return of another payment in the address meanwhile: it is for whoever waits. With
+    // no other checkout waiting it stays in the address until the page is loaded again.
     if (!current) {
       return;
     }
