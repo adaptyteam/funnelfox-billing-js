@@ -1242,10 +1242,18 @@ describe('a buyer who leaves for the bank page and comes back', () => {
     );
 
     release();
-    approveNextOrder();
-    await pay(second.checkout, 'ADYEN_IDEAL');
-    held[0](paymentData({ checkout_status: 'processing' }));
+    // Primer may still send the first payment to the bank once its approval is answered.
+    const refused = await beginPayment(second.checkout, 'ADYEN_IDEAL');
+    expect(refused.continuePaymentCreation).not.toHaveBeenCalled();
+    held[0](
+      paymentData({ checkout_status: 'processing', order_id: 'order-late' })
+    );
     await lateApproval;
+    expect(savedOrder()).toBeNull();
+
+    approveNextOrder();
+    const next = await pay(second.checkout, 'ADYEN_IDEAL');
+    expect(next.continuePaymentCreation).toHaveBeenCalledTimes(1);
     expect(savedOrder()).toMatchObject({ orderId: 'order-2' });
   });
 

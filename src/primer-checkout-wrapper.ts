@@ -132,6 +132,7 @@ class SharedCheckout {
   /** A payment stopped with an error already reported: Primer's failure event that follows says nothing new. */
   private reportedAbort?: PaymentMethod;
   private attempt?: PaymentAttempt;
+  private redirectApprovals = 0;
   /** Whoever finishes a bank return or changes the session: until they are done nothing else is paid. */
   private readonly holders = new Set<object>();
 
@@ -366,8 +367,12 @@ class SharedCheckout {
     return !!this.attempt;
   }
 
-  get payingMethod() {
-    return this.attempt?.method;
+  /** An attempt can end while its approval is in flight, and Primer may still leave for the bank after it. */
+  get isRedirectOpen() {
+    return (
+      this.attempt?.method === PaymentMethod.ADYEN_IDEAL ||
+      this.redirectApprovals > 0
+    );
   }
 
   hold(owner: object, held: boolean) {
@@ -478,6 +483,10 @@ class SharedCheckout {
   private async onApprovalRequired(event: CustomEvent<ApprovalDetail>) {
     const { paymentAttemptId, continueFlow } = event.detail;
     const attempt = this.attempt;
+    const isRedirect = attempt?.method === PaymentMethod.ADYEN_IDEAL;
+    if (isRedirect) {
+      this.redirectApprovals += 1;
+    }
     try {
       if (!attempt) {
         throw new PrimerError('No payment method is waiting for this approval');
@@ -497,6 +506,10 @@ class SharedCheckout {
     } catch (error) {
       // eslint-disable-next-line no-console
       console.warn('Primer Checkout continueFlow failed', error);
+    } finally {
+      if (isRedirect) {
+        this.redirectApprovals -= 1;
+      }
     }
   }
 }
@@ -511,9 +524,7 @@ const checkouts = new Map<string, SharedCheckout>();
 function isRedirectOpenElsewhere(checkout: SharedCheckout) {
   return [...checkouts.values()].some(
     other =>
-      other !== checkout &&
-      other.payingMethod === PaymentMethod.ADYEN_IDEAL &&
-      other.element.isConnected
+      other !== checkout && other.isRedirectOpen && other.element.isConnected
   );
 }
 

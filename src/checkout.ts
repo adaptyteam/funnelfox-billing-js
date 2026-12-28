@@ -556,7 +556,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           clientMetadata: { radarSessionId, airwallexDeviceId },
         });
         // A retry after a decline pays a new order.
-        if (response.data?.order_id) {
+        if (response.data?.order_id && isCurrent()) {
           this.orderId = response.data.order_id;
         }
         this.apiClient.processPaymentResponse(response);
@@ -978,7 +978,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   private endSettling(settling: OrderSettling) {
     settling.isSettled = true;
-    this.settling = undefined;
+    if (this.settling === settling) {
+      this.settling = undefined;
+    }
   }
 
   private completeOrder(orderId: string) {
