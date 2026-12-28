@@ -45,6 +45,13 @@ declare global {
 class PrimerWrapper implements PrimerWrapperInterface {
   isInitialized: boolean = false;
   private destroyCallbacks: (() => void)[] = [];
+  private disposed = false;
+  private readonly owner = generateId('legacy_');
+  private disabled = false;
+
+  private ensureLive() {
+    if (this.disposed) throw new PrimerError('Checkout has been destroyed');
+  }
   private currentHeadless: Promise<PrimerHeadlessCheckout> | null = null;
   private applePayOptions?: CheckoutOptions['applePay'];
   private availableMethods: PaymentMethod[] = [];
@@ -93,19 +100,23 @@ class PrimerWrapper implements PrimerWrapperInterface {
     method?: PaymentMethod
   ) {
     await this.ensurePrimerLoaded();
+    this.ensureLive();
     this.applePayOptions = options.applePay;
     this.currentHeadless = PrimerWrapper.headlessManager.getOrCreate(
       clientToken,
       options,
-      method
+      method,
+      this.owner
     );
 
     return this.currentHeadless;
   }
 
   disableButtons(disabled: boolean) {
+    this.disabled = disabled;
     if (!this.paymentMethodsInterfaces) return;
     for (const paymentMethodInterface of this.paymentMethodsInterfaces) {
+      if (this.disposed || this.disabled !== disabled) break;
       paymentMethodInterface.setDisabled(disabled);
     }
   }
@@ -133,8 +144,10 @@ class PrimerWrapper implements PrimerWrapperInterface {
     }
     try {
       const headless = await this.currentHeadless;
+      this.ensureLive();
       const pmManager =
         await headless.createPaymentMethodManager(allowedPaymentMethod);
+      this.ensureLive();
       if (!pmManager) {
         throw new Error('Payment method manager is not available');
       }
@@ -187,23 +200,30 @@ class PrimerWrapper implements PrimerWrapperInterface {
       }
 
       button = pmManager.createButton();
-      await button.render(wrapper, {});
-
       let nativeOverlay: HTMLElement | null = null;
+      const destroy = () => {
+        const index = this.destroyCallbacks.indexOf(destroy);
+        if (index < 0) return;
+        this.destroyCallbacks.splice(index, 1);
+        styleEl.remove();
+        wrapper.remove();
+        nativeOverlay?.remove();
+        button.clean();
+      };
+      this.destroyCallbacks.push(destroy);
+      await button.render(wrapper, {});
+      this.ensureLive();
       if (nativeButtonType) {
         nativeOverlay = await overlayNativeApplePayButton(wrapper, {
           buttonType: nativeButtonType,
           buttonStyle: applePayConfig?.buttonStyle,
         });
+        this.ensureLive();
         if (!nativeOverlay && sheet && hideRuleIndex !== null) {
           sheet.deleteRule(hideRuleIndex);
         }
       }
 
-      this.destroyCallbacks.push(() => {
-        nativeOverlay?.remove();
-        button.clean();
-      });
       onMethodRender(allowedPaymentMethod);
       return {
         setDisabled: (disabled: boolean) => {
@@ -213,11 +233,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
             nativeOverlay.style.opacity = disabled ? '0.5' : '';
           }
         },
-        destroy: () => {
-          styleEl.remove();
-          nativeOverlay?.remove();
-          button.clean();
-        },
+        destroy,
       };
     } catch (error: unknown) {
       onMethodRenderError(allowedPaymentMethod);
@@ -259,7 +275,9 @@ class PrimerWrapper implements PrimerWrapperInterface {
             texts: options.texts,
           }
         );
+        this.ensureLive();
         this.paymentMethodsInterfaces.push(cardInterface);
+        if (this.disabled) cardInterface.setDisabled(true);
         return cardInterface;
       } else {
         const buttonInterface = await this.renderButton(method, {
@@ -267,7 +285,9 @@ class PrimerWrapper implements PrimerWrapperInterface {
           onMethodRenderError: options.onMethodRenderError,
           onMethodRender: options.onMethodRender,
         });
+        this.ensureLive();
         this.paymentMethodsInterfaces.push(buttonInterface);
+        if (this.disabled) buttonInterface.setDisabled(true);
         return buttonInterface;
       }
     } catch (error: unknown) {
@@ -297,8 +317,10 @@ class PrimerWrapper implements PrimerWrapperInterface {
         throw new PrimerError('Headless checkout not found');
       }
       const headless = await this.currentHeadless;
+      this.ensureLive();
       const pmManager =
         await headless.createPaymentMethodManager('PAYMENT_CARD');
+      this.ensureLive();
       if (!pmManager) {
         throw new Error('Payment method manager is not available');
       }
@@ -311,6 +333,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
         if (!pmManager) return false;
 
         const { valid, validationErrors } = await pmManager.validate();
+        if (this.disposed) return false;
         const cardHolderError = isCardholderNameRequired?.()
           ? validationErrors.find(v => v.name === 'cardholderName')?.message
           : null;
@@ -406,13 +429,19 @@ class PrimerWrapper implements PrimerWrapperInterface {
         onHostedInputChange('cvv')
       );
 
+      let submitGeneration = 0;
       const onSubmitHandler = async () => {
+        if (this.disabled || this.disposed) return;
         const isFormValid = await validateForm();
-        if (!isFormValid) {
+        if (!isFormValid || this.disabled || this.disposed) {
           return;
         }
+        // Tokenization can transfer loading to a payment and allow a retry
+        // before Primer settles this submit promise.
+        const generation = ++submitGeneration;
         try {
           onSubmit(true);
+          if (this.disposed) return;
           await pmManager.submit();
         } catch (error: unknown) {
           const primerError = new PrimerError(
@@ -421,31 +450,32 @@ class PrimerWrapper implements PrimerWrapperInterface {
           );
           throw primerError;
         } finally {
-          onSubmit(false);
+          if (!this.disposed && generation === submitGeneration)
+            onSubmit(false);
         }
       };
 
       elements.button?.addEventListener('click', onSubmitHandler);
 
-      await Promise.all([
-        cardNumberInput.render(elements.cardNumber, {
-          placeholder: texts.cardNumberPlaceholder,
-          ariaLabel: texts.cardNumber,
-          style: cardInputStyle || inputStyle,
-        }),
-        expiryInput.render(elements.expiryDate, {
-          placeholder: texts.expiryPlaceholder,
-          ariaLabel: texts.expiryAria,
-          style: cardInputStyle || inputStyle,
-        }),
-        cvvInput.render(elements.cvv, {
-          placeholder: texts.cvvPlaceholder,
-          ariaLabel: texts.cvvAria,
-          style: cardInputStyle || inputStyle,
-        }),
-      ]);
+      const renderInputs = () =>
+        Promise.all([
+          cardNumberInput.render(elements.cardNumber, {
+            placeholder: texts.cardNumberPlaceholder,
+            ariaLabel: texts.cardNumber,
+            style: cardInputStyle || inputStyle,
+          }),
+          expiryInput.render(elements.expiryDate, {
+            placeholder: texts.expiryPlaceholder,
+            ariaLabel: texts.expiryAria,
+            style: cardInputStyle || inputStyle,
+          }),
+          cvvInput.render(elements.cvv, {
+            placeholder: texts.cvvPlaceholder,
+            ariaLabel: texts.cvvAria,
+            style: cardInputStyle || inputStyle,
+          }),
+        ]);
       const onDestroy = () => {
-        pmManager.removeHostedInputs();
         elements.cardholderName?.removeEventListener(
           'input',
           cardHolderOnChange
@@ -460,8 +490,11 @@ class PrimerWrapper implements PrimerWrapperInterface {
         );
         elements.postalCode?.removeEventListener('input', postalCodeOnChange);
         elements.button?.removeEventListener('click', onSubmitHandler);
+        pmManager.removeHostedInputs();
       };
       this.destroyCallbacks.push(onDestroy);
+      await renderInputs();
+      this.ensureLive();
       onMethodRender(PaymentMethod.PAYMENT_CARD);
       return {
         setDisabled: (disabled: boolean) => {
@@ -486,6 +519,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
         },
         submit: () => onSubmitHandler(),
         destroy: () => {
+          if (!this.destroyCallbacks.includes(onDestroy)) return;
           this.destroyCallbacks = this.destroyCallbacks.filter(
             callback => callback !== onDestroy
           );
@@ -513,7 +547,12 @@ class PrimerWrapper implements PrimerWrapperInterface {
         onTokenizeSuccess: this.wrapTokenizeHandler(
           primerOptions.onTokenizeSuccess
         ),
-        onResumeSuccess: this.wrapResumeHandler(primerOptions.onResumeSuccess),
+        // v2 MANUAL copies these functions once. Its overlay promise delivers
+        // one result; look up the action binding when that result arrives.
+        onResumeSuccess: this.wrapResumeHandler((data, handler) =>
+          primerOptions.onResumeSuccess(data, handler)
+        ),
+        onResumeError: error => primerOptions.onResumeError?.(error),
         onAvailablePaymentMethodsLoad:
           this.wrapAvailablePaymentMethodsLoadHandler(
             primerOptions.onAvailablePaymentMethodsLoad
@@ -545,6 +584,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
       paymentMethodOrder,
     } = checkoutRenderOptions;
     await this.initializeHeadlessCheckout(clientToken, checkoutOptions);
+    this.ensureLive();
     onMethodsAvailable?.(this.availableMethods);
     await renderEachMethod(
       methodsToRender(this.availableMethods, paymentMethodOrder),
@@ -578,6 +618,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
         }
       }
     );
+    this.ensureLive();
     this.isInitialized = true;
   }
 
@@ -591,9 +632,6 @@ class PrimerWrapper implements PrimerWrapperInterface {
       } catch (error) {
         // eslint-disable-next-line no-console
         console.error('Error in tokenize handler:', error);
-        primerHandler.handleFailure(
-          'Payment processing failed. Please try again.'
-        );
       }
     };
   }
@@ -605,9 +643,6 @@ class PrimerWrapper implements PrimerWrapperInterface {
       } catch (error) {
         // eslint-disable-next-line no-console
         console.error('Error in resume handler:', error);
-        primerHandler.handleFailure(
-          'Payment processing failed. Please try again.'
-        );
       }
     };
   }
@@ -616,6 +651,7 @@ class PrimerWrapper implements PrimerWrapperInterface {
     onAvailablePaymentMethodsLoad?: (items: PaymentMethod[]) => void
   ) {
     return (items: PaymentMethodInfo[]) => {
+      if (this.disposed) return;
       let isApplePayAvailable = false;
       this.availableMethods = ALLOWED_PAYMENT_METHODS.filter(method => {
         return items.some((item: PaymentMethodInfo) => {
@@ -638,20 +674,17 @@ class PrimerWrapper implements PrimerWrapperInterface {
   }
 
   async destroy() {
+    if (this.disposed) return;
+    this.disposed = true;
     if (this.currentHeadless) {
       PrimerWrapper.headlessManager.remove(this.currentHeadless);
       this.currentHeadless = null;
     }
-    if (this.destroyCallbacks) {
-      try {
-        Promise.all(this.destroyCallbacks.map(destroy => destroy()));
-      } catch (error) {
-        // eslint-disable-next-line no-console
-        console.warn('Error destroying Primer checkout:', error);
-      }
-    }
+    this.paymentMethodsInterfaces = [];
+    const cleanup = [...this.destroyCallbacks].map(async destroy => destroy());
     this.destroyCallbacks = [];
     this.isInitialized = false;
+    await Promise.allSettled(cleanup);
   }
 
   createHandlers(handlers: {
