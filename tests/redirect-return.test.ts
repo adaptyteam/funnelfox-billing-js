@@ -172,6 +172,29 @@ describe('redirect return', () => {
     });
   });
 
+  it('leaves a return token that replaced the claimed one to the checkout waiting for it', () => {
+    sendToBank('org-1', 'order-1');
+    openPage(`?clientToken=${RETURN_TOKEN}`);
+    const retry = jest.fn();
+    expect(claimRedirectReturn('org-1', owner, jest.fn())).not.toBeNull();
+    expect(claimRedirectReturn('org-1', other, retry)).toBeNull();
+
+    sendToBank('org-1', 'order-2', 'pay-2');
+    const secondReturn = token({
+      intent: 'REDIRECTION_END',
+      paymentId: 'pay-2',
+    });
+    openPage(`?step=2&clientToken=${secondReturn}`);
+    releaseRedirectReturn(owner, true);
+
+    expect(currentSearch()).toBe(`?step=2&clientToken=${secondReturn}`);
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(claimRedirectReturn('org-1', other, jest.fn())).toEqual({
+      orderId: 'order-2',
+      clientToken: secondReturn,
+    });
+  });
+
   it('ignores a token that is not a return from the bank', () => {
     sendToBank('org-1', 'order-1');
     const checkoutToken = token({ intent: 'CHECKOUT' });

@@ -536,6 +536,153 @@ test('checkOrderStatus reports a pending order Billing declined as one failure w
   });
 });
 
+/** Holds every answer of the endpoint until it is given by hand; `release` lets the later requests through again. */
+function holdAnswers(endpoint: string) {
+  const respond = (global.fetch as jest.Mock).getMockImplementation()!;
+  const held: ((body: unknown) => void)[] = [];
+  let isHolding = true;
+  (global.fetch as jest.Mock).mockImplementation(
+    async (url: string, options: RequestInit) => {
+      if (!isHolding || !url.includes(endpoint)) {
+        return respond(url, options);
+      }
+      const body = await new Promise(resolve => held.push(resolve));
+      return { ok: true, status: 200, json: async () => body } as Response;
+    }
+  );
+  return {
+    held,
+    release: () => {
+      isHolding = false;
+    },
+  };
+}
+
+describe('a late answer about an order that has already ended', () => {
+  const declined = paymentData({ checkout_status: 'failed' });
+
+  async function renderPending() {
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'processing' })
+    );
+    const callbacks = {
+      onPaymentPending: jest.fn(),
+      onPaymentFail: jest.fn(),
+      onPaymentSuccess: jest.fn(),
+      onLoaderChange: jest.fn(),
+    };
+    const { method } = await renderCard(callbacks);
+    await pay();
+    dispatch('primer:payment-success', { payment: { id: 'pay-1' } });
+    await until(() => callbacks.onPaymentPending.mock.calls.length > 0);
+    const orderStatus = holdAnswers('/v1/checkout/order_status');
+    await until(() => orderStatus.held.length > 0);
+    const { checkOrderStatus } = method as InitializedPaymentMethod;
+    return { ...callbacks, ...orderStatus, checkOrderStatus };
+  }
+
+  /** The buyer pays again, and Billing has not settled the new order yet. */
+  async function payNextOrder(onPaymentPending: jest.Mock) {
+    reply(
+      '/v1/checkout/approve_payment',
+      paymentData({ checkout_status: 'processing', order_id: 'order-2' })
+    );
+    await pay();
+    dispatch('primer:payment-success', { payment: { id: 'pay-2' } });
+    await until(() => onPaymentPending.mock.calls.length > 1);
+    expect(onPaymentPending).toHaveBeenLastCalledWith({ orderId: 'order-2' });
+  }
+
+  async function expectNextOrderPending(
+    page: Awaited<ReturnType<typeof renderPending>>
+  ) {
+    expect(page.onPaymentFail).toHaveBeenCalledTimes(1);
+    expect(page.onLoaderChange).toHaveBeenLastCalledWith(true);
+    await expect(page.checkOrderStatus()).resolves.toBe('processing');
+    reply(
+      '/v1/checkout/order_status',
+      paymentData({ checkout_status: 'succeeded', order_id: 'order-2' })
+    );
+    await expect(page.checkOrderStatus()).resolves.toBe('succeeded');
+    expect(page.onPaymentSuccess.mock.calls).toEqual([
+      [{ orderId: 'order-2', status: 'succeeded' }],
+    ]);
+  }
+
+  test('from the background watch leaves the next order pending', async () => {
+    const page = await renderPending();
+    const check = page.checkOrderStatus();
+    await until(() => page.held.length === 2);
+    page.held[1](declined);
+    await expect(check).resolves.toBe('failed');
+    page.release();
+    await payNextOrder(page.onPaymentPending);
+
+    page.held[0](declined);
+    await flush();
+    await expectNextOrderPending(page);
+  });
+
+  test('from checkOrderStatus neither answers for the next order nor ends it', async () => {
+    const page = await renderPending();
+    const check = page.checkOrderStatus();
+    await until(() => page.held.length === 2);
+    page.held[0](declined);
+    await until(() => page.onPaymentFail.mock.calls.length > 0);
+    page.release();
+    await payNextOrder(page.onPaymentPending);
+
+    await expect(
+      Promise.race([
+        page.checkOrderStatus(),
+        new Promise(resolve => setTimeout(() => resolve('no answer'), 50)),
+      ])
+    ).resolves.toBe('processing');
+    page.held[1](declined);
+    await check;
+    await expectNextOrderPending(page);
+  });
+
+  test('cannot meet another payment: none starts before the order is settled or pending', async () => {
+    const onPaymentFail = jest.fn();
+    const onLoaderChange = jest.fn();
+    await renderCard({ onPaymentFail, onLoaderChange });
+    await pay();
+    const { held } = holdAnswers('/v1/checkout/order_status');
+    dispatch('primer:payment-failure', { payment: { id: 'pay-1' } });
+    await until(() => held.length > 0);
+
+    const next = await beginPayment();
+    expect(next.abortPaymentCreation).toHaveBeenCalledTimes(1);
+    await until(() => onPaymentFail.mock.calls.length > 0);
+    expect(onLoaderChange).toHaveBeenLastCalledWith(true);
+
+    held[0](declined);
+    await until(() => onPaymentFail.mock.calls.length > 1);
+    expect(onLoaderChange).toHaveBeenLastCalledWith(false);
+  });
+
+  test('about a payment Primer never created leaves the loader to the next payment', async () => {
+    const onPaymentFail = jest.fn();
+    const onLoaderChange = jest.fn();
+    const { method } = await renderCard({ onPaymentFail, onLoaderChange });
+    await pay();
+    const { held } = holdAnswers('/v1/checkout/order_status');
+    dispatch('primer:payment-failure', { paymentMethodType: 'PAYMENT_CARD' });
+    await until(() => held.length > 0);
+
+    const next = await beginPayment();
+    expect(next.continuePaymentCreation).toHaveBeenCalledTimes(1);
+    held[0](declined);
+    await until(() => onPaymentFail.mock.calls.length > 0);
+    expect(onLoaderChange).toHaveBeenLastCalledWith(true);
+    await expect(
+      (method as InitializedPaymentMethod).updatePrice('price-2')
+    ).rejects.toThrow('Cannot update price while payment is processing');
+  });
+});
+
 test('a pending order that Billing confirms later is reported as succeeded exactly once', async () => {
   orderStatusSequence(
     'processing',
@@ -1010,6 +1157,96 @@ describe('a buyer who leaves for the bank page and comes back', () => {
     expect(resumeCheckout()).toBeNull();
     expect(savedOrder()).toBeNull();
     expect(window.location.href).toBe('http://localhost/funnel/pay?step=2');
+  });
+
+  /** Two checkouts on one page, each with its own session and order. */
+  async function renderTwoCheckouts() {
+    const first = await renderIdeal();
+    reply('/v1/checkout/create_client_session', {
+      status: 'success',
+      data: { order_id: 'order-2', primer_sdk: 'checkout' },
+    });
+    const onPaymentFail = jest.fn();
+    const second = await renderIdeal({ onPaymentFail });
+    expect(second.checkout).not.toBe(first.checkout);
+    return { first, second, onPaymentFail };
+  }
+
+  function approveNextOrder() {
+    reply(
+      '/v1/checkout/approve_payment',
+      paymentData({ checkout_status: 'processing', order_id: 'order-2' })
+    );
+  }
+
+  test('while one checkout sends its payment to the bank, another one cannot replace its order', async () => {
+    const { first, second, onPaymentFail } = await renderTwoCheckouts();
+    await pay(first.checkout, 'ADYEN_IDEAL');
+
+    const refused = await beginPayment(second.checkout, 'ADYEN_IDEAL');
+    expect(refused.continuePaymentCreation).not.toHaveBeenCalled();
+    expect(onPaymentFail.mock.calls[0][0]).toMatchObject({
+      message:
+        'The previous payment is still processing. Please check back later.',
+    });
+
+    // Primer writes the payment id only now, when it leaves for the bank.
+    window.sessionStorage.setItem(
+      'primer:redirect-flow:pay-ideal',
+      JSON.stringify({ paymentMethod: 'ADYEN_IDEAL' })
+    );
+    window.location.href = `http://localhost/funnel/pay?step=2&clientToken=${returnToken}`;
+    const onPaymentSuccess = jest.fn();
+    await renderIdeal({ onPaymentSuccess });
+    await until(() => resumeCheckout() !== null);
+    dispatch(
+      'primer:payment-success',
+      { payment: { id: 'pay-ideal' } },
+      false,
+      resumeCheckout() as HTMLElement
+    );
+    await until(() => onPaymentSuccess.mock.calls.length > 0);
+    expect(onPaymentSuccess).toHaveBeenCalledWith({
+      orderId: 'order-1',
+      status: 'succeeded',
+    });
+  });
+
+  test('another checkout pays with iDEAL once the first attempt has ended', async () => {
+    const { first, second } = await renderTwoCheckouts();
+    await pay(first.checkout, 'ADYEN_IDEAL');
+    dispatch(
+      'primer:payment-failure',
+      { paymentMethodType: 'ADYEN_IDEAL' },
+      false,
+      first.checkout
+    );
+
+    approveNextOrder();
+    const next = await pay(second.checkout, 'ADYEN_IDEAL');
+    expect(next.continuePaymentCreation).toHaveBeenCalledTimes(1);
+    expect(savedOrder()).toMatchObject({ orderId: 'order-2' });
+  });
+
+  test('an approval that arrives after its attempt ended does not replace the order of another checkout', async () => {
+    const { first, second } = await renderTwoCheckouts();
+    const { held, release } = holdAnswers('/v1/checkout/approve_payment');
+    await beginPayment(first.checkout, 'ADYEN_IDEAL');
+    const lateApproval = requestApproval(first.checkout);
+    await until(() => held.length > 0);
+    dispatch(
+      'primer:payment-cancel',
+      { paymentMethodType: 'ADYEN_IDEAL' },
+      false,
+      first.checkout
+    );
+
+    release();
+    approveNextOrder();
+    await pay(second.checkout, 'ADYEN_IDEAL');
+    held[0](paymentData({ checkout_status: 'processing' }));
+    await lateApproval;
+    expect(savedOrder()).toMatchObject({ orderId: 'order-2' });
   });
 
   test('after a failed bank payment the buyer pays again on the order of the new session', async () => {

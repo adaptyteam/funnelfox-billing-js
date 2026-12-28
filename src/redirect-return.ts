@@ -169,6 +169,7 @@ function removeReturnToken() {
 interface Claim {
   owner: object;
   orderId: string;
+  clientToken: string;
   paymentId: string;
 }
 
@@ -234,7 +235,7 @@ export function claimRedirectReturn(
   if (!saved.paymentId) {
     writeSavedOrder({ ...saved, paymentId: token.paymentId });
   }
-  claim = { owner, orderId: saved.orderId, paymentId: token.paymentId };
+  claim = { owner, orderId: saved.orderId, ...token };
   return { orderId: saved.orderId, clientToken: token.clientToken };
 }
 
@@ -249,8 +250,15 @@ export function releaseRedirectReturn(owner: object, finished: boolean) {
   waiting.clear();
   if (finished) {
     forgetClaimedOrder(released);
-    removeReturnToken();
-    return;
+    const current = returnToken();
+    if (current?.clientToken === released.clientToken) {
+      removeReturnToken();
+      return;
+    }
+    // A router may have put the return of another payment in the address meanwhile: it is for whoever waits.
+    if (!current) {
+      return;
+    }
   }
   for (const retry of retries) {
     retry();

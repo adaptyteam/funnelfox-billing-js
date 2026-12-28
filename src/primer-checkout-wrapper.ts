@@ -30,8 +30,14 @@ import type {
 export interface PrimerCheckoutHooks {
   /** Runs before Primer opens the payment attempt: the last moment the session amount may change. */
   beforePayment(method: PaymentMethod): Promise<void>;
-  /** Returns the order when its payment now waits at the bank's page. */
-  approve(paymentAttemptId: string): Promise<string | undefined>;
+  /**
+   * Returns the order when its payment now waits at the bank's page. `isCurrent` tells whether the attempt is still
+   * open: it may have ended while our backend was answering.
+   */
+  approve(
+    paymentAttemptId: string,
+    isCurrent: () => boolean
+  ): Promise<string | undefined>;
   onSuccess(): void;
   /**
    * `approvalError` is our backend's refusal, if the attempt failed because of it. `paymentCreated` tells whether
@@ -360,6 +366,10 @@ class SharedCheckout {
     return !!this.attempt;
   }
 
+  get payingMethod() {
+    return this.attempt?.method;
+  }
+
   hold(owner: object, held: boolean) {
     if (held) {
       this.holders.add(owner);
@@ -410,7 +420,12 @@ class SharedCheckout {
       return;
     }
     const bankOrder = this.bankOrder;
-    if (this.holders.size > 0 || (bankOrder && !bankOrder.isChecked)) {
+    if (
+      this.holders.size > 0 ||
+      (bankOrder && !bankOrder.isChecked) ||
+      (detail.paymentMethodType === PaymentMethod.ADYEN_IDEAL &&
+        isRedirectOpenElsewhere(this))
+    ) {
       detail.abortPaymentCreation();
       this.reportedAbort = detail.paymentMethodType as PaymentMethod;
       hooks.onRefused(
@@ -467,7 +482,10 @@ class SharedCheckout {
       if (!attempt) {
         throw new PrimerError('No payment method is waiting for this approval');
       }
-      attempt.bankOrderId = await attempt.hooks.approve(paymentAttemptId);
+      attempt.bankOrderId = await attempt.hooks.approve(
+        paymentAttemptId,
+        () => this.attempt === attempt
+      );
     } catch (error) {
       if (attempt) {
         attempt.approvalError = error;
@@ -484,6 +502,20 @@ class SharedCheckout {
 }
 
 const checkouts = new Map<string, SharedCheckout>();
+
+/**
+ * The tab keeps one order for the bank return, and Primer names its payment only as it leaves for the bank, with
+ * nothing in it that points to our order. So one iDEAL attempt at a time: otherwise the payment of one checkout could
+ * be taken for the order another one saved meanwhile. A checkout the host removed from the page never ends its attempt.
+ */
+function isRedirectOpenElsewhere(checkout: SharedCheckout) {
+  return [...checkouts.values()].some(
+    other =>
+      other !== checkout &&
+      other.payingMethod === PaymentMethod.ADYEN_IDEAL &&
+      other.element.isConnected
+  );
+}
 
 function acquireCheckout(clientToken: string, options: CheckoutOptions) {
   let checkout = checkouts.get(clientToken);
