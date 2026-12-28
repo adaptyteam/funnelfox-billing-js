@@ -149,6 +149,8 @@ const CREATE_RESEND_INTERVAL_MS = 5000;
 const CREATE_RESEND_TIMEOUT_MS = 15000;
 // Nothing asks again after the last resend, and it can be the one that charges: Billing gives Primer 20 seconds, twice.
 const LAST_CREATE_RESEND_TIMEOUT_MS = 45000;
+const BUSY_RESUME_ATTEMPTS = 4;
+const BUSY_RESUME_INTERVAL_MS = 2000;
 
 // Redirect resumes can include a Primer paymentId. Use it only to reject a
 // mismatch, never as proof of payment or as a Billing order identifier.
@@ -1382,6 +1384,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     // No resume or close will come for a broken challenge; left open, it would swallow those of the next payment.
     if (op.isActionBroken && op.challenge)
       this.openChallenges.delete(op.challenge);
+    else if (op.challenge) this.watchSettledChallenge(op.challenge);
     this.isApplePaySheetOpen = false;
     try {
       if (outcome === 'succeeded') {
@@ -1410,6 +1413,25 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.updateButtons();
       }
     }
+  }
+
+  /** Billing can settle a payment before Primer finds that its 3DS broke: the challenge is dropped only then. */
+  private watchSettledChallenge(challenge: { paymentId?: string }) {
+    if (this.isDestroyed || !this.openChallenges.has(challenge)) return;
+    const onRejection = (event: PromiseRejectionEvent) => {
+      if (this.openChallenges.has(challenge)) {
+        if (
+          event.reason?.code !== 'THREE_DS_AUTH_FAILED' ||
+          !this.isOnlyPagePayment()
+        )
+          return;
+        this.openChallenges.delete(challenge);
+      }
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+    window.addEventListener('unhandledrejection', onRejection, {
+      signal: this.lifetime.signal,
+    });
   }
 
   private readStatus(
@@ -1558,7 +1580,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
     const resend = async (remaining: number, isBusy = false) => {
       if (this.operation !== op) return;
-      // While Billing answers that a request is still in progress, the charge may be under way.
+      // Once Billing has answered that a request is in progress, the charge may be under way.
       if (remaining === 0 || (Date.now() >= deadline && !isBusy))
         return exhausted();
       const isLast =
@@ -1570,7 +1592,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       if (answer === 'handled') return;
       if (answer === 'limited') return exhausted();
       op.timer = setTimeout(
-        () => void resend(remaining - 1, answer === 'busy'),
+        () => void resend(remaining - 1, isBusy || answer === 'busy'),
         CREATE_RESEND_INTERVAL_MS
       );
     };
@@ -1763,6 +1785,27 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     };
   }
 
+  /** Billing refuses a resume with `lock_busy` before it reaches Primer, so nobody else will finish the payment. */
+  private async sendResume(op: LegacyOperation, resumeToken: string) {
+    const send = () =>
+      this.apiClient.resumePayment({
+        signal: this.lifetime.signal,
+        orderId: op.orderId,
+        resumeToken,
+      });
+    for (let attempt = 1; attempt < BUSY_RESUME_ATTEMPTS; attempt += 1) {
+      try {
+        return await send();
+      } catch (error) {
+        if (!hasErrorCode(error, 'lock_busy')) throw error;
+      }
+      await new Promise(resolve => {
+        op.timer = setTimeout(resolve, BUSY_RESUME_INTERVAL_MS);
+      });
+    }
+    return send();
+  }
+
   private handleResumeSuccess: OnResumeSuccess = async (
     { resumeToken },
     primerHandler
@@ -1784,15 +1827,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       if (this.operation !== op) return;
       let resumeResponse: CreatePaymentResponse;
       try {
-        resumeResponse = await this.apiClient.resumePayment({
-          signal: this.lifetime.signal,
-          orderId: op.orderId,
-          resumeToken,
-        });
+        resumeResponse = await this.sendResume(op, resumeToken);
       } catch (error: unknown) {
         // The payment exists in Primer once 3DS is resumed: a lost answer is
-        // settled by Billing's order status, never shown as a decline. Neither is a busy lock: another request,
-        // most likely this payment's webhook, holds it.
+        // settled by Billing's order status, never shown as a decline. Neither is a lock that stays busy.
         if (isUnknownOutcome(error) || hasErrorCode(error, 'lock_busy')) {
           this.recover(op);
           return;
