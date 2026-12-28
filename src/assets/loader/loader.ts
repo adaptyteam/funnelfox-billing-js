@@ -22,13 +22,8 @@ export const renderLoader = (
   } else {
     loaderContainer.innerHTML = loaderConfig.html;
   }
-};
-
-export const hideLoader = () => {
-  const loaderContainer = document.querySelector(
-    loaderConfig.selectors.loaderContainer
-  );
-  if (loaderContainer) {
-    loaderContainer.remove();
-  }
+  const node = loaderContainer.firstElementChild;
+  return node?.matches(loaderConfig.selectors.loaderContainer)
+    ? node
+    : undefined;
 };
