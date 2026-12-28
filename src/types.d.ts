@@ -291,10 +291,10 @@ export interface CheckoutConfigWithCallbacks extends CheckoutConfig {
   onInitialized?: () => void;
   onSuccess?: (result: PaymentResult) => void;
   /**
-   * The payment went through on Primer but Billing has not confirmed the order yet. It can still succeed or fail:
-   * `onSuccess` or `onPaymentFail` follows once it settles. Until then the checkout keeps its loader and takes no
-   * new payment. The SDK watches the order for 15 minutes; after that it stays pending until `checkOrderStatus`
-   * finds it settled.
+   * Billing has not confirmed the outcome. Do not repay: use `checkOrderStatus`.
+   * Legacy v2 stops loading but keeps payment and group locks after up to 30 seconds of checks
+   * (following a 30-second wait for silent 3DS). A late challenge can still resume.
+   * Primer Checkout keeps loading and watches for 15 minutes after this notification.
    */
   onPending?: (info: PaymentPendingInfo) => void;
   onError?: (error: Error) => void;
@@ -405,7 +405,8 @@ export interface CheckoutInstance {
   setDisabled(disabled: boolean): void;
   /**
    * Asks Billing once more about a payment reported through `onPending`. A settled order goes to `onSuccess` or
-   * the failure callback as usual; `'processing'` means it is still pending. Throws when no payment is pending.
+   * the failure callback as usual (Billing cancellation counts as failed). Legacy v2 shares a single
+   * 5-second status read across callers; uncertainty returns `processing`. Rejects outside pending.
    */
   checkOrderStatus(): Promise<OrderCheckResult>;
 

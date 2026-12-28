@@ -36,7 +36,22 @@ import {
   PENDING_ORDER_POLL_ATTEMPTS,
   PENDING_ORDER_POLL_INTERVAL_MS,
 } from './constants';
-import { CheckoutError, ConfigurationError } from './errors';
+import {
+  APIError,
+  CheckoutError,
+  ConfigurationError,
+  NetworkError,
+} from './errors';
+
+/** The request may have reached Billing: its answer is unknown, not a decline. */
+function isUnknownOutcome(error: unknown): boolean {
+  if (error instanceof NetworkError) return true;
+  if (error instanceof APIError) {
+    const status = error.statusCode;
+    return status == null || status >= 500 || status === 408;
+  }
+  return false;
+}
 import {
   type CheckoutConfigWithCallbacks,
   type PaymentPendingInfo,
@@ -48,7 +63,7 @@ import {
   PaymentButtonSelectors,
   PaymentButtonElements,
   CheckoutOptions,
-  PaymentProcessResult,
+  CreatePaymentResponse,
 } from './types';
 import type {
   OnResumeSuccess,
@@ -59,7 +74,7 @@ import type {
 import { PaymentMethod } from './enums';
 import type { CardSessionFieldConfig, Skin, SkinFactory } from './skins/types';
 import { isTemplateSkin } from './skins/template-names';
-import { renderLoader, hideLoader } from './assets/loader/loader';
+import { renderLoader } from './assets/loader/loader';
 import type {
   CheckoutRenderOptions,
   CreateClientSessionResponse,
@@ -115,6 +130,8 @@ export interface CheckoutGroup {
   scheduleTaxRecalc(): void;
   flushTaxRecalc(): Promise<void>;
   release(checkout: CheckoutInstance): void;
+  isPaying(): boolean;
+  setPaying(checkout: CheckoutInstance, isPaying: boolean): void;
 }
 
 const PAYMENT_CALLBACK_EVENTS = {
@@ -130,10 +147,55 @@ type PaymentCallback = keyof typeof PAYMENT_CALLBACK_EVENTS;
 
 type OrderSettlement = 'succeeded' | 'processing';
 type OrderOutcome = OrderSettlement | 'failed';
+const ACTION_WATCHDOG_MS = 30000;
+const RECOVERY_MS = 30000;
+// A host with no onPending handler gets no explanation for a locked form, so keep the
+// loader and check quietly for longer before giving up.
+const QUIET_RECOVERY_MS = 180000;
+const QUIET_POLL_INTERVAL_MS = 10000;
+const STATUS_READ_MS = 5000;
+
+// Redirect resumes can include a Primer paymentId. Use it only to reject a
+// mismatch, never as proof of payment or as a Billing order identifier.
+function primerPaymentId(token: string): string | undefined {
+  try {
+    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const { paymentId } = JSON.parse(atob(payload));
+    return typeof paymentId === 'string' ? paymentId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// A resume replaces the operation, not the payment lock or its loader.
+type LegacyOperation = {
+  orderId: string;
+  handler?: OnResumeSuccessHandler | OnTokenizeSuccessHandler;
+  phase: 'sending' | 'action' | 'polling' | 'pending';
+  resumed: boolean;
+  notified: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  cancelRead?: () => void;
+  read?: Promise<OrderOutcome>;
+  // Primer's own 3DS failure is a page-wide rejection with no owner. It only
+  // starts the Billing check early; Billing alone decides the outcome.
+  hint?: (event: PromiseRejectionEvent) => void;
+  // The create_payment answer was lost: the payment may not exist. Billing still reporting it as
+  // processing when recovery ends means nothing will settle without the buyer, so the form opens
+  // again with this error, on the same order (Billing refuses a second charge of a paid order).
+  lostCreate?: unknown;
+};
 type OrderSettlementHandlers = {
   finish: () => void;
   releaseLoader: () => void;
 };
+
+// Billing cancels the pending payment of an order when another payment starts on it, and a
+// funnel mounts card and wallets as separate checkouts (separate groups or bare initMethod)
+// that may share the cached order and client session, or hold their own for the same buyer.
+// Lock across the whole page, not per group, by order, session and buyer.
+const pagePayers = new Map<string, CheckoutInstance>();
+const pageCheckouts = new Set<CheckoutInstance>();
 
 class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   id: string;
@@ -183,6 +245,20 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
   private isApplePaySheetOpen = false;
+  private isPaymentRunning = false;
+  private operation?: LegacyOperation;
+  private readonly lifetime = new AbortController();
+  private submitting = false;
+  private paymentLoading = false;
+  private initializingLoader?: Element;
+  private legacyOptions?: CheckoutOptions;
+  private readonly openChallenges = new Set<{ paymentId?: string }>();
+  private readonly consumedResumes = new Set<string>();
+  private readonly consumedErrors = new WeakSet<object>();
+  private canReportTokenizeFailure = true;
+  private disposeMethod?: () => void;
+  private isLockedByGroup = false;
+  private payerKeys: string[] = [];
   private shouldApplySessionCardholderNameConfig: boolean;
   private cardSessionFieldConfig: CardSessionFieldConfig = {};
   private isTelemetryEnabled = false;
@@ -205,6 +281,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     super();
     this.group = config.group;
     this.id = generateId('checkout_');
+    pageCheckouts.add(this);
     this.orgId = config.orgId;
     this.baseUrl = config.baseUrl;
     this.region = config.region;
@@ -289,28 +366,36 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   }
 
   async initialize(): Promise<this> {
+    this._ensureNotDestroyed();
     try {
       // The loader is prepended to the integrator's container, so structural selectors must resolve before it.
       const customElements = this.resolveCustomSelectorElements();
       this.showInitializingLoader();
       this._setState('initializing');
+      this._ensureNotDestroyed();
 
       await this.createSession();
+      this._ensureNotDestroyed();
       await this._initializePrimerCheckout(customElements);
-      this._setState('ready');
+      this._ensureNotDestroyed();
+      if (!this.isPaymentRunning) this._setState('ready');
+      this._ensureNotDestroyed();
       if (this.isTaxEnabled()) {
         this.emitSessionTaxEstimate();
       }
+      this._ensureNotDestroyed();
       this.startUnhandledTelemetry();
       this.checkoutConfig?.onInitialized?.();
       return this;
     } catch (error) {
+      if (this.isDestroyed) throw error;
       this._setState('error');
+      if (this.isDestroyed) throw error;
       renderError(this.checkoutConfig.container, error?.response?.req_id);
       this.emit(EVENTS.ERROR, error as Error);
       throw error;
     } finally {
-      this.hideInitializingLoader();
+      if (!this.isDestroyed) this.hideInitializingLoader();
     }
   }
 
@@ -343,6 +428,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       ? await this.group.session(this.sessionParams())
       : await sessionService.createSession(this.sessionParams());
 
+    this._ensureNotDestroyed();
     const sessionResponse = response as CachedClientSessionResponse;
     if (response.data?.stripe_public_key && !sessionResponse.radarSessionId) {
       const stripePublicKey = response.data.stripe_public_key;
@@ -576,6 +662,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
    * success or failure callbacks; an order still processing stays pending.
    */
   async checkOrderStatus(): Promise<OrderOutcome> {
+    const op = this.operation;
+    // Also while the SDK still checks on its own (a host with no onPending handler).
+    if (op?.phase === 'pending' || op?.phase === 'polling')
+      return this.readStatus(op, STATUS_READ_MS);
     const settlement = this.pendingSettlement;
     if (!this.isOrderPending || !settlement) {
       throw new CheckoutError('No payment is waiting for confirmation');
@@ -770,6 +860,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     inputName: 'emailAddress' | 'countryCode' | 'postalCode',
     value: string
   ) => {
+    if (
+      this.isDestroyed ||
+      this.isPaymentRunning ||
+      this.isLockedByGroup ||
+      this.isLockedByPage()
+    )
+      return;
     if (inputName === 'emailAddress') {
       this.cardEmailAddress = value?.trim() || undefined;
       return;
@@ -922,6 +1019,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       return;
     }
     this.notifyTaxPending();
+    if (this.isDestroyed) return;
     this.taxRecalcDebounce = setTimeout(
       this.runTaxRecalc,
       TAX_RECALC_DEBOUNCE_MS
@@ -1053,6 +1151,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       paymentMethodOrder = this.checkoutConfig.paymentMethodOrder;
       const defaultSkinCheckoutOptions =
         await this.getDefaultSkinCheckoutOptions();
+      this._ensureNotDestroyed();
       if (
         !defaultSkinCheckoutOptions.cardElements ||
         !defaultSkinCheckoutOptions.paymentButtonElements
@@ -1091,6 +1190,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       checkoutOptions = this.getCheckoutOptions({});
     }
     checkoutOptions = this.mergeApplePayCollectingEmailOptions(checkoutOptions);
+    this.legacyOptions = checkoutOptions;
     await this.primerWrapper.renderCheckout(
       this.clientToken as string,
       checkoutOptions,
@@ -1112,14 +1212,18 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         paymentMethodOrder,
       }
     );
+    // Rendered while another checkout pays this order: start disabled.
+    if (this.isLockedByPage()) this.updateButtons();
   }
 
   private handleMethodRender = (method: PaymentMethod) => {
+    if (this.isDestroyed) return;
     this.reportLoad('ready', method);
     this.emit(EVENTS.METHOD_RENDER, method);
   };
 
   private handleMethodRenderError = (method: PaymentMethod) => {
+    if (this.isDestroyed) return;
     this.reportLoad('failed', method);
     this.emit(EVENTS.METHOD_RENDER_ERROR, method);
   };
@@ -1150,88 +1254,437 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   }
 
   private handleSubmit = (isSubmitting: boolean) => {
+    if (this.isDestroyed || this.submitting === isSubmitting) return;
+    if (isSubmitting && this.isPaymentRefused()) return;
+    this.submitting = isSubmitting;
     this.onLoaderChangeWithRace(isSubmitting);
-    this._setState(isSubmitting ? 'processing' : 'ready');
+    // Primer ends the submit once the card is tokenized, while the payment itself is still running.
+    if (!this.isPaymentRunning) {
+      this._setState(isSubmitting ? 'processing' : 'ready');
+    }
   };
+
+  /** Billing cancels a payment in progress when another one starts, so only one may run at a time. */
+  private setPaymentRunning(isRunning: boolean) {
+    if (isRunning && this.isDestroyed) {
+      return;
+    }
+    if (this.isPaymentRunning !== isRunning) {
+      this.isPaymentRunning = isRunning;
+      this.group?.setPaying(this, isRunning);
+    }
+    if (isRunning) this.claimPage();
+    else this.releasePage();
+  }
+
+  private pageKeys(): string[] {
+    const externalId = this.checkoutConfig.customer?.externalId;
+    return [
+      this.orderId && `order:${this.orderId}`,
+      this.clientToken && `session:${this.clientToken}`,
+      // Card and wallets of one funnel can hold different orders and sessions: the buyer is what they share.
+      externalId && `customer:${this.orgId}:${externalId}`,
+    ].filter((key): key is string => !!key);
+  }
+
+  /** Registers this payment's order and client session page-wide; call again when they change. */
+  private claimPage() {
+    let changed = false;
+    for (const key of this.pageKeys()) {
+      if (pagePayers.has(key)) continue;
+      pagePayers.set(key, this);
+      this.payerKeys.push(key);
+      changed = true;
+    }
+    if (changed) CheckoutInstance.refreshPage();
+  }
+
+  private releasePage() {
+    if (!this.payerKeys.length) return;
+    for (const key of this.payerKeys) {
+      if (pagePayers.get(key) === this) pagePayers.delete(key);
+    }
+    this.payerKeys = [];
+    CheckoutInstance.refreshPage();
+  }
+
+  private static refreshPage() {
+    pageCheckouts.forEach(checkout => checkout.updateButtons());
+  }
+
+  /** Another checkout on the page pays the same order or client session. */
+  private isLockedByPage(): boolean {
+    return this.pageKeys().some(key => {
+      const payer = pagePayers.get(key);
+      return !!payer && payer !== this;
+    });
+  }
+
+  private isPaymentRefused(): boolean {
+    return (
+      this.isDestroyed ||
+      this.isPaymentRunning ||
+      !!this.group?.isPaying() ||
+      this.isLockedByPage()
+    );
+  }
+
+  /** Blocks this method while another method of its group pays. */
+  setLockedByGroup(isLocked: boolean) {
+    this.isLockedByGroup = isLocked;
+    this.updateButtons();
+  }
+
+  private updateButtons() {
+    if (this.isDestroyed) return;
+    try {
+      this.primerWrapper.disableButtons(
+        this.counter > 0 ||
+          this.isDisabledByHost ||
+          this.isLockedByGroup ||
+          this.isPaymentRunning ||
+          this.isLockedByPage()
+      );
+    } catch (error) {
+      // A broken payment button must not interrupt group lock propagation.
+      console.warn('Cannot update payment buttons', error);
+    }
+  }
+
+  private setPaymentLoading(loading: boolean) {
+    if (this.paymentLoading === loading || this.isDestroyed) return;
+    this.paymentLoading = loading;
+    this.onLoaderChangeWithRace(loading);
+  }
+
+  private cancelRecovery(op: LegacyOperation) {
+    clearTimeout(op.timer);
+    op.cancelRead?.();
+    if (op.hint) {
+      window.removeEventListener('unhandledrejection', op.hint);
+      op.hint = undefined;
+    }
+  }
+
+  private finishLegacy(
+    op: LegacyOperation,
+    outcome: 'succeeded' | 'failed' | 'closed',
+    error?: unknown
+  ) {
+    if (this.operation !== op) return;
+    this.operation = undefined;
+    this.cancelRecovery(op);
+    this.isApplePaySheetOpen = false;
+    try {
+      if (outcome === 'succeeded') {
+        this._setState('completed');
+        if (this.isDestroyed) return;
+        this.emit(EVENTS.SUCCESS, { orderId: op.orderId, status: outcome });
+        if (!this.isDestroyed) op.handler?.handleSuccess();
+      } else if (outcome === 'failed') {
+        const failure = toPaymentFailure(error, op.orderId);
+        this._setState('error');
+        if (this.isDestroyed) return;
+        this.emit(EVENTS.PURCHASE_FAILURE, failure);
+        if (!this.isDestroyed) op.handler?.handleFailure(failure.message);
+      }
+    } catch (handlerError) {
+      console.warn('Primer outcome handler failed', handlerError);
+    } finally {
+      if (!this.isDestroyed && op.resumed && outcome !== 'closed') {
+        this.emit(EVENTS.PURCHASE_COMPLETED);
+      }
+      this.handleSubmit(false);
+      this.setPaymentLoading(false);
+      if (!this.isDestroyed) {
+        this.setPaymentRunning(false);
+        if (!this.operation) this._setState('ready');
+        this.updateButtons();
+      }
+    }
+  }
+
+  private readStatus(
+    op: LegacyOperation,
+    budget: number
+  ): Promise<OrderOutcome> {
+    if (op.read) return op.read;
+    const controller = new AbortController();
+    let cancel: () => void;
+    const response = new Promise<CreatePaymentResponse | undefined>(resolve => {
+      const timer = setTimeout(() => cancel(), budget);
+      cancel = () => {
+        clearTimeout(timer);
+        resolve(undefined);
+        controller.abort();
+      };
+      op.cancelRead = cancel;
+      const done = (value?: CreatePaymentResponse) => {
+        clearTimeout(timer);
+        resolve(value);
+      };
+      try {
+        this.apiClient
+          .orderStatus({ orderId: op.orderId }, controller.signal)
+          .then(done, () => done());
+      } catch {
+        done();
+      }
+    });
+    const read = response.then((value): OrderOutcome => {
+      if (op.read === read) {
+        op.read = undefined;
+        op.cancelRead = undefined;
+      }
+      const data = value?.data;
+      if (
+        this.operation !== op ||
+        value?.status !== 'success' ||
+        (value.error !== undefined &&
+          (!Array.isArray(value.error) || value.error.length !== 0)) ||
+        !data ||
+        data.order_id !== op.orderId ||
+        (data.action_required_token !== undefined &&
+          data.action_required_token !== '') ||
+        [
+          data.failed_message_for_user,
+          data.decline_code,
+          data.decline_code_source,
+        ].some(field => field != null && typeof field !== 'string')
+      ) {
+        return 'processing';
+      }
+      if (data.checkout_status === 'succeeded') {
+        this.finishLegacy(op, 'succeeded');
+        return 'succeeded';
+      }
+      if (
+        data.checkout_status === 'failed' ||
+        data.checkout_status === 'cancelled'
+      ) {
+        try {
+          this.apiClient.processPaymentResponse(value);
+        } catch (error) {
+          this.finishLegacy(op, 'failed', error);
+          return 'failed';
+        }
+      }
+      return 'processing';
+    });
+    op.read = read;
+    return read;
+  }
+
+  private recover(op: LegacyOperation) {
+    if (this.operation !== op) return;
+    op.phase = 'polling';
+    const started = Date.now();
+    const deadline = started + RECOVERY_MS;
+    this._setState('processing');
+    const pending = () => {
+      if (this.operation !== op) return;
+      op.phase = 'pending';
+      this.setPaymentLoading(false);
+      if (this.operation !== op || op.notified) return;
+      op.notified = true;
+      this.emit(EVENTS.PURCHASE_PENDING, { orderId: op.orderId });
+    };
+    // Without a pending handler the host would show a locked form with no loader and no
+    // reason; keep the loader and keep asking Billing, less often, before giving up.
+    const quiet = (quietDeadline: number) => {
+      const step = async () => {
+        if (this.operation !== op) return;
+        const budget = quietDeadline - Date.now();
+        if (budget <= 0) return pending();
+        await this.readStatus(op, Math.min(STATUS_READ_MS, budget));
+        if (this.operation !== op) return;
+        const left = quietDeadline - Date.now();
+        if (left <= 0) return pending();
+        op.timer = setTimeout(
+          () => void step(),
+          Math.min(left, QUIET_POLL_INTERVAL_MS)
+        );
+      };
+      op.timer = setTimeout(() => void step(), QUIET_POLL_INTERVAL_MS);
+    };
+    const exhausted = () => {
+      if (this.operation !== op) return;
+      if (op.lostCreate !== undefined) {
+        return this.finishLegacy(op, 'failed', op.lostCreate);
+      }
+      if (!op.notified && !this.listenerCount(EVENTS.PURCHASE_PENDING)) {
+        return quiet(started + QUIET_RECOVERY_MS);
+      }
+      pending();
+    };
+    const poll = async (remaining: number) => {
+      if (this.operation !== op) return;
+      const budget = deadline - Date.now();
+      if (budget <= 0) return exhausted();
+      await this.readStatus(op, Math.min(STATUS_READ_MS, budget));
+      if (this.operation !== op) return;
+      const left = deadline - Date.now();
+      if (remaining === 1 || left <= 0) return exhausted();
+      op.timer = setTimeout(
+        () => void poll(remaining - 1),
+        Math.min(left, ORDER_STATUS_POLL_INTERVAL_MS)
+      );
+    };
+    void poll(ORDER_STATUS_POLL_ATTEMPTS);
+  }
 
   private handleTokenizeSuccess: OnTokenizeSuccess = async (
     paymentMethodTokenData,
     primerHandler
   ) => {
+    if (this.isDestroyed) return;
     if (!this.orderId) {
       primerHandler.handleFailure(
         'Order ID not found or checkout has been destroyed'
       );
       return;
     }
+    if (this.isPaymentRefused()) {
+      const error = new CheckoutError(
+        'The previous payment is still processing. Please check back later.'
+      );
+      this.isApplePaySheetOpen = false;
+      primerHandler.handleFailure(error.message);
+      return;
+    }
+    const op: LegacyOperation = {
+      orderId: this.orderId,
+      phase: 'sending',
+      handler: primerHandler,
+      resumed: false,
+      notified: false,
+    };
+    this.canReportTokenizeFailure = false;
+    this.operation = op;
     try {
-      this.onLoaderChangeWithRace(true);
+      this.setPaymentRunning(true);
+      if (this.operation !== op) return;
+      this.setPaymentLoading(true);
+      if (this.operation !== op) return;
+      this.handleSubmit(false);
       this._setState('processing');
+      if (this.operation !== op) return;
       // Card charge must reflect the final entered address; wallets authorize their own amount, so
       // only flush the pending recalc for card payments.
       if (this.activePaymentMethodType === PaymentMethod.PAYMENT_CARD) {
         await this.flushTaxRecalc();
+        if (this.operation !== op) return;
       }
       const [radarSessionId, airwallexDeviceId] = await Promise.all([
         this.cachedSessionResponse?.radarSessionId,
         this.cachedSessionResponse?.airwallexDeviceId,
       ]);
-      const paymentResponse = await this.apiClient.createPayment({
-        orderId: this.orderId as string,
-        paymentMethodToken: paymentMethodTokenData.token,
-        email: this.getPaymentEmailAddress(),
-        countryCode: this.getPaymentCountryCode(),
-        postalCode: this.getPaymentPostalCode(),
-        clientMetadata: {
-          radarSessionId,
-          airwallexDeviceId,
-        },
-      });
-      const result = this.apiClient.processPaymentResponse(paymentResponse);
-      await this._processPaymentResult(result, primerHandler);
+      if (this.operation !== op) return;
+      let paymentResponse: CreatePaymentResponse;
+      try {
+        paymentResponse = await this.apiClient.createPayment({
+          signal: this.lifetime.signal,
+          orderId: op.orderId,
+          paymentMethodToken: paymentMethodTokenData.token,
+          email: this.getPaymentEmailAddress(),
+          countryCode: this.getPaymentCountryCode(),
+          postalCode: this.getPaymentPostalCode(),
+          clientMetadata: {
+            radarSessionId,
+            airwallexDeviceId,
+          },
+        });
+      } catch (error: unknown) {
+        // The payment may exist even though every retry lost its answer: Billing's order status
+        // settles it before the form opens for another attempt.
+        if (isUnknownOutcome(error) && !this.lifetime.signal.aborted) {
+          if (this.operation === op) {
+            op.lostCreate = error;
+            this.recover(op);
+          }
+          return;
+        }
+        throw error;
+      }
+      this.acceptPayment(op, paymentResponse);
     } catch (error: unknown) {
-      this._setState('error');
-      this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error));
-      primerHandler.handleFailure(
-        (error as Error)?.message || 'Payment processing failed'
-      );
-    } finally {
-      this.isApplePaySheetOpen = false;
-      this.onLoaderChangeWithRace(false);
-      this._setState('ready');
+      this.finishLegacy(op, 'failed', error);
     }
   };
 
+  private bindAction(action: LegacyOperation, token: string) {
+    const options = this.legacyOptions;
+    if (!options) return;
+    const challenge = { paymentId: primerPaymentId(token) };
+    this.openChallenges.add(challenge);
+    // Billing can settle before the overlay resolves. In that case a later
+    // fixed SDK dispatch must not be assigned to B by recency alone.
+    const claim = (paymentId?: string) => {
+      const candidates = [...this.openChallenges].filter(
+        item => !paymentId || !item.paymentId || item.paymentId === paymentId
+      );
+      if (candidates.length !== 1) return false;
+      this.openChallenges.delete(candidates[0]);
+      return candidates[0] === challenge && this.operation === action;
+    };
+    options.onResumeSuccess = (data, handler) => {
+      if (!data?.resumeToken || this.consumedResumes.has(data.resumeToken))
+        return;
+      if (!this.openChallenges.has(challenge) || !claim(data.paymentId)) return;
+      this.consumedResumes.add(data.resumeToken);
+      return this.handleResumeSuccess(data, handler);
+    };
+    options.onResumeError = error => {
+      if (this.consumedErrors.has(error) || !this.openChallenges.has(challenge))
+        return;
+      if (!claim()) return;
+      if (error && typeof error === 'object') this.consumedErrors.add(error);
+      const closed =
+        error.stack?.includes('PROCESSOR_3DS') &&
+        error.code === 'RESUME_ERROR' &&
+        error.message?.includes('fetch resume key');
+      this.finishLegacy(action, closed ? 'closed' : 'failed', error);
+    };
+  }
+
   private handleResumeSuccess: OnResumeSuccess = async (
-    resumeTokenData,
+    { resumeToken },
     primerHandler
   ) => {
-    if (!this.orderId) {
-      primerHandler.handleFailure(
-        'Order ID not found or checkout has been destroyed'
-      );
-      return;
-    }
+    const action = this.operation;
+    if (!action || action.handler || !resumeToken) return;
+    const op: LegacyOperation = {
+      orderId: action.orderId,
+      phase: 'sending',
+      handler: primerHandler,
+      resumed: true,
+      notified: action.notified,
+    };
+    this.operation = op;
+    this.cancelRecovery(action);
     try {
-      this.onLoaderChangeWithRace(true);
+      this.setPaymentLoading(true);
       this._setState('processing');
-      const resumeResponse = await this.apiClient.resumePayment({
-        orderId: this.orderId as string,
-        resumeToken: resumeTokenData.resumeToken,
-      });
-      const result = this.apiClient.processPaymentResponse(resumeResponse);
-      await this._processPaymentResult(result, primerHandler);
+      if (this.operation !== op) return;
+      let resumeResponse: CreatePaymentResponse;
+      try {
+        resumeResponse = await this.apiClient.resumePayment({
+          signal: this.lifetime.signal,
+          orderId: op.orderId,
+          resumeToken,
+        });
+      } catch (error: unknown) {
+        // The payment exists in Primer once 3DS is resumed: a lost answer is
+        // settled by Billing's order status, never shown as a decline.
+        if (isUnknownOutcome(error)) {
+          if (this.operation === op) this.recover(op);
+          return;
+        }
+        throw error;
+      }
+      this.acceptPayment(op, resumeResponse);
     } catch (error: unknown) {
-      this._setState('error');
-      this.emit(EVENTS.PURCHASE_FAILURE, toPaymentFailure(error, this.orderId));
-      primerHandler.handleFailure(
-        (error as Error)?.message || 'Payment processing failed'
-      );
-    } finally {
-      this.isApplePaySheetOpen = false;
-      this.emit(EVENTS.PURCHASE_COMPLETED);
-      this.onLoaderChangeWithRace(false);
-      this._setState('ready');
+      this.finishLegacy(op, 'failed', error);
     }
   };
 
@@ -1239,44 +1692,63 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.emit(EVENTS.METHODS_AVAILABLE, methods);
   };
 
-  async _processPaymentResult(
-    result: PaymentProcessResult,
-    primerHandler: OnResumeSuccessHandler | OnTokenizeSuccessHandler
-  ) {
+  private acceptPayment(op: LegacyOperation, response: CreatePaymentResponse) {
+    if (this.operation !== op) return;
+    const result = this.apiClient.processPaymentResponse(response);
     if (result.orderId) {
-      this.orderId = result.orderId;
+      this.orderId = op.orderId = result.orderId;
     }
+    if (result.type === 'action_required')
+      this.clientToken = result.clientToken;
+    // A retry may answer with a new order or session: lock those page-wide too.
+    if (this.isPaymentRunning) this.claimPage();
 
     switch (result.type) {
       case 'success':
-        this._setState('completed');
-        this.emit(EVENTS.SUCCESS, {
-          orderId: result.orderId,
-          status: result.status as
-            | 'succeeded'
-            | 'failed'
-            | 'cancelled'
-            | 'processing',
-        });
-        primerHandler.handleSuccess();
+        this.finishLegacy(op, 'succeeded');
         break;
-      case 'action_required':
-        this._setState('action_required');
+      case 'action_required': {
+        const handler = op.handler;
+        op.phase = 'action';
         this.clientToken = result.clientToken;
-        primerHandler.continueWithNewClientToken(result.clientToken);
+        this._setState('action_required');
+        if (this.operation !== op) return;
+        op.handler = undefined;
+        op.timer = setTimeout(() => this.recover(op), ACTION_WATCHDOG_MS);
+        op.hint = event => {
+          if (
+            event.reason?.code !== 'THREE_DS_AUTH_FAILED' ||
+            this.operation !== op ||
+            op.phase !== 'action'
+          )
+            return;
+          clearTimeout(op.timer);
+          this.recover(op);
+        };
+        window.addEventListener('unhandledrejection', op.hint);
+        this.bindAction(op, result.clientToken);
+        handler.continueWithNewClientToken(result.clientToken);
         break;
+      }
       case 'processing':
-        this._setState('processing');
-        setTimeout(() => {
-          primerHandler.handleFailure(
-            'Payment is still processing. Please check back later.'
-          );
-        }, 30000);
+        this.recover(op);
         break;
       default:
         throw new CheckoutError(`Unknown payment result type: ${result.type}`);
     }
   }
+
+  private reportTokenizeFailure = (error: unknown) => {
+    if (
+      this.isDestroyed ||
+      this.isPaymentRunning ||
+      !this.canReportTokenizeFailure
+    )
+      return;
+    this.canReportTokenizeFailure = false;
+    this.isApplePaySheetOpen = false;
+    this.emit(EVENTS.PURCHASE_FAILURE, error);
+  };
 
   private getCheckoutOptions(
     options: Partial<CheckoutOptions>
@@ -1298,37 +1770,26 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.checkoutConfig.applePay || {}
       ),
       onTokenizeSuccess: this.handleTokenizeSuccess,
-      onResumeSuccess: this.handleResumeSuccess,
-      onResumeError: error => {
-        this.isApplePaySheetOpen = false;
-        if (
-          error.stack?.includes('PROCESSOR_3DS') &&
-          error.code === 'RESUME_ERROR' &&
-          error.message?.includes('fetch resume key')
-        ) {
-          // Ignore 3DS close error, because it is not understandable by user
-          return;
-        }
-        this.emit(EVENTS.PURCHASE_FAILURE, error);
-      },
-      onCheckoutFail: error => {
-        this.isApplePaySheetOpen = false;
-        this.emit(EVENTS.PURCHASE_FAILURE, error);
-      },
-      onTokenizeError: error => {
-        this.isApplePaySheetOpen = false;
-        this.emit(EVENTS.PURCHASE_FAILURE, error);
-      },
+      onResumeSuccess: () => undefined,
+      onResumeError: () => undefined,
+      onCheckoutFail: this.reportTokenizeFailure,
+      onTokenizeError: this.reportTokenizeFailure,
       onTokenizeStart: () => {
+        if (this.isDestroyed || this.isPaymentRunning) return;
         wasPaymentProcessedStarted = true;
       },
       onTokenizeShouldStart: data => {
+        if (this.isPaymentRefused()) {
+          return false;
+        }
         if (data.paymentMethodType === PaymentMethod.APPLE_PAY) {
           if (this.isApplePaySheetOpen) {
             return false;
           }
           this.isApplePaySheetOpen = true;
         }
+        // A new tap cannot attribute an unscoped failure from a previous
+        // submission. v2 unselects the method before reporting tokenize errors.
         this.activePaymentMethodType = data.paymentMethodType as PaymentMethod;
         this.emit(EVENTS.ERROR, undefined);
         this.emit(
@@ -1336,14 +1797,17 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           data.paymentMethodType as PaymentMethod,
           { orderId: this.orderId }
         );
-        return true;
+        return !this.isPaymentRefused();
       },
       onPaymentMethodAction: action => {
+        if (this.isDestroyed || this.isPaymentRunning) return;
         switch (action) {
           case 'PAYMENT_METHOD_SELECTED':
             this.emit(EVENTS.ERROR, undefined);
             break;
           case 'PAYMENT_METHOD_UNSELECTED':
+            if (wasPaymentProcessedStarted)
+              this.canReportTokenizeFailure = true;
             this.isApplePaySheetOpen = false;
             if (!wasPaymentProcessedStarted) {
               this.emit(EVENTS.PURCHASE_CANCELLED);
@@ -1360,6 +1824,10 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     clientMetadata?: MetadataType,
     displayLocale?: DisplayLocaleOptions
   ): Promise<void> {
+    if (this.isDestroyed)
+      return Promise.reject(
+        new CheckoutError('Checkout instance has been destroyed')
+      );
     if (this.group) {
       return this.group.updatePrice(newPriceId, clientMetadata, displayLocale);
     }
@@ -1403,6 +1871,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     try {
       this.onLoaderChangeWithRace(true);
       this._setState('updating');
+      this._ensureNotDestroyed();
       if (!this.group) {
         sessionService.invalidate(this.sessionParams());
       }
@@ -1419,6 +1888,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           displayCurrency,
           displayCountry,
         })) as TaxRecalculationResponse;
+        this._ensureNotDestroyed();
         const amount = response?.data;
         if (amount?.amount_total != null && amount.currency) {
           this.onAmountChange?.({
@@ -1427,10 +1897,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           });
         }
       }
+      this._ensureNotDestroyed();
       this.checkoutConfig.priceId = newPriceId;
       this.checkoutConfig.displayCurrency = displayCurrency;
       this.checkoutConfig.displayCountry = displayCountry;
       await this.primerWrapper.refreshClientSession();
+      this._ensureNotDestroyed();
       this.onLoaderChangeWithRace(false);
       this._setState('ready');
       this.isSwitchingPrice = false;
@@ -1438,6 +1910,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         this.scheduleTaxRecalc();
       }
     } catch (error) {
+      if (this.isDestroyed) throw error;
       this.onLoaderChangeWithRace(false);
       this._setState('error');
       this.isSwitchingPrice = false;
@@ -1461,27 +1934,47 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   async destroy() {
     if (this.isDestroyed) return;
-    try {
-      this.stopUnhandledTelemetry();
-      if (this.group) {
-        this.group.release(this);
-      } else {
-        sessionService.invalidate(this.sessionParams());
-      }
-      await this.primerWrapper.destroy();
-      this._setState('destroyed');
-      this.orderId = null;
-      this.clientToken = null;
-      this.isDestroyed = true;
-      this.emit(EVENTS.DESTROY);
-      this.removeAllListeners();
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      console.warn('Error during checkout cleanup:', error);
+    this.isDestroyed = true;
+    pageCheckouts.delete(this);
+    const op = this.operation;
+    this.operation = undefined;
+    const legacy = !(this.primerWrapper instanceof PrimerCheckoutWrapper);
+    this.orderId = this.clientToken = null;
+    // Primer Checkout may still approve an open attempt with its device IDs.
+    if (legacy) {
+      this.cachedSessionResponse = null;
+      this.legacyOptions = undefined;
+      this.openChallenges.clear();
+      this.consumedResumes.clear();
     }
+    this.hideInitializingLoader();
+    this.onAmountChange = this.onTextsChange = undefined;
+    this.cancelTaxRecalc();
+    this.stopUnhandledTelemetry();
+    if (this.group) this.group.release(this);
+    else sessionService.invalidate(this.sessionParams());
+    this.setPaymentRunning(false);
+    if (op) this.cancelRecovery(op);
+    this.lifetime.abort();
+    const loading = this.counter > 0;
+    this.counter = 0;
+    this.paymentLoading = this.submitting = false;
+    const dispose = this.disposeMethod;
+    this.disposeMethod = undefined;
+    const cleanup = [
+      async () => dispose?.(),
+      async () => this.primerWrapper.destroy(),
+    ];
+    const done = Promise.allSettled(cleanup.map(run => run()));
+    if (legacy && loading) this.emit(EVENTS.LOADER_CHANGE, false);
+    this._setState('destroyed');
+    this.emit(EVENTS.DESTROY);
+    this.removeAllListeners();
+    await done;
   }
 
   _setState(newState: CheckoutState) {
+    if (this.isDestroyed && newState !== 'destroyed') return;
     if (this.state !== newState) {
       const oldState = this.state;
       this.state = newState;
@@ -1519,12 +2012,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   /** Blocks or unblocks every payment method, e.g. while the host moves the checkout to another price. */
   setDisabled(disabled: boolean): void {
     this.isDisabledByHost = disabled;
-    this.primerWrapper.disableButtons(disabled || this.counter > 0);
+    this.updateButtons();
   }
 
   /** The amount is fixed from the payment start until its outcome. */
   isPriceLocked(): boolean {
-    return this.state === 'processing' || this.isPaymentAttemptOpen;
+    return (
+      this.state === 'processing' ||
+      this.isPaymentRunning ||
+      this.isPaymentAttemptOpen
+    );
   }
 
   isProcessing(): boolean {
@@ -1616,11 +2113,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         ? (await import('./skins/templates')).default
         : (await import('./skins/default')).default
     ) as SkinFactory;
+    this._ensureNotDestroyed();
     const skin: Skin = await skinFactory(
       this.checkoutConfig,
       this.cardSessionFieldConfig
     );
 
+    this._ensureNotDestroyed();
     this.on(EVENTS.INPUT_ERROR, skin.onInputError);
     this.on(EVENTS.STATUS_CHANGE, skin.onStatusChange);
     this.on(EVENTS.ERROR, (error: Error) => skin.onError(error));
@@ -1647,6 +2146,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   }
   private async getCardDefaultSkinCheckoutOptions(node: HTMLElement) {
     const CardSkin = (await import('./skins/card')).default;
+    this._ensureNotDestroyed();
     const skin: Skin = new CardSkin(
       node,
       this.checkoutConfig,
@@ -1660,12 +2160,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     return skin.getCheckoutOptions();
   }
   private onLoaderChangeWithRace = (state: boolean) => {
-    const isLoading = !!(state ? ++this.counter : --this.counter);
-    this.primerWrapper.disableButtons(isLoading || this.isDisabledByHost);
-    this.emit(EVENTS.LOADER_CHANGE, isLoading);
+    if (this.isDestroyed || (!state && !this.counter)) return;
+    this.counter += state ? 1 : -1;
+    this.updateButtons();
+    if (!this.isDestroyed) this.emit(EVENTS.LOADER_CHANGE, this.counter > 0);
   };
   showInitializingLoader() {
-    renderLoader(this.checkoutConfig.container, {
+    this.initializingLoader = renderLoader(this.checkoutConfig.container, {
       keepContent: this.hasCustomSelectors(),
     });
   }
@@ -1676,7 +2177,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     );
   }
   hideInitializingLoader() {
-    hideLoader();
+    this.initializingLoader?.remove();
+    this.initializingLoader = undefined;
   }
 
   async initMethod(
@@ -1688,6 +2190,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     this.loadPendingMethod = method;
     if (!this.isReady()) {
       await this.createSession();
+      this._ensureNotDestroyed();
     }
 
     if (callbacks.onRenderSuccess) {
@@ -1730,6 +2233,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (method === PaymentMethod.PAYMENT_CARD) {
       const cardDefaultOptions =
         await this.getCardDefaultSkinCheckoutOptions(element);
+      this._ensureNotDestroyed();
       checkoutOptions = this.getCheckoutOptions({
         ...cardDefaultOptions,
       });
@@ -1746,26 +2250,37 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       };
     }
 
+    this.legacyOptions = checkoutOptions;
     await this.primerWrapper.initializeHeadlessCheckout(
       this.clientToken as string,
       checkoutOptions,
       method
     );
+    this._ensureNotDestroyed();
     const methodInterface = await this.primerWrapper.initMethod(
       method,
       element,
       methodOptions
     );
+    this._ensureNotDestroyed();
+    this.disposeMethod = () => methodInterface.destroy?.();
+    const legacy = !(this.primerWrapper instanceof PrimerCheckoutWrapper);
+    if (legacy && this.group?.isPaying() && !this.isPaymentRunning) {
+      this.setLockedByGroup(true);
+    }
+    // A method mounted while another checkout pays this order starts disabled.
+    if (legacy && this.isLockedByPage()) this.updateButtons();
+    this._ensureNotDestroyed();
     this.startUnhandledTelemetry(method);
     if (this.isTaxEnabled() && !this.lastTaxInfo) {
       this.emitSessionTaxEstimate();
     }
     return {
       ...methodInterface,
-      destroy: async () => {
-        await methodInterface.destroy();
-        await this.destroy();
-      },
+      destroy: () => this.destroy(),
+      setDisabled: legacy
+        ? (disabled: boolean) => this.setDisabled(disabled)
+        : methodInterface.setDisabled,
       updatePrice: (
         newPriceId: string,
         clientMetadata?: MetadataType,

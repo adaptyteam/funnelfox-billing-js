@@ -5,7 +5,17 @@
 import { Billing, configure, createCheckout } from '../src';
 import { PaymentMethod } from '../src/enums';
 import PrimerCheckoutWrapper from '../src/primer-checkout-wrapper';
+import { loadAirwallexDeviceFingerprint } from '../src/utils/airwallex-loader';
 import type { InitializedPaymentMethod, PaymentFailure } from '../src/types';
+
+jest.mock('@stripe/stripe-js/pure', () => ({
+  loadStripe: async () => ({
+    createRadarSession: async () => ({ radarSession: { id: 'radar-A' } }),
+  }),
+}));
+jest.mock('../src/utils/airwallex-loader', () => ({
+  loadAirwallexDeviceFingerprint: jest.fn().mockResolvedValue(undefined),
+}));
 
 jest.mock('../src/skins/card/template.html', () => ({
   __esModule: true,
@@ -492,6 +502,32 @@ test('checkOrderStatus rechecks a pending order and reports it once it settles',
   await expect(checkOrderStatus()).rejects.toThrow(
     'No payment is waiting for confirmation'
   );
+});
+
+test('destroy during a pending Primer Checkout recheck keeps its result processing', async () => {
+  orderStatusSequence('processing');
+  const onPaymentSuccess = jest.fn();
+  const onPaymentFail = jest.fn();
+  const { method } = await renderCard({ onPaymentSuccess, onPaymentFail });
+  await pay();
+  dispatch('primer:payment-success', {
+    payment: { id: 'pay-1', orderId: 'order-1' },
+  });
+  await until(() => orderStatusRequests().length >= 8);
+  await flush();
+  let release!: () => void;
+  (global.fetch as jest.Mock).mockImplementationOnce(() =>
+    new Promise(resolve => {
+      release = () => resolve({ ok: true, json: async () => paymentData({ checkout_status: 'succeeded' }) });
+    })
+  );
+  const check = (method as InitializedPaymentMethod).checkOrderStatus();
+  await until(() => !!release);
+  await method.destroy?.();
+  release();
+  await expect(check).resolves.toBe('processing');
+  expect(onPaymentSuccess).not.toHaveBeenCalled();
+  expect(onPaymentFail).not.toHaveBeenCalled();
 });
 
 test('checkOrderStatus reports a pending order Billing declined as one failure with its reason', async () => {
@@ -1086,12 +1122,25 @@ test('a method re-rendered and destroyed as soon as the payment starts still app
 });
 
 test('a method destroyed mid-payment before its replacement mounts still finishes the payment for its order', async () => {
+  reply('/v1/checkout/create_client_session', {
+    status: 'success',
+    data: {
+      order_id: 'order-1', primer_sdk: 'checkout',
+      stripe_public_key: 'pk_test', airwallex_risk_enabled: true,
+    },
+  });
+  const onLoaderChange = jest.fn();
   const onFirstSuccess = jest.fn();
   const { method: first, checkout: paying } = await renderCard({
+    onLoaderChange,
     externalId: 'same-customer',
     onPaymentSuccess: onFirstSuccess,
   });
   await beginPayment(paying);
+  const device = jest.mocked(loadAirwallexDeviceFingerprint).mock.calls.at(-1)?.[0];
+  expect(device).toBeTruthy();
+  expect(onLoaderChange).toHaveBeenLastCalledWith(true);
+  onLoaderChange.mockClear();
 
   await first.destroy?.();
   rendered.splice(rendered.indexOf(first), 1);
@@ -1120,6 +1169,9 @@ test('a method destroyed mid-payment before its replacement mounts still finishe
   await flush();
   await flush();
   expect(paying.isConnected).toBe(false);
+  expect(onLoaderChange).not.toHaveBeenCalled();
+  expect(requests.find(r => r.endpoint === '/v1/checkout/approve_payment')?.body.client_metadata)
+    .toEqual({ radarSessionId: 'radar-A', airwallexDeviceId: device });
   expect(onFirstSuccess).not.toHaveBeenCalled();
   expect(onSecondSuccess).not.toHaveBeenCalled();
 });
