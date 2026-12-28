@@ -189,11 +189,30 @@ When using the default skin, the container element must have the following CSS p
 - `options.onPaymentStarted`, `options.onPaymentFail`, `options.onPaymentCancel`, `options.onLoaderChange`, `options.onMethodsAvailable`, `options.onRenderError` (functions, optional) - Same as in `initMethod`; also available as the events below
 - `options.onInitialized` (function, optional) - Initialized callback
 - `options.onSuccess` (function, optional) - Success callback
-- `options.onPending` (function, optional) - Called with `{ orderId }` when the payment went through on Primer Checkout but Billing has not confirmed the order yet; `onSuccess` or a failure follows once it settles. If it is still not settled after 15 minutes it stays pending: `checkout.checkOrderStatus()` (also on the object `initMethod` returns) asks Billing again and resolves to `'succeeded'`, `'failed'` or `'processing'`
+- `options.onPending` (function, optional) - Called with `{ orderId }` when Billing has not confirmed the outcome. For `initMethod`, use `onPaymentPending`.
 - `options.onError` (function, optional) - Error callback
 - `options.onStatusChange` (function, optional) - State change callback
 
 **Returns:** `Promise<CheckoutInstance>`
+
+#### Checking a pending payment
+
+**Do not ask the shopper to pay again.** The original order can still succeed. Keep its ID and offer a status check, not another submission. Destroying the checkout stops observation, not the charge.
+
+- **Legacy checkout-web v2:** Billing `processing` starts status checks immediately. A silent 3DS challenge starts them after 30 seconds. The SDK makes up to 15 reads, 2 seconds apart, with a 5-second limit per read and 30 seconds overall. If unresolved, the loader stops and the pending callback fires once. Payment methods in the same group and price changes stay locked. Automatic checks stop; a late callback can still resume the outstanding challenge, including on retries. A recognized close allows retry without an error. Primer v2 normally returns one result per challenge and does not always include a payment ID.
+- **Primer Checkout:** when Primer reports success before Billing confirms it, the loader stays on and automatic monitoring continues for 15 minutes after the pending notification.
+
+```javascript
+// In the pending UI, use the checkout or the paying initMethod handle.
+async function checkAgain(checkout) {
+  const status = await checkout.checkOrderStatus();
+  if (status === 'processing') return 'Still awaiting confirmation';
+  // The normal success or failure callback also receives the outcome.
+  return status; // 'succeeded' or 'failed' (including Billing cancellation)
+}
+```
+
+The call rejects outside pending. On v2, concurrent checks share one status-only request. An unavailable or inconclusive answer returns `processing`.
 
 ---
 
@@ -628,7 +647,7 @@ On desktop the button opens the bank's page in a popup. What the host hears afte
 - **checkout-web v2**: when the buyer comes back through the bank's page, the SDK resumes the payment with Billing and reports what Billing answers, usually `success` right away. If Billing still reports the payment as processing, `purchase-completed` fires and the state returns to `ready` right away, so that event is not the final outcome here: the attempt ends after 30 s with `purchase-failure` ("Payment is still processing"), as for any other method on this flow, and the order settles later by webhook.
 - **Primer Checkout**: the outcome comes from our order, as for the other methods: `success`, or `onPending` while Billing has not confirmed it (see `checkOrderStatus()`).
 
-A buyer who closes the bank's popup without paying gets `purchase-failure` with `texts.paymentNotCompleted` after the SDK asks Billing about the order for about 8 s (a payment finished just before the close ends as `success`, a declined one with its decline), and can pay again with any method. This holds on both flows. On checkout-web v2 the retry needs `redirect_payment_retry` on in Billing for the org; without it Billing answers 409 while the first payment is still waiting at the bank. On Primer Checkout the session of that payment is locked by Primer, so the checkout first moves to a new client session with a new order, in place: `orderId` in later events is the new order's. If that move fails, the next payment is stopped to repeat it and ends with the same `purchase-failure`, and the buyer pays on the click after it. If Billing answers none of the checks, Primer Checkout does not call the order unpaid: `onPending` fires, the methods stay blocked and the SDK keeps asking (see `checkOrderStatus()`); checkout-web v2 still reports it as not completed.
+A buyer who closes the bank's popup without paying gets `purchase-failure` with `texts.paymentNotCompleted` after the SDK asks Billing about the order for about 8 s (a payment finished just before the close ends as `success`, a declined one with its decline), and can pay again with any method. This holds on both flows. Until the check ends every method of the order stays locked. On checkout-web v2 the loader stays on while the buyer is at the bank, and `onPending` fires only after about 3.5 minutes without an outcome. There the retry needs `redirect_payment_retry` on in Billing for the org; without it Billing answers 409 while the first payment is still waiting at the bank. On Primer Checkout the session of that payment is locked by Primer, so the checkout first moves to a new client session with a new order, in place: `orderId` in later events is the new order's. If that move fails, the next payment is stopped to repeat it and ends with the same `purchase-failure`, and the buyer pays on the click after it. If Billing answers none of the checks, Primer Checkout does not call the order unpaid: `onPending` fires, the methods stay blocked and the SDK keeps asking (see `checkOrderStatus()`); checkout-web v2 still reports it as not completed.
 
 Without a popup the bank's page replaces the checkout page:
 

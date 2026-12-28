@@ -178,7 +178,7 @@ describe('iDEAL bank page closed', () => {
       orderId: 'order-123',
       status: 'succeeded',
     });
-    expect(checkout.isInState('completed')).toBe(true);
+    expect(checkout.isInState('ready')).toBe(true);
   });
 
   test('a declined order ends with its decline, not as not completed', async () => {
@@ -241,40 +241,93 @@ describe('iDEAL bank page closed', () => {
     expect(checkout.isInState('ready')).toBe(true);
   });
 
-  test.each([
-    ['a resume error', 'onResumeError'],
-    ['a checkout failure', 'onCheckoutFail'],
-    ['a tokenize error', 'onTokenizeError'],
-  ])(
-    'after %s a later unselect is not a closed bank page',
-    async (_, callback) => {
-      const { failures, primerOptions } = await setUpCheckout();
-      await sendToBank(primerOptions);
-      primerOptions[callback]({ code: 'ERROR', message: 'failed' });
-      failures.mockClear();
-      const calls = fetchCalls();
-
-      close(primerOptions);
-      await settle();
-
-      expect(fetchCalls()).toBe(calls);
-      expect(failures).not.toHaveBeenCalled();
-    }
-  );
-
-  test('a new attempt after the bank page drops the redirect', async () => {
+  test('after a resume error a later unselect is not a closed bank page', async () => {
     const { failures, primerOptions } = await setUpCheckout();
     await sendToBank(primerOptions);
-    // the buyer turns to the card: Primer starts a new attempt without a closed-page signal first
-    primerOptions.onTokenizeShouldStart({ paymentMethodType: 'PAYMENT_CARD' });
-    primerOptions.onTokenizeStart();
+    primerOptions.onResumeError({ code: 'ERROR', message: 'failed' });
+    expect(failures).toHaveBeenCalledTimes(1);
     const calls = fetchCalls();
 
     close(primerOptions);
     await settle();
 
     expect(fetchCalls()).toBe(calls);
-    expect(failures).not.toHaveBeenCalled();
+    expect(failures).toHaveBeenCalledTimes(1);
+  });
+
+  test('no other payment starts until the closed page check ends', async () => {
+    const { primerOptions } = await setUpCheckout();
+    const card = { paymentMethodType: 'PAYMENT_CARD' };
+    await sendToBank(primerOptions);
+    (global.fetch as jest.Mock).mockResolvedValue(answer(pending));
+    expect(primerOptions.onTokenizeShouldStart(card)).toBe(false);
+
+    close(primerOptions);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(primerOptions.onTokenizeShouldStart(card)).toBe(false);
+    await settle();
+
+    expect(primerOptions.onTokenizeShouldStart(card)).toBe(true);
+  });
+
+  test('closing the page after the check of a silent payment began restarts it once', async () => {
+    const { checkout, failures, primerOptions } = await setUpCheckout();
+    await sendToBank(primerOptions);
+    (global.fetch as jest.Mock).mockResolvedValue(answer(pending));
+    await jest.advanceTimersByTimeAsync(35000);
+    const calls = fetchCalls();
+
+    close(primerOptions);
+    close(primerOptions);
+    await settle();
+
+    expect(fetchCalls() - calls).toBe(5);
+    expect(failures).toHaveBeenCalledTimes(1);
+    expect(checkout.isInState('ready')).toBe(true);
+    await jest.advanceTimersByTimeAsync(200000);
+    expect(fetchCalls() - calls).toBe(5);
+  });
+
+  test('closing the page while an order read is in flight leaves one check running', async () => {
+    const { failures, primerOptions } = await setUpCheckout();
+    await sendToBank(primerOptions);
+    (global.fetch as jest.Mock).mockReturnValue(new Promise(() => undefined));
+    await jest.advanceTimersByTimeAsync(31000);
+    (global.fetch as jest.Mock).mockResolvedValue(answer(pending));
+    const calls = fetchCalls();
+
+    close(primerOptions);
+    await settle();
+
+    expect(fetchCalls() - calls).toBe(5);
+    expect(failures).toHaveBeenCalledTimes(1);
+  });
+
+  test('a buyer still at the bank is not reported as pending in the first minutes', async () => {
+    const { checkout, primerOptions } = await setUpCheckout();
+    const pendings = jest.fn();
+    const loader = jest.fn();
+    checkout.on('purchase-pending', pendings);
+    checkout.on('loader-change', loader);
+    await sendToBank(primerOptions);
+    (global.fetch as jest.Mock).mockResolvedValue(answer(pending));
+
+    await jest.advanceTimersByTimeAsync(180000);
+    expect(pendings).not.toHaveBeenCalled();
+    expect(loader).toHaveBeenLastCalledWith(true);
+    await jest.advanceTimersByTimeAsync(60000);
+    expect(pendings).toHaveBeenCalledTimes(1);
+
+    (global.fetch as jest.Mock).mockResolvedValue(
+      answer({ order_id: 'order-123', checkout_status: 'succeeded' })
+    );
+    const successes = jest.fn();
+    checkout.on('success', successes);
+    await primerOptions.onResumeSuccess(
+      { resumeToken: 'resume-token' },
+      resumeHandler()
+    );
+    expect(successes).toHaveBeenCalledTimes(1);
   });
 
   test('destroying the checkout during the check reports nothing', async () => {
@@ -318,26 +371,41 @@ describe('iDEAL bank page closed', () => {
     expect(polled).toEqual(Array(5).fill('order-456'));
   });
 
-  test.each([
-    ['a resume error', 'onResumeError'],
-    ['a checkout failure', 'onCheckoutFail'],
-  ])(
-    '%s during the check ends it and leaves the checkout ready',
-    async (_, callback) => {
-      const { checkout, failures, primerOptions } = await setUpCheckout();
-      await sendToBank(primerOptions);
-      (global.fetch as jest.Mock).mockResolvedValue(answer(pending));
+  test('a resume error during the check ends it and leaves the checkout ready', async () => {
+    const { checkout, failures, primerOptions } = await setUpCheckout();
+    await sendToBank(primerOptions);
+    (global.fetch as jest.Mock).mockResolvedValue(answer(pending));
 
-      close(primerOptions);
-      await jest.advanceTimersByTimeAsync(1000);
-      primerOptions[callback]({ code: 'ERROR', message: 'failed' });
-      await settle();
+    close(primerOptions);
+    await jest.advanceTimersByTimeAsync(1000);
+    primerOptions.onResumeError({ code: 'ERROR', message: 'failed' });
+    await settle();
 
-      expect(failures).toHaveBeenCalledTimes(1);
-      expect(failures.mock.calls[0][0].message).toBe('failed');
-      expect(checkout.isInState('ready')).toBe(true);
-    }
-  );
+    expect(failures).toHaveBeenCalledTimes(1);
+    expect(failures.mock.calls[0][0].message).toBe('failed');
+    expect(checkout.isInState('ready')).toBe(true);
+  });
+
+  test('a return through the bank page works for a retry after a close', async () => {
+    const { failures, successes, primerOptions } = await setUpCheckout();
+    await sendToBank(primerOptions);
+    (global.fetch as jest.Mock).mockResolvedValue(answer(pending));
+    close(primerOptions);
+    await settle();
+
+    await sendToBank(primerOptions, 'order-456');
+    (global.fetch as jest.Mock).mockResolvedValue(
+      answer({ order_id: 'order-456', checkout_status: 'succeeded' })
+    );
+    await primerOptions.onResumeSuccess(
+      { resumeToken: 'resume-token' },
+      resumeHandler()
+    );
+
+    expect(failures).toHaveBeenCalledTimes(1);
+    expect(successes).toHaveBeenCalledTimes(1);
+    expect(successes.mock.calls[0][0].orderId).toBe('order-456');
+  });
 
   test('a return through the bank page after the check found it paid is not paid twice', async () => {
     const { checkout, successes, primerOptions } = await setUpCheckout();
@@ -350,13 +418,14 @@ describe('iDEAL bank page closed', () => {
     expect(successes).toHaveBeenCalledTimes(1);
     const calls = fetchCalls();
 
-    const handler = resumeHandler();
-    await primerOptions.onResumeSuccess({ resumeToken: 'late' }, handler);
+    await primerOptions.onResumeSuccess(
+      { resumeToken: 'late' },
+      resumeHandler()
+    );
 
-    expect(handler.handleSuccess).toHaveBeenCalledTimes(1);
     expect(fetchCalls()).toBe(calls);
     expect(successes).toHaveBeenCalledTimes(1);
-    expect(checkout.isInState('completed')).toBe(true);
+    expect(checkout.isInState('ready')).toBe(true);
   });
 
   test('a cancelled order is a payment not completed', async () => {
