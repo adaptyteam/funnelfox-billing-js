@@ -26,6 +26,7 @@ import type {
 export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
   private readonly id = generateId('group_');
   private readonly members = new Set<CheckoutInstance>();
+  private payer?: CheckoutInstance;
   private readonly apiClient: APIClient;
   private sessionRequest?: Promise<CreateClientSessionResponse>;
   private sessionKey?: SessionParams;
@@ -61,6 +62,7 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     htmlNode: HTMLElement,
     options: MethodGroupMethodOptions = {}
   ): Promise<InitializedPaymentMethod> {
+    if (this.isDestroyed) throw new CheckoutError('Group has been destroyed');
     const startedAt = loadReportNow();
     const { style, card, applePay, googlePay, paypal, ...callbacks } = options;
     const checkout = new CheckoutInstance({
@@ -83,8 +85,12 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     });
     this.members.add(checkout);
     try {
-      return await checkout.initMethod(method, htmlNode, callbacks);
+      const handle = await checkout.initMethod(method, htmlNode, callbacks);
+      checkout._ensureNotDestroyed();
+      return handle;
     } catch (error) {
+      if (checkout.isDestroyed) throw error;
+      void checkout.destroy();
       this.members.delete(checkout);
       checkout.reportLoadFailure(error);
       getErrorImage(this.options.orgId, {
@@ -201,6 +207,7 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
       return;
     }
     this.members.forEach(member => member.notifyTaxPending());
+    if (this.isDestroyed || !this.members.size) return;
     this.recalcTimer = setTimeout(() => {
       this.recalcTimer = undefined;
       void this.runTaxRecalc();
@@ -214,8 +221,27 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
 
   release(checkout: CheckoutInstance): void {
     this.members.delete(checkout);
-    if (!this.members.size) {
+    if (!this.members.size || this.payer === checkout) {
       this.cancelTaxRecalc();
+    }
+  }
+
+  isPaying(): boolean {
+    return this.isDestroyed || !!this.payer;
+  }
+
+  setPaying(checkout: CheckoutInstance, isPaying: boolean): void {
+    if (isPaying && (this.isDestroyed || this.payer)) return;
+    if (!isPaying && this.payer !== checkout) {
+      return;
+    }
+    this.payer = isPaying ? checkout : undefined;
+    for (const member of this.members) {
+      if (this.isDestroyed || this.payer !== (isPaying ? checkout : undefined))
+        break;
+      if (member !== checkout) {
+        member.setLockedByGroup(isPaying);
+      }
     }
   }
 
@@ -225,11 +251,11 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     }
     this.isDestroyed = true;
     this.cancelTaxRecalc();
-    await Promise.all([...this.members].map(member => member.destroy()));
     if (this.sessionKey) {
       sessionService.invalidate({ ...this.sessionKey, integration: 'primer' });
     }
     this.sessionRequest = undefined;
+    await Promise.all([...this.members].map(member => member.destroy()));
   }
 
   private finishPriceSwitch(priceApplied: boolean): void {
@@ -265,14 +291,19 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
   }
 
   private async runTaxRecalc(): Promise<void> {
+    const seq = ++this.recalcSeq;
     const address = this.taxAddress();
     const session = this.sessionRequest ? await this.sessionRequest : null;
-    if (!address || !session || session.status === 'error') {
+    if (
+      seq !== this.recalcSeq ||
+      !address ||
+      !session ||
+      session.status === 'error'
+    ) {
       return;
     }
     const { orderId, clientToken } =
       this.apiClient.processSessionResponse(session);
-    const seq = ++this.recalcSeq;
     try {
       const tax = await this.apiClient.recalculateTax({
         orderId,
