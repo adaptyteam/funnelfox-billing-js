@@ -30,6 +30,7 @@ import {
   APIError,
   FunnefoxSDKError,
   NetworkError,
+  PaymentMethodUnavailableError,
   ValidationError,
 } from './errors';
 import {
@@ -783,6 +784,9 @@ export async function initMethod(
       onMethodsAvailable: options.onMethodsAvailable,
     });
   } catch (error) {
+    if (error instanceof PaymentMethodUnavailableError) {
+      throw error;
+    }
     checkoutInstance.reportLoadFailure(error);
     getErrorImage(options.orgId, {
       baseUrl: options.baseUrl,

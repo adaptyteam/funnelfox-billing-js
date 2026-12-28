@@ -68,6 +68,7 @@ const ALL_METHODS = [
   PaymentMethod.APPLE_PAY,
   PaymentMethod.GOOGLE_PAY,
   PaymentMethod.PAYPAL,
+  PaymentMethod.ADYEN_IDEAL,
   PaymentMethod.PAYMENT_CARD,
 ];
 
@@ -283,6 +284,7 @@ export class TemplateSkin implements Skin {
       paypal: button(PaymentMethod.PAYPAL),
       googlePay: button(PaymentMethod.GOOGLE_PAY),
       applePay: button(PaymentMethod.APPLE_PAY),
+      ideal: button(PaymentMethod.ADYEN_IDEAL),
     };
   }
 

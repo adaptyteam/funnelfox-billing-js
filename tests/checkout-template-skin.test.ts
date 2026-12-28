@@ -146,13 +146,29 @@ describe('theme', () => {
 describe('method order', () => {
   test('keeps the client order and hides methods the client left out', () => {
     const { order, excluded } = resolveMethodOrder([PAYPAL, PAYMENT_CARD]);
-    expect(order).toEqual([PAYPAL, PAYMENT_CARD, APPLE_PAY, GOOGLE_PAY]);
-    expect([...excluded]).toEqual([APPLE_PAY, GOOGLE_PAY]);
+    expect(order).toEqual([
+      PAYPAL,
+      PAYMENT_CARD,
+      APPLE_PAY,
+      GOOGLE_PAY,
+      PaymentMethod.ADYEN_IDEAL,
+    ]);
+    expect([...excluded]).toEqual([
+      APPLE_PAY,
+      GOOGLE_PAY,
+      PaymentMethod.ADYEN_IDEAL,
+    ]);
   });
 
   test('falls back to the default order', () => {
     const { order, excluded } = resolveMethodOrder();
-    expect(order).toEqual([APPLE_PAY, GOOGLE_PAY, PAYPAL, PAYMENT_CARD]);
+    expect(order).toEqual([
+      APPLE_PAY,
+      GOOGLE_PAY,
+      PAYPAL,
+      PaymentMethod.ADYEN_IDEAL,
+      PAYMENT_CARD,
+    ]);
     expect(excluded.size).toBe(0);
   });
 });

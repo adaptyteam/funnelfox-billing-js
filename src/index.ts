@@ -9,6 +9,7 @@ export {
   ValidationError,
   APIError,
   PrimerError,
+  PaymentMethodUnavailableError,
   CheckoutError,
   ConfigurationError,
   NetworkError,

@@ -9,6 +9,7 @@ import { isTemplateSkin } from '../template-names';
 import { TemplateSkin } from './index';
 import { methodKey } from './markup';
 import { APPLE_PAY_LOGO, GOOGLE_PAY_LOGO, PAYPAL_LOGO } from './wallet-logos';
+import { renderRedirectMethodButton } from '../../utils/redirect-method-button';
 
 const APPLE_PAY_PREFIXES: Record<string, string> = {
   plain: '',
@@ -136,7 +137,18 @@ export async function renderCheckoutTemplatePreview(
       const slot = root?.querySelector(
         `.ff-tpl-method--${methodKey(method)} .ff-tpl-wallet-button`
       );
-      slot?.appendChild(walletButton(method, walletLook(method, options)));
+      if (!slot) {
+        return;
+      }
+      if (method === PaymentMethod.ADYEN_IDEAL) {
+        renderRedirectMethodButton(
+          slot as HTMLElement,
+          method,
+          texts.payWithIdeal
+        );
+        return;
+      }
+      slot.appendChild(walletButton(method, walletLook(method, options)));
     });
   skin.onMethodsAvailable(options.methods);
   skin.onLoaderChange(false);

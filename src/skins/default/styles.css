@@ -143,6 +143,15 @@
   height: 38px;
 }
 
+.ff-ideal-logo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 18px;
+  color: #333333;
+}
+
 /* Payment features list */
 .ff-payment-features {
   list-style: none;

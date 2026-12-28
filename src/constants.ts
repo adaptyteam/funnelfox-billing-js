@@ -107,8 +107,13 @@ export const ALLOWED_BUTTON_PAYMENT_METHODS = [
 export const ALLOWED_CARD_PAYMENT_METHODS = [
   PaymentMethod.PAYMENT_CARD,
 ] as const;
+/** Methods Primer completes on the bank's page (popup, or a redirect where popups are blocked). */
+export const ALLOWED_REDIRECT_PAYMENT_METHODS = [
+  PaymentMethod.ADYEN_IDEAL,
+] as const;
 export const ALLOWED_PAYMENT_METHODS = [
   ...ALLOWED_BUTTON_PAYMENT_METHODS,
+  ...ALLOWED_REDIRECT_PAYMENT_METHODS,
   ...ALLOWED_CARD_PAYMENT_METHODS,
 ] as const;
 
@@ -182,6 +187,7 @@ export const DEFAULT_PAYMENT_METHOD_ORDER = [
   PaymentMethod.APPLE_PAY,
   PaymentMethod.GOOGLE_PAY,
   PaymentMethod.PAYPAL,
+  PaymentMethod.ADYEN_IDEAL,
   PaymentMethod.PAYMENT_CARD,
 ];
 

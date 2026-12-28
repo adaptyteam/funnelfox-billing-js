@@ -3,6 +3,7 @@ import cardTemplate from './card.html';
 import paypalTemplate from './paypal.html';
 import googlePayTemplate from './google-pay.html';
 import applePayTemplate from './apple-pay.html';
+import idealTemplate from './ideal.html';
 import './styles.css';
 import type { Skin, SkinFactory } from '../types';
 import type { CardSessionFieldConfig } from '../types';
@@ -23,6 +24,7 @@ const paymentMethodTemplates: Record<PaymentMethod, string> = {
   [PaymentMethod.PAYPAL]: paypalTemplate,
   [PaymentMethod.GOOGLE_PAY]: googlePayTemplate,
   [PaymentMethod.APPLE_PAY]: applePayTemplate,
+  [PaymentMethod.ADYEN_IDEAL]: idealTemplate,
 };
 
 class DefaultSkin implements Skin {
@@ -169,6 +171,7 @@ class DefaultSkin implements Skin {
       googlePay:
         this.containerEl.querySelector<HTMLElement>('#googlePayButton'),
       applePay: this.containerEl.querySelector<HTMLElement>('#applePayButton'),
+      ideal: this.containerEl.querySelector<HTMLElement>('#idealButton'),
     };
   }
 

@@ -9,6 +9,7 @@ export const DEFAULT_TEXTS: CheckoutTexts = {
   secure: 'Secure, encrypted payment',
   paymentMethod: 'Payment method',
   methodCard: 'Card',
+  payWithIdeal: 'Pay with iDEAL',
   success: 'Payment completed successfully',
   cardNumber: 'Card number',
   cardNumberPlaceholder: '1234 1234 1234 1234',
