@@ -692,6 +692,8 @@ describe('loader during the 3DS step', () => {
         if (outcome === 'failed') {
           expect(p.failures).toHaveLength(2);
           expect(String(p.failures[1])).toContain('Second decline');
+          expect(p.failures[1]).toMatchObject({ orderId: 'order-456' });
+          expect(p.checkout.getStatus().orderId).toBe('order-123');
           expectReleased(p);
         }
       }
@@ -810,6 +812,213 @@ describe('loader during the 3DS step', () => {
       }
     );
 
+    const busy = () =>
+      ({
+        ok: false,
+        status: 409,
+        json: async () => ({
+          status: 'error',
+          error: [{ msg: 'busy', code: 'idempotency_key_in_progress' }],
+        }),
+      }) as Response;
+
+    test('a payment Billing is still working on at the deadline is not failed', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = await decline(p);
+      const started = Date.now();
+      fetch.mockImplementation(async (url: string) => {
+        if (!String(url).includes('create_payment')) return status('failed');
+        // Billing holds a resend before it answers that the first request is still running.
+        await new Promise(resolve => setTimeout(resolve, 10000));
+        return Date.now() - started < 60000
+          ? busy()
+          : respond({ order_id: 'order-456', checkout_status: 'succeeded' });
+      });
+      const next = handler();
+      void p.primerOptions.onTokenizeSuccess({ token: 'pm-2' }, next);
+      await jest.advanceTimersByTimeAsync(62000);
+      expect(p.failures).toHaveLength(1);
+      expect(p.isFormDisabled()).toBe(true);
+      await jest.advanceTimersByTimeAsync(60000);
+      expect(next.handleSuccess).toHaveBeenCalledTimes(1);
+      expect(p.failures).toHaveLength(1);
+      expect(createCalls(fetch).length).toBeLessThan(10);
+    });
+
+    test('the last resend waits for a charge slower than the others may take', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = await decline(p);
+      const started = Date.now();
+      fetch.mockImplementation((url: string, request: RequestInit) => {
+        if (!String(url).includes('create_payment'))
+          return Promise.resolve(status('failed'));
+        if (Date.now() - started < 25000)
+          return Promise.reject(new TypeError('Failed'));
+        return new Promise((resolve, reject) => {
+          request.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError'))
+          );
+          setTimeout(
+            () =>
+              resolve(
+                respond({ order_id: 'order-456', checkout_status: 'succeeded' })
+              ),
+            40000
+          );
+        });
+      });
+      const next = handler();
+      void p.primerOptions.onTokenizeSuccess({ token: 'pm-2' }, next);
+      await jest.advanceTimersByTimeAsync(75000);
+      expect(next.handleSuccess).toHaveBeenCalledTimes(1);
+      expect(p.failures).toHaveLength(1);
+    });
+
+    test('a rate limit on the last try of a press does not hide the lost answers before it', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      fetch.mockImplementation(async (url: string) => {
+        if (!String(url).includes('create_payment')) return status('succeeded');
+        if (createCalls(fetch).length <= 2)
+          throw new TypeError('Failed to fetch');
+        return refuse(429);
+      });
+      void p.primerOptions.onTokenizeSuccess({ token: 't' }, p.handler);
+      await jest.advanceTimersByTimeAsync(30000);
+      expect(p.failures).toHaveLength(0);
+      expect(p.handler.handleSuccess).toHaveBeenCalledTimes(1);
+    });
+
+    test('a press refused by the rate limit from the first try fails without a check', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      fetch.mockImplementation(async () => refuse(429));
+      void p.primerOptions.onTokenizeSuccess({ token: 't' }, p.handler);
+      await jest.advanceTimersByTimeAsync(10000);
+      expect(p.failures).toHaveLength(1);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expectReleased(p);
+    });
+
+    test('a create_payment answer cut on the way is asked for again', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      fetch.mockImplementation(async () => {
+        if (createCalls(fetch).length <= 3)
+          return {
+            ok: true,
+            status: 200,
+            json: () => Promise.reject(new SyntaxError('Unexpected end')),
+          } as Response;
+        return status('succeeded');
+      });
+      void p.primerOptions.onTokenizeSuccess({ token: 't' }, p.handler);
+      await jest.advanceTimersByTimeAsync(10000);
+      expect(createCalls(fetch)).toHaveLength(4);
+      expect(p.handler.handleSuccess).toHaveBeenCalledTimes(1);
+      expect(p.failures).toHaveLength(0);
+    });
+
+    test('a resume that finds the payment locked is settled by the order status', async () => {
+      const p = (current = await reach3ds());
+      (global.fetch as jest.Mock).mockImplementation(async (url: string) =>
+        String(url).includes('resume_payment')
+          ? ({
+              ok: false,
+              status: 409,
+              json: async () => ({
+                status: 'error',
+                error: [{ msg: 'busy', code: 'lock_busy' }],
+              }),
+            } as Response)
+          : status('succeeded')
+      );
+      const next = handler();
+      await p.primerOptions.onResumeSuccess({ resumeToken: 'r' }, next);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(next.handleSuccess).toHaveBeenCalledTimes(1);
+      expect(p.failures).toHaveLength(0);
+    });
+
+    test.each(['resumed', 'closed', 'failed'])(
+      'after a broken 3DS the 3DS of the next payment can be %s',
+      async end => {
+        const p = (current = await reach3ds());
+        const fetch = global.fetch as jest.Mock;
+        fetch.mockImplementation(async () => status('processing'));
+        rejectUnhandled({ code: 'THREE_DS_AUTH_FAILED' });
+        await jest.advanceTimersByTimeAsync(31000);
+        expect(p.failures).toHaveLength(1);
+        const next = handler();
+        p.primerOptions.onTokenizeShouldStart({
+          paymentMethodType: 'PAYMENT_CARD',
+        });
+        fetch.mockResolvedValueOnce(actionRequired('second-3ds'));
+        await p.primerOptions.onTokenizeSuccess({ token: 'pm-2' }, next);
+        expect(next.continueWithNewClientToken).toHaveBeenCalledTimes(1);
+        fetch.mockImplementation(async () => status('succeeded'));
+        const answer = handler();
+        if (end === 'resumed') {
+          await p.primerOptions.onResumeSuccess({ resumeToken: 'r2' }, answer);
+          expect(answer.handleSuccess).toHaveBeenCalledTimes(1);
+        } else {
+          p.primerOptions.onResumeError({
+            code: 'RESUME_ERROR',
+            message: end === 'closed' ? "Can't fetch resume key" : 'Cannot',
+            stack: 'PROCESSOR_3DS',
+          });
+          expect(p.failures).toHaveLength(end === 'closed' ? 1 : 2);
+        }
+        expectReleased(p);
+      }
+    );
+
+    test.each([10000, 60000, 200000])(
+      '3DS that breaks %i ms after the watchdog opens the form again',
+      async delay => {
+        const p = (current = await reach3ds());
+        (global.fetch as jest.Mock).mockImplementation(async () =>
+          status('processing')
+        );
+        await jest.advanceTimersByTimeAsync(30000 + delay);
+        expect(p.failures).toHaveLength(0);
+        rejectUnhandled({ code: 'THREE_DS_AUTH_FAILED' });
+        await jest.advanceTimersByTimeAsync(31000);
+        expect(p.failures).toHaveLength(1);
+        expectReleased(p);
+      }
+    );
+
+    test('a late 3DS rejection of a settled payment does not break the next one', async () => {
+      const settled = await reach3ds();
+      const fetch = global.fetch as jest.Mock;
+      fetch.mockImplementation(async () => status('failed'));
+      // Billing settles the payment while its overlay stays open.
+      await jest.advanceTimersByTimeAsync(30000);
+      expect(settled.failures).toHaveLength(1);
+      const p = (current = await startCardPayment({
+        order: 'order-789',
+        token: 'other-token',
+        user: 'user-2',
+      }));
+      fetch.mockResolvedValueOnce(
+        respond({
+          order_id: 'order-789',
+          checkout_status: 'pending',
+          action_required_token: 'other-3ds',
+        })
+      );
+      await p.primerOptions.onTokenizeSuccess({ token: 't2' }, p.handler);
+      fetch.mockImplementation(async () =>
+        respond({ order_id: 'order-789', checkout_status: 'processing' })
+      );
+      rejectUnhandled({ code: 'THREE_DS_AUTH_FAILED' });
+      await jest.advanceTimersByTimeAsync(60000);
+      expect(p.failures).toHaveLength(0);
+      expect(p.isFormDisabled()).toBe(true);
+      await settled.checkout.destroy();
+    });
+
     test('a 3DS rejection does not break a card payment while a Primer Checkout pays', async () => {
       const p = (current = await reach3ds());
       const other = await startCardPayment({
@@ -817,12 +1026,14 @@ describe('loader during the 3DS step', () => {
         token: 'other-token',
         user: 'user-2',
       });
-      // Primer Checkout payments run without a legacy operation.
-      (
+      const hooks = (
         other.checkout as unknown as {
-          setPaymentRunning: (isRunning: boolean) => void;
+          primerCheckoutHooks: () => {
+            beforePayment: (method: string) => Promise<void>;
+          };
         }
-      ).setPaymentRunning(true);
+      ).primerCheckoutHooks();
+      await hooks.beforePayment('PAYPAL');
       (global.fetch as jest.Mock).mockImplementation(async () =>
         status('processing')
       );

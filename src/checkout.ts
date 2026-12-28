@@ -20,7 +20,7 @@ import {
   resolveTaxDisplay,
 } from './utils/helpers';
 import { toPaymentFailure } from './utils/payment-failure';
-import APIClient, { getResponseErrorCodes } from './api-client';
+import APIClient, { hasErrorCode, isUnknownOutcome } from './api-client';
 import { createIdempotencyKey } from './utils/idempotency-key';
 import sessionService, {
   type SessionParams,
@@ -37,29 +37,7 @@ import {
   PENDING_ORDER_POLL_ATTEMPTS,
   PENDING_ORDER_POLL_INTERVAL_MS,
 } from './constants';
-import {
-  APIError,
-  CheckoutError,
-  ConfigurationError,
-  NetworkError,
-} from './errors';
-
-/** The request may have reached Billing: its answer is unknown, not a decline. */
-function isUnknownOutcome(error: unknown): boolean {
-  if (error instanceof NetworkError) return true;
-  if (error instanceof APIError) {
-    const status = error.statusCode;
-    return (
-      status == null ||
-      status >= 500 ||
-      status === 408 ||
-      getResponseErrorCodes(error.response).includes(
-        'idempotency_key_in_progress'
-      )
-    );
-  }
-  return false;
-}
+import { APIError, CheckoutError, ConfigurationError } from './errors';
 import {
   type CheckoutConfigWithCallbacks,
   type PaymentPendingInfo,
@@ -169,6 +147,8 @@ const CREATE_RESEND_ATTEMPTS =
 const CREATE_RESEND_INTERVAL_MS = 5000;
 // Billing holds a resend for up to 13 seconds while the first request is still charging.
 const CREATE_RESEND_TIMEOUT_MS = 15000;
+// Nothing asks again after the last resend, and it can be the one that charges: Billing gives Primer 20 seconds, twice.
+const LAST_CREATE_RESEND_TIMEOUT_MS = 45000;
 
 // Redirect resumes can include a Primer paymentId. Use it only to reject a
 // mismatch, never as proof of payment or as a Billing order identifier.
@@ -204,6 +184,7 @@ type LegacyOperation = {
   // Primer gave up on this payment's 3DS: the shopper has nothing left to complete, so a payment Billing still
   // reports as processing after the check will not settle.
   isActionBroken?: boolean;
+  challenge?: { paymentId?: string };
 };
 type OrderSettlementHandlers = {
   finish: () => void;
@@ -1398,6 +1379,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (this.operation !== op) return;
     this.operation = undefined;
     this.cancelRecovery(op);
+    // No resume or close will come for a broken challenge; left open, it would swallow those of the next payment.
+    if (op.isActionBroken && op.challenge)
+      this.openChallenges.delete(op.challenge);
     this.isApplePaySheetOpen = false;
     try {
       if (outcome === 'succeeded') {
@@ -1524,6 +1508,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         if (budget <= 0) return pending();
         await this.readStatus(op, Math.min(STATUS_READ_MS, budget));
         if (this.operation !== op) return;
+        if (op.isActionBroken) return failBroken();
         const left = quietDeadline - Date.now();
         if (left <= 0) return pending();
         op.timer = setTimeout(
@@ -1533,6 +1518,13 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       };
       op.timer = setTimeout(() => void step(), QUIET_POLL_INTERVAL_MS);
     };
+    // Billing cancels the unfinished payment before it charges the order again, or refuses.
+    const failBroken = () =>
+      this.finishLegacy(
+        op,
+        'failed',
+        new CheckoutError('The payment was not completed. Please try again.')
+      );
     const exhausted = async () => {
       if (this.operation !== op) return;
       if (op.lostCreate !== undefined) {
@@ -1543,13 +1535,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         }
         return this.finishLegacy(op, 'failed', op.lostCreate.error);
       }
-      // Billing cancels the unfinished payment before it charges the order again, or refuses.
       if (op.isActionBroken && !this.listenerCount(EVENTS.PURCHASE_PENDING)) {
-        return this.finishLegacy(
-          op,
-          'failed',
-          new CheckoutError('The payment was not completed. Please try again.')
-        );
+        return failBroken();
       }
       if (!op.notified && !this.listenerCount(EVENTS.PURCHASE_PENDING)) {
         return quiet(started + QUIET_RECOVERY_MS);
@@ -1569,15 +1556,21 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         Math.min(left, ORDER_STATUS_POLL_INTERVAL_MS)
       );
     };
-    const resend = async (remaining: number) => {
+    const resend = async (remaining: number, isBusy = false) => {
       if (this.operation !== op) return;
-      if (remaining === 0 || Date.now() >= deadline) return exhausted();
-      // A resend can create the charge itself, so one started before the deadline is never cut short by it.
-      const answer = await this.resendCreate(op);
+      // While Billing answers that a request is still in progress, the charge may be under way.
+      if (remaining === 0 || (Date.now() >= deadline && !isBusy))
+        return exhausted();
+      const isLast =
+        remaining === 1 || Date.now() + CREATE_RESEND_TIMEOUT_MS >= deadline;
+      const answer = await this.resendCreate(
+        op,
+        isLast ? LAST_CREATE_RESEND_TIMEOUT_MS : CREATE_RESEND_TIMEOUT_MS
+      );
       if (answer === 'handled') return;
       if (answer === 'limited') return exhausted();
       op.timer = setTimeout(
-        () => void resend(remaining - 1),
+        () => void resend(remaining - 1, answer === 'busy'),
         CREATE_RESEND_INTERVAL_MS
       );
     };
@@ -1585,19 +1578,24 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     else void poll(ORDER_STATUS_POLL_ATTEMPTS);
   }
 
-  /** `handled` once the lost answer is known or the payment is over, `limited` when Billing takes no more resends. */
+  /**
+   * `handled` once the lost answer is known or the payment is over, `busy` while Billing still works on a request of
+   * this buyer, `limited` when it takes no more resends.
+   */
   private async resendCreate(
-    op: LegacyOperation
-  ): Promise<'handled' | 'lost' | 'limited'> {
+    op: LegacyOperation,
+    timeoutMs: number
+  ): Promise<'handled' | 'lost' | 'busy' | 'limited'> {
     const controller = new AbortController();
     const cancel = () => controller.abort();
-    const timer = setTimeout(cancel, CREATE_RESEND_TIMEOUT_MS);
+    const timer = setTimeout(cancel, timeoutMs);
     op.cancelRead = cancel;
     let response: CreatePaymentResponse | undefined;
     try {
       response = await op.lostCreate?.resend?.(controller.signal);
     } catch (error) {
       if (this.operation === op) {
+        if (hasErrorCode(error, 'idempotency_key_in_progress')) return 'busy';
         if (isUnknownOutcome(error)) return 'lost';
         if (error instanceof APIError && error.statusCode === 429)
           return 'limited';
@@ -1713,10 +1711,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   /** Primer's 3DS rejection names no payment, so it can be tied to one only when no other runs on the page. */
   private isOnlyPagePayment() {
+    const checkouts = [...pageCheckouts];
+    // A payment Billing has settled can leave its overlay open, and the rejection can be about that one.
+    const challenges = checkouts.flatMap(other => [...other.openChallenges]);
     return (
-      [...pageCheckouts].every(
-        other => other === this || (!other.operation && !other.isPaymentRunning)
-      ) && [...pagePayers.values()].every(payer => payer === this)
+      challenges.length === 1 &&
+      this.openChallenges.has(challenges[0]) &&
+      checkouts.every(
+        other =>
+          other === this ||
+          (!other.operation &&
+            !other.isPaymentAttemptOpen &&
+            !other.isOrderPending)
+      )
     );
   }
 
@@ -1724,6 +1731,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const options = this.legacyOptions;
     if (!options) return;
     const challenge = { paymentId: primerPaymentId(token) };
+    action.challenge = challenge;
     this.openChallenges.add(challenge);
     // Billing can settle before the overlay resolves. In that case a later
     // fixed SDK dispatch must not be assigned to B by recency alone.
@@ -1783,8 +1791,9 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         });
       } catch (error: unknown) {
         // The payment exists in Primer once 3DS is resumed: a lost answer is
-        // settled by Billing's order status, never shown as a decline.
-        if (isUnknownOutcome(error)) {
+        // settled by Billing's order status, never shown as a decline. Neither is a busy lock: another request,
+        // most likely this payment's webhook, holds it.
+        if (isUnknownOutcome(error) || hasErrorCode(error, 'lock_busy')) {
           this.recover(op);
           return;
         }
@@ -1827,12 +1836,18 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
           if (
             event.reason?.code !== 'THREE_DS_AUTH_FAILED' ||
             this.operation !== op ||
-            op.phase !== 'action'
+            op.isActionBroken
           )
             return;
           op.isActionBroken = this.isOnlyPagePayment();
-          clearTimeout(op.timer);
-          this.recover(op);
+          // A check already running takes the flag into account itself.
+          if (
+            op.phase === 'action' ||
+            (op.phase === 'pending' && op.isActionBroken)
+          ) {
+            clearTimeout(op.timer);
+            this.recover(op);
+          }
         };
         window.addEventListener('unhandledrejection', op.hint);
         this.bindAction(op, result.clientToken);
