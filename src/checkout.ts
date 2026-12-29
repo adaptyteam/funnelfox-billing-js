@@ -4,9 +4,14 @@
 
 import {
   reportCheckoutLoad,
+  reportPrimerFallback,
   type LoadReportEntry,
   type LoadReportTarget,
 } from './utils/load-report';
+import {
+  choosePrimerSdk,
+  type PrimerSdkChoice,
+} from './utils/primer-sdk-choice';
 import EventEmitter from './utils/event-emitter';
 import PrimerWrapper from './primer-wrapper';
 import PrimerCheckoutWrapper, {
@@ -42,6 +47,7 @@ import {
   CheckoutError,
   ConfigurationError,
   NetworkError,
+  PaymentMethodUnavailableError,
 } from './errors';
 
 /** The request may have reached Billing: its answer is unknown, not a decline. */
@@ -271,6 +277,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
   orderId: string | null;
   clientToken: string | null;
   primerWrapper: PrimerWrapper | PrimerCheckoutWrapper;
+  private primerSdkChoice?: Promise<PrimerSdkChoice>;
+  private isPrimerSdkPicked = false;
   isDestroyed: boolean;
   private settling?: OrderSettling;
   apiClient: APIClient;
@@ -484,12 +492,31 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
     if (
       this.cachedSessionResponse?.data?.primer_sdk === 'checkout' &&
-      !(this.primerWrapper instanceof PrimerCheckoutWrapper)
+      !this.isPrimerSdkPicked
     ) {
-      this.primerWrapper = new PrimerCheckoutWrapper(
-        this.primerCheckoutHooks()
-      );
+      // Primer Checkout loads while the skin is drawn; a failure is handled where the wrapper is picked.
+      this.primerSdkChoice = choosePrimerSdk(this.orgId);
+      this.primerSdkChoice.catch(() => undefined);
     }
+  }
+
+  private async pickPrimerWrapper() {
+    const choice = await this.primerSdkChoice;
+    if (!choice || this.isPrimerSdkPicked) {
+      return;
+    }
+    if (this.isDestroyed) {
+      throw new CheckoutError('Checkout was destroyed while it was loading');
+    }
+    this.isPrimerSdkPicked = true;
+    if (choice.fallbackCode && this.loadReportTarget) {
+      reportPrimerFallback(this.loadReportTarget, choice.fallbackCode);
+    }
+    // Primer Checkout is what brings the buyer back from the bank in the whole tab, so its stand-in has no iDEAL.
+    this.primerWrapper =
+      choice.sdk === 'checkout'
+        ? new PrimerCheckoutWrapper(this.primerCheckoutHooks())
+        : new PrimerWrapper([PaymentMethod.ADYEN_IDEAL]);
   }
 
   private useSession(response: CreateClientSessionResponse) {
@@ -1523,6 +1550,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       checkoutOptions = this.getCheckoutOptions({});
     }
     checkoutOptions = this.mergeApplePayCollectingEmailOptions(checkoutOptions);
+    await this.pickPrimerWrapper();
+    this._ensureNotDestroyed();
     this.legacyOptions = checkoutOptions;
     await this.primerWrapper.renderCheckout(
       this.clientToken as string,
@@ -2655,6 +2684,16 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       };
     }
 
+    await this.pickPrimerWrapper();
+    this._ensureNotDestroyed();
+    // Before the headless checkout starts: a session offering nothing but this method fails there with its own error.
+    if (
+      this.primerWrapper instanceof PrimerWrapper &&
+      this.primerWrapper.excludes(method)
+    ) {
+      this.handleMethodRenderError(method);
+      throw new PaymentMethodUnavailableError(method);
+    }
     this.legacyOptions = checkoutOptions;
     await this.primerWrapper.initializeHeadlessCheckout(
       this.clientToken as string,

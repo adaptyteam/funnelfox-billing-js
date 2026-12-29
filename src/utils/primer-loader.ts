@@ -3,6 +3,7 @@
  * Loads Primer script and CSS from CDN independently of bundler
  */
 
+import { PRIMER_LEGACY_LOAD_TIMEOUT_MS } from '../constants';
 import { loadScript, loadStylesheet } from './script-loader';
 
 const PRIMER_CDN_BASE = 'https://sdk.primer.io/web';
@@ -17,6 +18,16 @@ const INTEGRITY_HASHES: Record<string, { js: string; css?: string }> = {
 
 let loadingPromise: Promise<void> | null = null;
 let isLoaded = false;
+// From then on window.Primer may come from our own script, whose stylesheet can still be missing.
+let hasRequestedAssets = false;
+
+function isPrimerOnWindow(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    !!window.Primer &&
+    typeof window.Primer.createHeadless === 'function'
+  );
+}
 
 /**
  * Waits for window.Primer to be available
@@ -26,11 +37,7 @@ function waitForPrimer(timeout = 10000): Promise<void> {
     const startTime = Date.now();
 
     const check = () => {
-      if (
-        typeof window !== 'undefined' &&
-        window.Primer &&
-        typeof window.Primer.createHeadless === 'function'
-      ) {
+      if (isPrimerOnWindow()) {
         resolve();
         return;
       }
@@ -66,11 +73,7 @@ export async function loadPrimerSDK(version?: string): Promise<void> {
   }
 
   // Check if Primer is already available (user may have loaded it manually)
-  if (
-    typeof window !== 'undefined' &&
-    window.Primer &&
-    typeof window.Primer.createHeadless === 'function'
-  ) {
+  if (!hasRequestedAssets && isPrimerOnWindow()) {
     isLoaded = true;
     return;
   }
@@ -81,7 +84,13 @@ export async function loadPrimerSDK(version?: string): Promise<void> {
 
   const hashes = INTEGRITY_HASHES[ver];
 
+  hasRequestedAssets = true;
   loadingPromise = (async () => {
+    const assets = new AbortController();
+    const timer = setTimeout(
+      () => assets.abort(),
+      PRIMER_LEGACY_LOAD_TIMEOUT_MS
+    );
     try {
       // Load CSS and JS in parallel
       await Promise.all([
@@ -89,20 +98,28 @@ export async function loadPrimerSDK(version?: string): Promise<void> {
           href: cssUrl,
           integrity: hashes?.css,
           crossOrigin: 'anonymous',
+          signal: assets.signal,
         }),
-        loadScript({
-          src: jsUrl,
-          integrity: hashes?.js,
-          crossOrigin: 'anonymous',
-          appendTo: 'head',
-        }),
+        isPrimerOnWindow()
+          ? undefined
+          : loadScript({
+              src: jsUrl,
+              integrity: hashes?.js,
+              crossOrigin: 'anonymous',
+              appendTo: 'head',
+              signal: assets.signal,
+            }),
       ]);
+      clearTimeout(timer);
 
       // Wait for Primer to be available on window
       await waitForPrimer();
 
       isLoaded = true;
     } catch (error) {
+      clearTimeout(timer);
+      // When one file fails, the other may still be loading.
+      assets.abort();
       loadingPromise = null;
       throw error;
     }
@@ -124,4 +141,5 @@ export function isPrimerLoaded(): boolean {
 export function resetPrimerLoader(): void {
   loadingPromise = null;
   isLoaded = false;
+  hasRequestedAssets = false;
 }

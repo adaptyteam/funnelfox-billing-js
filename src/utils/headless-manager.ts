@@ -25,12 +25,12 @@ type HeadlessOptions = Omit<
 
 /**
  * Manages caching and sequential creation of Primer headless checkout instances.
- * Ensures that multiple checkouts with the same configuration reuse the same instance,
- * and that creations happen sequentially to avoid race conditions.
+ * The cache belongs to one checkout: a headless reports its methods and payments only to the callbacks it was
+ * created with, so another checkout of the same session needs its own. Creations are sequential across the page.
  */
 export class HeadlessManager {
   private cache = new Map<string, Promise<PrimerHeadlessCheckout>>();
-  private queue: Promise<unknown> = Promise.resolve();
+  private static queue: Promise<unknown> = Promise.resolve();
 
   /**
    * Generates a cache key from clientToken and serializable options
@@ -71,7 +71,7 @@ export class HeadlessManager {
     if (cached) return cached;
 
     // Create new headless in sequential order
-    const previousQueue = this.queue;
+    const previousQueue = HeadlessManager.queue;
     const promise = (async () => {
       await previousQueue; // Wait for previous creation
       if (this.cache.get(key) !== promise) {
@@ -108,7 +108,7 @@ export class HeadlessManager {
     })();
 
     this.cache.set(key, promise);
-    this.queue = promise.catch(() => {}); // Update queue, ignore errors
+    HeadlessManager.queue = promise.catch(() => {}); // Update queue, ignore errors
     return promise;
   }
 

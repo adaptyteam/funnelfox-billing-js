@@ -41,7 +41,12 @@ import {
 } from './one-click-3ds';
 import { PaymentMethod } from './enums';
 import { getErrorImage } from './utils/error-image';
-import { loadReportNow, reportCheckoutLoad } from './utils/load-report';
+import {
+  loadReportNow,
+  reportCheckoutLoad,
+  reportPrimerFallback,
+} from './utils/load-report';
+import { choosePrimerSdk } from './utils/primer-sdk-choice';
 import { sleep } from './utils/helpers';
 import sessionService from './shared/services/session-service';
 import { normalizeDisplayCurrency } from './utils/display-locale';
@@ -809,6 +814,7 @@ export async function getAvailablePaymentMethods(params: {
   orgId: string;
   baseUrl: string;
 }) {
+  const startedAt = loadReportNow();
   try {
     const apiClient = new APIClient({
       baseUrl: params.baseUrl,
@@ -821,8 +827,24 @@ export async function getAvailablePaymentMethods(params: {
     if (!clientToken) {
       throw new Error('Error creating simple client session');
     }
+    let excludedMethods: PaymentMethod[] = [];
     if (response.data.primer_sdk === 'checkout') {
-      return await getPrimerCheckoutPaymentMethods(clientToken);
+      const choice = await choosePrimerSdk(params.orgId);
+      if (choice.fallbackCode) {
+        reportPrimerFallback(
+          {
+            orgId: params.orgId,
+            baseUrl: params.baseUrl,
+            entry: 'getAvailablePaymentMethods',
+            startedAt,
+          },
+          choice.fallbackCode
+        );
+      }
+      if (choice.sdk === 'checkout') {
+        return await getPrimerCheckoutPaymentMethods(clientToken);
+      }
+      excludedMethods = [PaymentMethod.ADYEN_IDEAL];
     }
 
     return await new Promise<PaymentMethod[]>((resolve, reject) => {
@@ -832,7 +854,9 @@ export async function getAvailablePaymentMethods(params: {
           onTokenizeSuccess: () => {},
           onResumeSuccess: () => {},
           onAvailablePaymentMethodsLoad: methods => {
-            resolve(methods);
+            resolve(
+              methods.filter(method => !excludedMethods.includes(method))
+            );
             primerWrapper.destroy();
           },
           //fix of lose prefer_vault option

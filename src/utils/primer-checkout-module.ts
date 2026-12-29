@@ -5,7 +5,14 @@
  */
 
 export const PRIMER_CHECKOUT_SOURCE = '@primer-io/primer-js';
+export const PRIMER_CHECKOUT_FALLBACK_SOURCE: string = '';
 
 export function importPrimerCheckoutModule() {
   return import('@primer-io/primer-js');
+}
+
+export function importPrimerCheckoutFallback(): Promise<{
+  loadPrimer: () => void;
+}> {
+  return Promise.reject(new Error('Primer Checkout has no fallback copy'));
 }

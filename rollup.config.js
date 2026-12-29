@@ -22,6 +22,14 @@ if (process.env.CI && !cdnBaseUrl) {
   );
 }
 const cdnUrl = `${cdnBaseUrl}/funnelfox-billing/${cdnKeyFor(packageJson.version)}/index.js`;
+const primerCheckoutVersion = packageJson.dependencies['@primer-io/primer-js'];
+// A release keeps its own folder on the CDN; the major folder changes only when funnels are switched.
+const releaseFolder = isBetaVersion(packageJson.version)
+  ? betaCdnKey(packageJson.version)
+  : packageJson.version;
+const primerCheckoutFallbackUrl = cdnBaseUrl
+  ? `${cdnBaseUrl}/funnelfox-billing/${releaseFolder}/primer-js-${primerCheckoutVersion}/primer-loader.js`
+  : '';
 const sdkEntry = path.resolve('src/index.ts');
 
 const banner = `/**
@@ -35,6 +43,19 @@ const banner = `/**
 const primerCheckoutModule = path.resolve(
   'src/utils/primer-checkout-module.ts'
 );
+const primerCheckoutFallbackModule = path.resolve(
+  'src/utils/primer-checkout-fallback-url.ts'
+);
+
+function primerCheckoutFallback() {
+  return {
+    name: 'primer-checkout-fallback-url',
+    load: id =>
+      id === primerCheckoutFallbackModule
+        ? `export const PRIMER_CHECKOUT_FALLBACK_URL = ${JSON.stringify(primerCheckoutFallbackUrl)};`
+        : null,
+  };
+}
 
 // The UMD and CDN builds run without the integrator's bundler, so they import primer-js from files shipped next to the SDK.
 function primerCheckoutSource(variant) {
@@ -119,6 +140,7 @@ const builds = [
     ...commonConfig,
     plugins: [
       primerCheckoutSource('umd'),
+      primerCheckoutFallback(),
       ...commonConfig.plugins,
       copyPrimerCheckout('dist', 'primer-js'),
     ],
@@ -149,6 +171,7 @@ const builds = [
     },
     plugins: [
       primerCheckoutSource('umd'),
+      primerCheckoutFallback(),
       ...commonConfig.plugins,
       terser({
         format: {
@@ -211,10 +234,7 @@ const cdnBuilds = [
           comments: /^!/,
         },
       }),
-      copyPrimerCheckout(
-        'dist-cdn',
-        `primer-js-${packageJson.dependencies['@primer-io/primer-js']}`
-      ),
+      copyPrimerCheckout('dist-cdn', `primer-js-${primerCheckoutVersion}`),
     ],
   },
 

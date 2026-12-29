@@ -4,6 +4,7 @@
  */
 
 import { PRIMER_CHECKOUT_DIR } from '../constants';
+import { PRIMER_CHECKOUT_FALLBACK_URL } from './primer-checkout-fallback-url';
 
 // document.currentScript is only set while the script runs for the first time, so it is read at load.
 const sdkScriptSrc =
@@ -14,6 +15,12 @@ const sdkScriptSrc =
 
 export const PRIMER_CHECKOUT_SOURCE = sdkScriptSrc
   ? new URL(`${PRIMER_CHECKOUT_DIR}/primer-loader.js`, sdkScriptSrc).href
+  : '';
+
+// Hosting only the SDK file was enough before Primer Checkout, so its folder may be missing next to the script.
+// Through URL, so the minifier does not inline it: webpack fails on a literal https import when it bundles this file.
+export const PRIMER_CHECKOUT_FALLBACK_SOURCE = PRIMER_CHECKOUT_FALLBACK_URL
+  ? new URL(PRIMER_CHECKOUT_FALLBACK_URL).href
   : '';
 
 export function importPrimerCheckoutModule(): Promise<{
@@ -28,5 +35,13 @@ export function importPrimerCheckoutModule(): Promise<{
   }
   return import(
     /* webpackIgnore: true */ /* @vite-ignore */ PRIMER_CHECKOUT_SOURCE
+  );
+}
+
+export function importPrimerCheckoutFallback(): Promise<{
+  loadPrimer: () => void;
+}> {
+  return import(
+    /* webpackIgnore: true */ /* @vite-ignore */ PRIMER_CHECKOUT_FALLBACK_SOURCE
   );
 }

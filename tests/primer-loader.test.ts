@@ -14,9 +14,11 @@ jest.mock('../src/utils/script-loader', () => ({
 }));
 
 type Loader = typeof import('../src/utils/primer-loader');
+type Wrapper = typeof import('../src/primer-wrapper');
 type ScriptLoader = typeof import('../src/utils/script-loader');
 
 let loadPrimerSDK: Loader['loadPrimerSDK'];
+let PrimerWrapper: Wrapper['default'];
 let loadScript: jest.Mock;
 let loadStylesheet: jest.Mock;
 
@@ -26,6 +28,9 @@ beforeEach(() => {
   jest.isolateModules(() => {
     ({ loadPrimerSDK } = jest.requireActual<Loader>(
       '../src/utils/primer-loader'
+    ));
+    ({ default: PrimerWrapper } = jest.requireActual<Wrapper>(
+      '../src/primer-wrapper'
     ));
     const scripts = jest.requireMock<ScriptLoader>(
       '../src/utils/script-loader'
@@ -62,6 +67,46 @@ test('an explicit version is loaded as given, without an integrity hash', async 
       integrity: undefined,
     })
   );
+});
+
+test('a checkout started after the stylesheet failed requests it again, and the script only once', async () => {
+  loadStylesheet.mockRejectedValueOnce(new Error('offline'));
+
+  await expect(new PrimerWrapper().ensurePrimerLoaded()).rejects.toThrow(
+    'Failed to load Primer SDK'
+  );
+  await new PrimerWrapper().ensurePrimerLoaded();
+  await new PrimerWrapper().ensurePrimerLoaded();
+
+  expect(loadStylesheet).toHaveBeenCalledTimes(2);
+  expect(loadScript).toHaveBeenCalledTimes(1);
+});
+
+test('a checkout started while the stylesheet still loads waits for it', async () => {
+  let finish: () => void = () => undefined;
+  loadStylesheet.mockReturnValueOnce(
+    new Promise<void>(resolve => (finish = resolve))
+  );
+  const first = new PrimerWrapper().ensurePrimerLoaded();
+  const onSecondReady = jest.fn();
+  const second = new PrimerWrapper().ensurePrimerLoaded().then(onSecondReady);
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  expect(onSecondReady).not.toHaveBeenCalled();
+  finish();
+  await Promise.all([first, second]);
+  expect(loadStylesheet).toHaveBeenCalledTimes(1);
+});
+
+test('Primer the page loaded itself is used as it is', async () => {
+  (window as unknown as { Primer: unknown }).Primer = {
+    createHeadless: jest.fn(),
+  };
+
+  await new PrimerWrapper().ensurePrimerLoaded();
+
+  expect(loadScript).not.toHaveBeenCalled();
+  expect(loadStylesheet).not.toHaveBeenCalled();
 });
 
 test('README and the basic example reference the same Primer version the loader pins', () => {

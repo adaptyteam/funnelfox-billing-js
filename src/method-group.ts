@@ -94,7 +94,10 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
       if (checkout.isDestroyed) throw error;
       void checkout.destroy();
       this.members.delete(checkout);
-      if (error instanceof PaymentMethodUnavailableError) {
+      if (
+        error instanceof PaymentMethodUnavailableError ||
+        checkout.isDestroyed
+      ) {
         throw error;
       }
       checkout.reportLoadFailure(error);

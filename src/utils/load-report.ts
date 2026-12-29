@@ -2,7 +2,11 @@ import { LOAD_REPORT_SAMPLE_RATE, SDK_VERSION } from '../constants';
 import { sendReportImage } from './error-image';
 import type { MetadataType } from '../types';
 
-export type LoadReportEntry = 'createCheckout' | 'initMethod' | 'methodGroup';
+export type LoadReportEntry =
+  | 'createCheckout'
+  | 'initMethod'
+  | 'methodGroup'
+  | 'getAvailablePaymentMethods';
 
 export interface LoadReportTarget {
   orgId: string;
@@ -13,6 +17,7 @@ export interface LoadReportTarget {
 }
 
 let pageSampled: boolean | undefined;
+let primerFallbackReported = false;
 
 export function loadReportNow(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -35,9 +40,32 @@ export function reportCheckoutLoad(
   method: string,
   code?: string
 ): void {
-  if (!isPageSampled()) {
-    return;
+  if (isPageSampled()) {
+    sendLoadReport(target, outcome, method, code);
   }
+}
+
+/** Sent outside the sample: it names an integration whose hosting has to be fixed, and one page load is enough. */
+export function reportPrimerFallback(
+  target: LoadReportTarget,
+  code: string
+): void {
+  if (!primerFallbackReported) {
+    primerFallbackReported = true;
+    sendLoadReport(target, 'fallback', 'checkout', code);
+  }
+}
+
+export function resetPrimerFallbackReport(): void {
+  primerFallbackReported = false;
+}
+
+function sendLoadReport(
+  target: LoadReportTarget,
+  outcome: 'ready' | 'failed' | 'fallback',
+  method: string,
+  code?: string
+): void {
   const funnelId = target.clientMetadata?.ff_funnel_id;
   const params = new URLSearchParams({
     outcome,
