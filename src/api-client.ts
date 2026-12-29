@@ -125,14 +125,13 @@ class APIClient {
         options.signal
       );
     } catch (caught: unknown) {
-      // The rate limit refuses this try only: an earlier one, its answer lost, may have charged the buyer. Only a
+      // A refusal is about this try only: an earlier one, its answer lost, may have charged the buyer. Only a
       // caller with a signal, the legacy checkout, goes on to look for that payment.
       const isPaymentLost =
         lostAnswer !== undefined &&
         options.signal !== undefined &&
         endpoint === API_ENDPOINTS.CREATE_PAYMENT &&
-        caught instanceof APIError &&
-        caught.statusCode === 429;
+        caught instanceof APIError;
       const error = isPaymentLost ? lostAnswer : caught;
       if (error instanceof Error && error.name === 'APIError') {
         throw error;

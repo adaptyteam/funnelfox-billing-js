@@ -1605,8 +1605,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         isLast ? LAST_CREATE_RESEND_TIMEOUT_MS : CREATE_RESEND_TIMEOUT_MS
       );
       if (answer === 'handled') return;
-      // The limit refuses this resend only: the one before it may still be charging.
-      if (answer === 'limited')
+      // Only this resend is refused: the charge of an earlier one may still settle.
+      if (answer === 'refused')
         return watchCharge(lastSentAt + LAST_CREATE_RESEND_TIMEOUT_MS);
       lastSentAt = now;
       if (answer === 'busy') isBusy = true;
@@ -1621,12 +1621,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   /**
    * `handled` once the lost answer is known or the payment is over, `busy` while Billing still works on a request of
-   * this buyer, `limited` when it takes no more resends.
+   * this buyer, `refused` when it takes no more resends.
    */
   private async resendCreate(
     op: LegacyOperation,
     timeoutMs: number
-  ): Promise<'handled' | 'lost' | 'busy' | 'limited'> {
+  ): Promise<'handled' | 'lost' | 'busy' | 'refused'> {
     const controller = new AbortController();
     const cancel = () => controller.abort();
     const timer = setTimeout(cancel, timeoutMs);
@@ -1638,8 +1638,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       if (this.operation === op) {
         if (hasErrorCode(error, 'idempotency_key_in_progress')) return 'busy';
         if (isUnknownOutcome(error)) return 'lost';
-        if (error instanceof APIError && error.statusCode === 429)
-          return 'limited';
+        if (error instanceof APIError) {
+          // The limit is no reason to show: it says nothing about the payment.
+          if (op.lostCreate && error.statusCode !== 429)
+            op.lostCreate.error = error;
+          return 'refused';
+        }
       }
       this.finishLegacy(op, 'failed', error);
       return 'handled';

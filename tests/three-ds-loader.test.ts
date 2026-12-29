@@ -878,6 +878,79 @@ describe('loader during the 3DS step', () => {
       expect(p.failures).toHaveLength(0);
     });
 
+    test('a refused resend does not fail a payment that settles later', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      let settled = false;
+      fetch.mockImplementation(async (url: string) => {
+        if (!String(url).includes('create_payment'))
+          return status(settled ? 'succeeded' : 'processing');
+        if (createCalls(fetch).length <= 3)
+          throw new TypeError('Failed to fetch');
+        return refuse(400);
+      });
+      void p.primerOptions.onTokenizeSuccess({ token: 't' }, p.handler);
+      await jest.advanceTimersByTimeAsync(20000);
+      expect(createCalls(fetch)).toHaveLength(4);
+      expect(p.failures).toHaveLength(0);
+      expect(p.isFormDisabled()).toBe(true);
+      expect(p.loader).not.toContain(false);
+      settled = true;
+      await jest.advanceTimersByTimeAsync(6000);
+      expect(p.handler.handleSuccess).toHaveBeenCalledTimes(1);
+      expect(p.failures).toHaveLength(0);
+      expect(createCalls(fetch)).toHaveLength(4);
+    });
+
+    test('a refused resend of a payment that never settles fails with the refusal', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      fetch.mockImplementation(async (url: string) => {
+        if (!String(url).includes('create_payment'))
+          return status('processing');
+        if (createCalls(fetch).length <= 3)
+          throw new TypeError('Failed to fetch');
+        return refuse(400);
+      });
+      void p.primerOptions.onTokenizeSuccess({ token: 't' }, p.handler);
+      await jest.advanceTimersByTimeAsync(60000);
+      expect(createCalls(fetch)).toHaveLength(4);
+      expect(p.failures).toHaveLength(1);
+      expect(String(p.failures[0])).toContain('refused');
+      expect(p.handler.handleFailure).toHaveBeenCalledTimes(1);
+      expectReleased(p);
+    });
+
+    test('a press refused after a 5xx is checked with Billing before it fails', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      let settled = false;
+      fetch.mockImplementation(async (url: string) => {
+        if (!String(url).includes('create_payment'))
+          return status(settled ? 'succeeded' : 'processing');
+        return refuse(createCalls(fetch).length === 1 ? 500 : 400);
+      });
+      void p.primerOptions.onTokenizeSuccess({ token: 't' }, p.handler);
+      await jest.advanceTimersByTimeAsync(15000);
+      expect(p.failures).toHaveLength(0);
+      expect(p.isFormDisabled()).toBe(true);
+      settled = true;
+      await jest.advanceTimersByTimeAsync(6000);
+      expect(p.handler.handleSuccess).toHaveBeenCalledTimes(1);
+      expect(p.failures).toHaveLength(0);
+    });
+
+    test('a press refused from the first try fails without a check', async () => {
+      const p = (current = await startCardPayment());
+      const fetch = (global.fetch as jest.Mock).mockClear();
+      fetch.mockImplementation(async () => refuse(400));
+      void p.primerOptions.onTokenizeSuccess({ token: 't' }, p.handler);
+      await jest.advanceTimersByTimeAsync(10000);
+      expect(p.failures).toHaveLength(1);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expectReleased(p);
+    });
+
     const busy = () =>
       ({
         ok: false,
