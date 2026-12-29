@@ -952,6 +952,38 @@ test('when our backend refuses the attempt, Primer is resumed and the refusal is
   );
 });
 
+test.each([
+  [PaymentMethod.ADYEN_IDEAL, 1],
+  [PaymentMethod.PAYMENT_CARD, 0],
+])(
+  'a refused %s attempt closes the bank window dialog of Primer %s times',
+  async (method, closed) => {
+    reply(
+      '/v1/checkout/approve_payment',
+      { status: 'error', error: [{ msg: 'Try again later.' }] },
+      400
+    );
+    const onPaymentFail = jest.fn();
+    await renderMethod({ onPaymentFail }, method, [
+      { type: 'PAYMENT_CARD' },
+      { type: 'ADYEN_IDEAL' },
+    ]);
+    const dialog = document.createElement('primer-portal-dialog');
+    const onClose = jest.fn();
+    dialog.addEventListener('primer:dialog-close', onClose);
+    document.body.appendChild(dialog);
+
+    await pay(lastCheckout(), method);
+    expect(onClose).not.toHaveBeenCalled();
+    dispatch('primer:payment-failure', { paymentMethodType: method });
+    await until(() => onPaymentFail.mock.calls.length > 0);
+    dialog.remove();
+
+    expect(onClose).toHaveBeenCalledTimes(closed);
+    expect(onPaymentFail.mock.calls[0][0].message).toBe('Try again later.');
+  }
+);
+
 test('a closed wallet sheet is a cancel, and destroying the last method removes the checkout', async () => {
   const onPaymentCancel = jest.fn();
   const { method } = await renderCard({ onPaymentCancel });

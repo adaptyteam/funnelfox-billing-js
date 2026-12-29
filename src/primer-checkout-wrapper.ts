@@ -182,6 +182,9 @@ class SharedCheckout {
       const settled = this.settle(event);
       const payment = (event as CustomEvent<PaymentFailureDetail>).detail
         ?.payment;
+      if (settled?.method === PaymentMethod.ADYEN_IDEAL) {
+        closeBankWindow();
+      }
       void settled?.hooks.onFailure(settled.approvalError, !!payment);
     });
     this.listen('primer:payment-cancel', event => {
@@ -585,6 +588,16 @@ function removeIfUnused(checkout: SharedCheckout) {
   checkout.remove();
   if (checkouts.get(checkout.clientToken) === checkout) {
     checkouts.delete(checkout.clientToken);
+  }
+}
+
+/**
+ * Primer opens the bank's window before the payment exists, with its dialog over the page. When the payment fails
+ * before the bank's page is loaded (our backend refused it), Primer leaves both open. It closes the window with the dialog.
+ */
+function closeBankWindow() {
+  for (const dialog of document.querySelectorAll('primer-portal-dialog')) {
+    dialog.dispatchEvent(new CustomEvent('primer:dialog-close'));
   }
 }
 
