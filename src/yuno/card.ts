@@ -117,7 +117,9 @@ export class Card {
             event?.status === 'PENDING' && event.substatus === 'USER_CANCEL';
           // Yuno does not say which window a cancellation belongs to, but it removes the open one right after it, and
           // shows a reopened one only once continuePayment() has resolved. So a cancellation that comes earlier
-          // repeats the previous one, and any later one leaves the buyer with no window.
+          // repeats the previous one, and any later one leaves the buyer with no window. This assumes that Yuno does not
+          // repeat an old cancellation after continuePayment() has resolved: it would look like a new one, but ignoring
+          // it could lock the form with no window open.
           if (closed) {
             if (!this.opening) this.pause();
           } else void this.payment.check();
