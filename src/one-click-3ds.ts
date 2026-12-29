@@ -93,7 +93,9 @@ export interface RunOneClickThreeDSParams {
 }
 
 /** Decodes the `intent` of a Primer client token (a JWT); `null` if it is not one. */
-export function getPrimerTokenIntent(token: string): string | null {
+export function decodePrimerToken(
+  token: string
+): Record<string, unknown> | null {
   try {
     const parts = token.split('.');
     if (parts.length !== 3) {
@@ -101,11 +103,18 @@ export function getPrimerTokenIntent(token: string): string | null {
     }
     const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
     const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-    const payload = JSON.parse(atob(padded)) as { intent?: unknown };
-    return typeof payload?.intent === 'string' ? payload.intent : null;
+    const payload = JSON.parse(atob(padded)) as unknown;
+    return payload && typeof payload === 'object'
+      ? (payload as Record<string, unknown>)
+      : null;
   } catch {
     return null;
   }
+}
+
+export function getPrimerTokenIntent(token: string): string | null {
+  const intent = decodePrimerToken(token)?.intent;
+  return typeof intent === 'string' ? intent : null;
 }
 
 /** The error Primer reports when the user closes the 3DS overlay (same check as checkout.ts). */

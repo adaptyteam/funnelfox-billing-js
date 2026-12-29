@@ -16,6 +16,7 @@ export function methodCheckoutConfig(
     displayCurrency: options.displayCurrency,
     displayCountry: options.displayCountry,
     sessionScope: options.sessionScope,
+    returnUrl: options.returnUrl,
     card: options.card,
     style: options.style,
     applePay: {

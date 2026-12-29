@@ -34,6 +34,7 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     priceId: string;
     displayCurrency?: string;
     displayCountry?: string;
+    meta?: MetadataType;
   };
   private appliedPrice?: string;
   private priceUpdate: Promise<void> = Promise.resolve();
@@ -48,6 +49,7 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
       priceId: options.priceId,
       displayCurrency: options.displayCurrency,
       displayCountry: options.displayCountry,
+      meta: options.meta,
     };
     this.apiClient = new APIClient({
       baseUrl: options.baseUrl || DEFAULTS.BASE_URL,
@@ -130,6 +132,16 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     return this.sessionRequest;
   }
 
+  /** Members move to a new session together: the old one is locked by a payment left waiting at the bank. */
+  renewSession(params: SessionParams): Promise<CreateClientSessionResponse> {
+    sessionService.invalidate({
+      ...(this.sessionKey ?? params),
+      integration: 'primer',
+    });
+    this.sessionRequest = undefined;
+    return this.session(params);
+  }
+
   updatePrice(
     newPriceId: string,
     clientMetadata?: MetadataType,
@@ -178,7 +190,12 @@ export class PaymentMethodGroup implements MethodGroup, CheckoutGroup {
     try {
       await lead.applyGroupPrice(newPriceId, clientMetadata, locale, true);
       this.appliedPrice = signature;
-      this.current = { priceId: newPriceId, displayCurrency, displayCountry };
+      this.current = {
+        priceId: newPriceId,
+        displayCurrency,
+        displayCountry,
+        meta: { ...this.current.meta, ...clientMetadata },
+      };
       results = await Promise.allSettled(
         others.map(member =>
           member.applyGroupPrice(newPriceId, clientMetadata, locale, false)

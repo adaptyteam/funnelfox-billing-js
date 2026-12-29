@@ -11,6 +11,7 @@ export const DEFAULT_TEXTS: CheckoutTexts = {
   methodCard: 'Card',
   payWithIdeal: 'Pay with iDEAL',
   success: 'Payment completed successfully',
+  paymentNotCompleted: 'The payment was not completed. Please try again.',
   cardNumber: 'Card number',
   cardNumberPlaceholder: '1234 1234 1234 1234',
   expiry: 'Expiration date',
