@@ -1384,6 +1384,8 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     // No resume or close will come for a broken challenge; left open, it would swallow those of the next payment.
     if (op.isActionBroken && op.challenge)
       this.openChallenges.delete(op.challenge);
+    // The window of a settled payment stays counted as open on purpose: until Primer rejects it, a later broken 3DS
+    // cannot be told from it, and waiting for Billing is safer than failing the wrong payment.
     else if (op.challenge) this.watchSettledChallenge(op.challenge);
     this.isApplePaySheetOpen = false;
     try {
@@ -1547,14 +1549,23 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         'failed',
         new CheckoutError('The payment was not completed. Please try again.')
       );
+    // The order known here may be the previous, declined one: only its success says something about this press.
+    const watchCharge = async (until: number) => {
+      if (this.operation !== op) return;
+      await this.readStatus(op, STATUS_READ_MS, true);
+      if (this.operation !== op) return;
+      const left = until - Date.now();
+      if (left <= 0)
+        return this.finishLegacy(op, 'failed', op.lostCreate?.error);
+      op.timer = setTimeout(
+        () => void watchCharge(until),
+        Math.min(left, CREATE_RESEND_INTERVAL_MS)
+      );
+    };
     const exhausted = async () => {
       if (this.operation !== op) return;
       if (op.lostCreate !== undefined) {
-        if (op.lostCreate.resend) {
-          // The order known here may be the previous, declined one: only its success says something about this press.
-          await this.readStatus(op, STATUS_READ_MS, true);
-          if (this.operation !== op) return;
-        }
+        if (op.lostCreate.resend) return watchCharge(Date.now());
         return this.finishLegacy(op, 'failed', op.lostCreate.error);
       }
       if (op.isActionBroken && !this.listenerCount(EVENTS.PURCHASE_PENDING)) {
@@ -1578,21 +1589,29 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         Math.min(left, ORDER_STATUS_POLL_INTERVAL_MS)
       );
     };
-    const resend = async (remaining: number, isBusy = false) => {
+    let isBusy = false;
+    let lastSentAt = started;
+    const resend = async (remaining: number, wasCutShort = false) => {
       if (this.operation !== op) return;
-      // Once Billing has answered that a request is in progress, the charge may be under way.
-      if (remaining === 0 || (Date.now() >= deadline && !isBusy))
+      const now = Date.now();
+      // Billing may still be charging for a request it called in progress, or one given less time than a charge takes.
+      const canStartLate = isBusy || wasCutShort;
+      if (remaining === 0 || (now >= deadline && !canStartLate))
         return exhausted();
       const isLast =
-        remaining === 1 || Date.now() + CREATE_RESEND_TIMEOUT_MS >= deadline;
+        remaining === 1 || now + CREATE_RESEND_TIMEOUT_MS >= deadline;
       const answer = await this.resendCreate(
         op,
         isLast ? LAST_CREATE_RESEND_TIMEOUT_MS : CREATE_RESEND_TIMEOUT_MS
       );
       if (answer === 'handled') return;
-      if (answer === 'limited') return exhausted();
+      // The limit refuses this resend only: the one before it may still be charging.
+      if (answer === 'limited')
+        return watchCharge(lastSentAt + LAST_CREATE_RESEND_TIMEOUT_MS);
+      lastSentAt = now;
+      if (answer === 'busy') isBusy = true;
       op.timer = setTimeout(
-        () => void resend(remaining - 1, isBusy || answer === 'busy'),
+        () => void resend(remaining - 1, !isLast),
         CREATE_RESEND_INTERVAL_MS
       );
     };
@@ -1799,9 +1818,12 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       } catch (error) {
         if (!hasErrorCode(error, 'lock_busy')) throw error;
       }
-      await new Promise(resolve => {
+      await new Promise<void>(resolve => {
         op.timer = setTimeout(resolve, BUSY_RESUME_INTERVAL_MS);
+        op.cancelRead = resolve;
       });
+      op.cancelRead = undefined;
+      if (this.operation !== op) return undefined;
     }
     return send();
   }
@@ -1825,7 +1847,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       this.setPaymentLoading(true);
       this._setState('processing');
       if (this.operation !== op) return;
-      let resumeResponse: CreatePaymentResponse;
+      let resumeResponse: CreatePaymentResponse | undefined;
       try {
         resumeResponse = await this.sendResume(op, resumeToken);
       } catch (error: unknown) {
@@ -1837,7 +1859,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
         }
         throw error;
       }
-      this.acceptPayment(op, resumeResponse);
+      if (resumeResponse) this.acceptPayment(op, resumeResponse);
     } catch (error: unknown) {
       this.finishLegacy(op, 'failed', error);
     }
@@ -2101,6 +2123,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     const op = this.operation;
     this.operation = undefined;
     const legacy = !(this.primerWrapper instanceof PrimerCheckoutWrapper);
+    const paid = this.state === 'completed';
     this.orderId = this.clientToken = null;
     // Primer Checkout may still approve an open attempt with its device IDs.
     if (legacy) {
@@ -2128,7 +2151,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
       async () => this.primerWrapper.destroy(),
     ];
     const done = Promise.allSettled(cleanup.map(run => run()));
-    if (legacy && loading) this.emit(EVENTS.LOADER_CHANGE, false);
+    if ((legacy || paid) && loading) this.emit(EVENTS.LOADER_CHANGE, false);
     this._setState('destroyed');
     this.emit(EVENTS.DESTROY);
     this.removeAllListeners();
