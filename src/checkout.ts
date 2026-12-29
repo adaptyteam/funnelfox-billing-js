@@ -203,6 +203,7 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     amount: { value: number; currency: string } | null
   ) => void;
   private onTextsChange?: (texts: CheckoutTexts) => void;
+  private showCardNotice?: (text?: string) => void;
   private activePaymentMethodType?: PaymentMethod;
   // WebKit allows one ApplePaySession per page: a second tap while the sheet is
   // still opening throws InvalidAccessError, but Primer asks to start first.
@@ -539,13 +540,19 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
             orderId,
           }),
         loading: active => {
+          if (active) this.showCardNotice?.();
           this.emit(EVENTS.LOADER_CHANGE, active);
           if (active && !this.isDestroyed) this._setState('processing');
         },
         invalid: this.handleInputChange,
         paymentEmail: this.getPaymentEmailAddress,
         pending: () => this.emit(EVENTS.PURCHASE_PENDING, { orderId }),
+        paused: () => {
+          this.showCardNotice?.(resolveTexts(config.texts).bankConfirmation);
+          this._setState('action_required');
+        },
         finish: result => {
+          this.showCardNotice?.();
           if (result === 'succeeded') {
             this._setState('completed');
             if (!this.isDestroyed)
@@ -1884,7 +1891,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
 
   /** The amount is fixed from the payment start until its outcome. */
   isPriceLocked(): boolean {
-    return this.state === 'processing' || this.isPaymentAttemptOpen;
+    return (
+      this.state === 'processing' ||
+      this.isPaymentAttemptOpen ||
+      (!!this.#card && this.isProcessing())
+    );
   }
 
   isProcessing(): boolean {
@@ -1991,6 +2002,11 @@ class CheckoutInstance extends EventEmitter<CheckoutEventMap> {
     if (this.primary?.protectedRoot) {
       const form = this.root.querySelector('.ff-skin-default');
       this.on(EVENTS.START_PURCHASE, () => skin.onError?.());
+      this.showCardNotice = text =>
+        skin.onError?.(
+          text ? new Error(text) : undefined,
+          PaymentMethod.PAYMENT_CARD
+        );
       this.on(EVENTS.DESTROY, () => form?.remove());
     } else this.on(EVENTS.DESTROY, skin.onDestroy);
     this.on(EVENTS.SUCCESS, skin.onSuccess);

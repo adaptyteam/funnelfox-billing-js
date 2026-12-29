@@ -197,6 +197,12 @@ export class Payment {
     return this.active;
   }
 
+  /** Gives a payment the buyer returned to a fresh run of status checks. */
+  resume() {
+    this.polls = Math.min(this.polls, ORDER_STATUS_POLL_ATTEMPTS);
+    return this.check();
+  }
+
   private schedule(ms: number) {
     this.timer = setTimeout(() => void this.check(), ms);
   }

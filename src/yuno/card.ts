@@ -21,6 +21,7 @@ type Hooks = {
   loading(active: boolean): void;
   invalid(name: keyof CardInputSelectors, error: string | null): void;
   pending(): void;
+  paused(): void;
   finish(result: 'cancelled' | 'failed' | 'succeeded'): void;
   ready(): void;
   unavailable(): void;
@@ -32,6 +33,7 @@ type Phase =
   | 'collecting'
   | 'hashing'
   | 'submitted'
+  | 'paused'
   | 'spent'
   | 'destroyed';
 const stopped = () => new Error('Card request no longer active');
@@ -49,6 +51,8 @@ export class Card {
   private ack?: (ok: boolean) => void;
   private payment?: Payment;
   private changedEmail?: string;
+  private continuation?: Promise<void>;
+  private opening = false;
 
   constructor(
     private client: APIClient,
@@ -108,8 +112,18 @@ export class Card {
       showStatusScreen: false,
       onStatus: event => {
         if (!generation.tx || generation.tx !== this.tx) return;
-        if (this.phase === 'submitted') void this.payment.check();
-        else if (this.phase === 'collecting' || this.phase === 'hashing') {
+        if (this.phase === 'submitted' || this.phase === 'paused') {
+          const closed =
+            event?.status === 'PENDING' && event.substatus === 'USER_CANCEL';
+          // Yuno does not say which window a cancellation belongs to, but it removes the open one right after it, and
+          // shows a reopened one only once continuePayment() has resolved. So a cancellation that comes earlier
+          // repeats the previous one, and any later one leaves the buyer with no window. This assumes that Yuno does not
+          // repeat an old cancellation after continuePayment() has resolved: it would look like a new one, but ignoring
+          // it could lock the form with no window open.
+          if (closed) {
+            if (!this.opening) this.pause();
+          } else void this.payment.check();
+        } else if (this.phase === 'collecting' || this.phase === 'hashing') {
           const status =
             event?.status === 'INTERNAL_ERROR'
               ? event.message?.code
@@ -188,15 +202,74 @@ export class Card {
 
   setDisabled(value: boolean) {
     this.disabled = value;
-    this.inputs.button.disabled = value || this.phase !== 'ready';
-    this.inputs.cardholderName.disabled = this.inputs.button.disabled;
-    if (this.inputs.emailAddress)
-      this.inputs.emailAddress.disabled = this.inputs.button.disabled;
+    const editable = !value && this.phase === 'ready';
+    this.inputs.button.disabled =
+      value || (this.phase !== 'ready' && this.phase !== 'paused');
+    this.inputs.cardholderName.disabled = !editable;
+    if (this.inputs.emailAddress) this.inputs.emailAddress.disabled = !editable;
+  }
+
+  // Yuno cannot cancel a payment that waits for the bank, so the buyer can only return to it.
+  private pause() {
+    if (this.phase !== 'submitted') return;
+    this.phase = 'paused';
+    this.slots.forEach(slot => slot.setAttribute('inert', ''));
+    this.setDisabled(this.disabled);
+    this.releaseLoader();
+    // A loader listener can destroy the checkout.
+    if (this.phase !== 'paused') return;
+    this.hooks.paused();
+    void this.payment.check();
+  }
+
+  /** False when a loader listener has ended the wait. */
+  private waitForBank(): boolean {
+    this.phase = 'submitted';
+    this.setDisabled(this.disabled);
+    this.loading = true;
+    this.hooks.loading(true);
+    if (this.phase !== 'submitted') return false;
+    void this.payment.resume();
+    return true;
+  }
+
+  private async reopenChallenge() {
+    // The press can come from a loader or status listener: let the others hear about the pause first.
+    await Promise.resolve();
+    if (this.phase !== 'paused' || this.disabled) return;
+    this.opening = true;
+    if (!this.waitForBank()) return;
+    let continuation = this.continuation;
+    try {
+      if (!continuation) {
+        continuation = this.tx.continuePayment().finally(() => {
+          this.continuation = undefined;
+        });
+        this.continuation = continuation;
+      }
+      await withTimeout(continuation, 30000);
+      this.opening = false;
+    } catch {
+      this.opening = false;
+      this.pause();
+      // A continuation that only timed out can still open its window, with the button already given back.
+      void continuation?.then(
+        () => {
+          if (this.phase === 'paused') this.waitForBank();
+        },
+        () => undefined
+      );
+    }
   }
 
   private press = (event: Event) => {
     event.preventDefault();
-    if (this.disabled || this.phase !== 'ready') return;
+    if (this.disabled) return;
+    if (this.phase === 'paused') {
+      void this.reopenChallenge();
+      return;
+    }
+    if (this.phase !== 'ready') return;
     this.phase = 'starting';
     this.setDisabled(this.disabled);
     const tx = this.tx;
@@ -293,6 +366,7 @@ export class Card {
         this.phase = 'spent';
         this.ack?.(false);
         this.config = undefined;
+        this.setDisabled(this.disabled);
         this.hooks.finish(result);
         this.releaseLoader();
         void this.retire();
@@ -307,7 +381,10 @@ export class Card {
   }
 
   check() {
-    if (this.phase !== 'submitted' || !this.payment)
+    if (
+      (this.phase !== 'submitted' && this.phase !== 'paused') ||
+      !this.payment
+    )
       throw new Error('No payment is waiting for confirmation');
     return this.payment.check();
   }

@@ -31,6 +31,8 @@ export const DEFAULT_TEXTS: CheckoutTexts = {
   emailInvalid: 'Please enter a valid email address',
   postalCodeRequired: 'Please enter a postal code',
   cardholderNameRequired: 'Name on card is required',
+  bankConfirmation:
+    'Your bank has not confirmed the payment yet. Press the button to continue.',
 };
 
 export function resolveTexts(texts?: Partial<CheckoutTexts>): CheckoutTexts {

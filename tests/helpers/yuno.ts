@@ -5,7 +5,7 @@ import { PaymentMethod } from '../../src/enums';
 
 export const card = PaymentMethod.PAYMENT_CARD;
 export const origin = 'https://billing.test';
-export const script = 'https://sdk-web.y.uno/v2.11.2/main.js';
+export const script = 'https://sdk-web.y.uno/v2.13.0/main.js';
 export const order = '996d47a2-06c8-4613-b78d-5e0e019492a9';
 export const attempt = '98ce0801-cdbd-462b-b141-d74c3914feb5';
 export const proof = createHash('sha256')
@@ -123,7 +123,7 @@ type Controllers = {
   onStatus(event: {
     status: string;
     substatus?: string | null;
-    message?: { code: string };
+    message?: { code: string } | null;
     errorMessage?: string;
   }): void;
 };
@@ -185,8 +185,15 @@ function transaction(controllers: Controllers) {
             }
           : { status: value, errorMessage: token.token }
       ),
+    closeChallenge: () =>
+      controllers.onStatus({
+        status: 'PENDING',
+        substatus: 'USER_CANCEL',
+        message: null,
+      }),
     secureFields: jest.fn(async () => ({ create })),
     start: jest.fn(async () => {}),
+    continuePayment: jest.fn(async () => {}),
     unmount: jest.fn(async () => {}),
   };
 }

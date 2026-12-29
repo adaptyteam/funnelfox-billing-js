@@ -164,6 +164,8 @@ export interface CheckoutTexts {
   postalCodeRequired: string;
   /** Primer Checkout sessions only; on checkout-web v2 this message comes from Primer. */
   cardholderNameRequired: string;
+  /** Yuno sessions only: shown when the buyer closed the bank confirmation of a payment that is still open. */
+  bankConfirmation: string;
 }
 
 /** Visual tokens for the 'express', 'wallet-first' and 'tiles' templates. Ignored by 'classic'. */
