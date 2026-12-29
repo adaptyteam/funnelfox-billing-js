@@ -1369,3 +1369,26 @@ test('theme tokens from the skin are on the checkout element before the card inp
   ).toBe('#f1f2f5');
   await wrapper.destroy();
 });
+
+test.each([PaymentMethod.PAYMENT_CARD, PaymentMethod.GOOGLE_PAY])(
+  'the loader goes off when the host destroys the checkout in its success callback: %s',
+  async type => {
+    let method: { destroy?: () => unknown } | undefined;
+    const onLoaderChange = jest.fn();
+    const onPaymentSuccess = jest.fn(() => {
+      void method?.destroy?.();
+    });
+    ({ method } = await renderMethod(
+      { onLoaderChange, onPaymentSuccess },
+      type
+    ));
+    await pay(undefined, type);
+    expect(onLoaderChange).toHaveBeenLastCalledWith(true);
+    dispatch('primer:payment-success', {
+      payment: { id: 'pay-1', orderId: 'order-1' },
+    });
+    await until(() => onPaymentSuccess.mock.calls.length > 0);
+    await flush();
+    expect(onLoaderChange).toHaveBeenLastCalledWith(false);
+  }
+);

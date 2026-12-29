@@ -109,4 +109,28 @@ describe('retry after a 429', () => {
     await expect(request).rejects.toBeInstanceOf(APIError);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
+
+  test.each([
+    [429, 'the lost answer to the legacy checkout', true, 0],
+    [429, 'the refusal to a caller without a signal', false, 429],
+    [400, 'the lost answer to the legacy checkout', true, 0],
+    [400, 'the refusal to a caller without a signal', false, 400],
+  ])(
+    'a %s after a lost create_payment gives %s',
+    async (refusal, _, hasSignal, code) => {
+      const signal = hasSignal ? new AbortController().signal : undefined;
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      fetchMock.mockResolvedValue(refused(refusal));
+      const request = client.createPayment({
+        orderId: 'order-1',
+        paymentMethodToken: 'token',
+        signal,
+      } as Parameters<typeof client.createPayment>[0]);
+      const caught = request.catch((error: unknown) => error);
+
+      await jest.runAllTimersAsync();
+      const error = await caught;
+      expect(error instanceof APIError ? error.statusCode : 0).toBe(code);
+    }
+  );
 });

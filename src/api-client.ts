@@ -29,6 +29,29 @@ import {
   normalizeDisplayCurrency,
 } from './utils/display-locale';
 
+export function hasErrorCode(error: unknown, code: string): boolean {
+  return (
+    error instanceof APIError &&
+    getResponseErrorCodes(error.response).includes(code)
+  );
+}
+
+/** Billing may have done what the request asked for: no answer, an unreadable one, or one sent too early. */
+export function isUnknownOutcome(error: unknown): boolean {
+  if (error instanceof NetworkError) return true;
+  if (error instanceof APIError) {
+    const status = error.statusCode;
+    return (
+      status == null ||
+      status < 400 ||
+      status >= 500 ||
+      status === 408 ||
+      hasErrorCode(error, 'idempotency_key_in_progress')
+    );
+  }
+  return false;
+}
+
 interface APIClientConfig {
   baseUrl: string;
   orgId: string;
@@ -77,15 +100,22 @@ class APIClient {
       ...options,
     };
 
+    let lostAnswer: unknown;
     try {
       return await retry(
         async () => {
-          return await withTimeout(
-            this._makeRequest(url, requestOptions),
-            this.timeout,
-            'Request timed out',
-            options.signal
-          );
+          try {
+            return await withTimeout(
+              this._makeRequest(url, requestOptions),
+              this.timeout,
+              'Request timed out',
+              options.signal
+            );
+          } catch (error) {
+            if (!(error instanceof APIError) || isUnknownOutcome(error))
+              lostAnswer = error;
+            throw error;
+          }
         },
         options.signal && endpoint === API_ENDPOINTS.RESUME_PAYMENT
           ? 1
@@ -94,7 +124,15 @@ class APIClient {
         retryAfterMs,
         options.signal
       );
-    } catch (error: unknown) {
+    } catch (caught: unknown) {
+      // A refusal is about this try only: an earlier one, its answer lost, may have charged the buyer. Only a
+      // caller with a signal, the legacy checkout, goes on to look for that payment.
+      const isPaymentLost =
+        lostAnswer !== undefined &&
+        options.signal !== undefined &&
+        endpoint === API_ENDPOINTS.CREATE_PAYMENT &&
+        caught instanceof APIError;
+      const error = isPaymentLost ? lostAnswer : caught;
       if (error instanceof Error && error.name === 'APIError') {
         throw error;
       }
@@ -240,6 +278,9 @@ class APIClient {
     taxCalculationId?: string;
     clientMetadata?: MetadataType;
     signal?: AbortSignal;
+    idempotencyKey?: string;
+    /** Sends the request without retries. */
+    once?: boolean;
   }): Promise<CreatePaymentResponse> {
     const payload: CreatePaymentRequest = {
       order_id: params.orderId,
@@ -262,15 +303,21 @@ class APIClient {
       payload.tax_calculation_id = params.taxCalculationId;
     }
     // One key per Pay press, so the retries below are answered with the first result instead of a second charge.
-    const idempotencyKey = createIdempotencyKey();
+    const idempotencyKey = params.idempotencyKey ?? createIdempotencyKey();
     if (idempotencyKey) {
       payload.idempotency_key = idempotencyKey;
     }
-    return (await this.request(API_ENDPOINTS.CREATE_PAYMENT, {
+    const options = {
       ...(params.signal && { signal: params.signal }),
       method: 'POST',
       body: JSON.stringify(payload),
-    })) as CreatePaymentResponse;
+    };
+    return (await (params.once
+      ? this.requestOnce(API_ENDPOINTS.CREATE_PAYMENT, options)
+      : this.request(
+          API_ENDPOINTS.CREATE_PAYMENT,
+          options
+        ))) as CreatePaymentResponse;
   }
 
   /** Primer Checkout: approve the payment attempt Primer opened after tokenizing. */
