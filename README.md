@@ -22,12 +22,15 @@ A modern TypeScript SDK for subscription payments with Primer Headless Checkout 
 
 ```html
 <!-- Include Primer Headless Checkout SDK first -->
-<script src="https://sdk.primer.io/web/v2.59.10/Primer.min.js"></script>
-<link rel="stylesheet" href="https://sdk.primer.io/web/v2.59.10/Checkout.css" />
+<script src="https://sdk.primer.io/web/v2.65.2/Primer.min.js"></script>
+<link rel="stylesheet" href="https://sdk.primer.io/web/v2.65.2/Checkout.css" />
 
 <!-- Include Funnelfox Billing SDK -->
 <script src="https://unpkg.com/@funnelfox/billing@0.17.1/dist/funnelfox-billing.min.js"></script>
 ```
+
+For checkout-web v2, Billing reuses Primer if your page has already loaded it. If you have older Primer tags,
+update both `Primer.min.js` and `Checkout.css` as shown above to get the Apple Pay trial duration fix.
 
 Pin the version in the URL, never `@latest`. On orgs that run Primer Checkout, the script build loads it lazily from
 `primer-js/` next to the SDK file, so the SDK and `primer-js/` must come from the same release; `@latest` could resolve
@@ -373,10 +376,10 @@ if (checkout.isProcessing()) {
 <html>
   <head>
     <title>Funnelfox Checkout</title>
-    <script src="https://sdk.primer.io/web/v2.59.10/Primer.min.js"></script>
+    <script src="https://sdk.primer.io/web/v2.65.2/Primer.min.js"></script>
     <link
       rel="stylesheet"
-      href="https://sdk.primer.io/web/v2.59.10/Checkout.css"
+      href="https://sdk.primer.io/web/v2.65.2/Checkout.css"
     />
     <script src="https://unpkg.com/@funnelfox/billing@0.17.1/dist/funnelfox-billing.min.js"></script>
   </head>

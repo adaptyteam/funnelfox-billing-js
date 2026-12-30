@@ -16,6 +16,9 @@ jest.mock('../src/utils/script-loader', () => ({
 type Loader = typeof import('../src/utils/primer-loader');
 type ScriptLoader = typeof import('../src/utils/script-loader');
 
+const primerIntegrity =
+  'sha384-xkZGhmGvbrSuSFcw6XNKgxEDnVlIgCxzFnWMmhK/YWuozxeSZnxVi1n7W3diue77';
+
 let loadPrimerSDK: Loader['loadPrimerSDK'];
 let loadScript: jest.Mock;
 let loadStylesheet: jest.Mock;
@@ -37,21 +40,29 @@ beforeEach(() => {
   loadStylesheet.mockClear();
 });
 
-test('loads the pinned Primer 2.59.10 with its SRI hash', async () => {
+test('loads the pinned Primer 2.65.2 with its SRI hash', async () => {
   await loadPrimerSDK();
   expect(loadScript).toHaveBeenCalledWith(
     expect.objectContaining({
-      src: 'https://sdk.primer.io/web/v2.59.10/Primer.min.js',
-      integrity:
-        'sha384-ljZeT03W/Ja1PxE4t71YTBNazrfN4CpSb0LJUdPA/E28Xclgz/WsuM2O6TKwVJxz',
+      src: 'https://sdk.primer.io/web/v2.65.2/Primer.min.js',
+      integrity: primerIntegrity,
       crossOrigin: 'anonymous',
     })
   );
   expect(loadStylesheet).toHaveBeenCalledWith(
     expect.objectContaining({
-      href: 'https://sdk.primer.io/web/v2.59.10/Checkout.css',
+      href: 'https://sdk.primer.io/web/v2.65.2/Checkout.css',
     })
   );
+});
+
+test('reuses the Primer instance already loaded by the merchant', async () => {
+  const primer = { createHeadless: jest.fn() };
+  Object.assign(window, { Primer: primer });
+  await loadPrimerSDK();
+  expect(window.Primer).toBe(primer);
+  expect(loadScript).not.toHaveBeenCalled();
+  expect(loadStylesheet).not.toHaveBeenCalled();
 });
 
 test('an explicit version is loaded as given, without an integrity hash', async () => {
@@ -78,7 +89,12 @@ test('README and the basic example reference the same Primer version the loader 
     ].map(m => m[1]);
     expect({ file, versions: [...new Set(versions)] }).toEqual({
       file,
-      versions: ['2.59.10'],
+      versions: ['2.65.2'],
     });
+    if (file === 'examples/basic/index.html') {
+      const doc = new DOMParser().parseFromString(text, 'text/html');
+      const script = doc.querySelector('script[src$="/Primer.min.js"]');
+      expect(script?.getAttribute('integrity')).toBe(primerIntegrity);
+    }
   }
 });
